@@ -1,3 +1,16 @@
+# 控制器所在 namespace。本清单是分布式训练控制面的完整安装入口，
+# 故必须自行创建 namespace：否则 `kubectl apply -f controller.yaml` 会因
+# 命名空间级资源找不到目标而整体失败（NotFound: namespaces "traininfer-training"
+# not found），CRD 已装但控制面起不来。
+# 注意：Helm chart 走自己的 namespace（values 里配置），不依赖本文件。
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: traininfer-training
+  labels:
+    app.kubernetes.io/name: traininfer
+    app.kubernetes.io/component: distributed-training
+---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -85,7 +98,12 @@ spec:
       serviceAccountName: traininfer-distributed-training
       containers:
         - name: controller
-          image: traininfer/distributed-training:0.1.0
+          # 分布式训练控制器即 tidal-controller（operator/cmd/tidal-controller），
+          # 与 Helm values 的 tidalController.image.repository 同名。
+          # 此处曾写作 traininfer/distributed-training:0.1.0 —— 该镜像从未被任何
+          # Dockerfile/Makefile 构建过，Pod 会卡在 ImagePullBackOff。
+          image: traininfer/tidal-controller:latest
+          imagePullPolicy: IfNotPresent
           env:
             - name: POD_NAMESPACE
               valueFrom:

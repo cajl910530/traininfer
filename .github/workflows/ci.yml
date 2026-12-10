@@ -141,13 +141,15 @@ jobs:
             -t traininfer/operator:ci operator/
 
       # 验证 5 个二进制确实在镜像 /bin/ 中（证明 Dockerfile 多二进制构建生效）。
+      # 必须 --entrypoint 覆盖：镜像默认入口是 /bin/tidal-decision，直接 docker run
+      # 会启动潮汐决策器（阻塞并吞掉 stdout），shell 根本没执行，计数因此为 0。
       - name: Verify 5 operator binaries in image
         run: |
           set -euo pipefail
-          found=$(docker run --rm traininfer/operator:ci sh -c \
-            'ls /bin/ | grep -E "tidal-decision|inference-gateway|kube-api-server|load-signal-writer|tidal-controller"')
+          found=$(docker run --rm --entrypoint sh traininfer/operator:ci -c \
+            'ls /bin/ | grep -E "^(tidal-decision|inference-gateway|kube-api-server|load-signal-writer|tidal-controller)$"')
           echo "$found"
-          count=$(echo "$found" | grep -c -E "tidal-decision|inference-gateway|kube-api-server|load-signal-writer|tidal-controller")
+          count=$(echo "$found" | grep -c -E "^(tidal-decision|inference-gateway|kube-api-server|load-signal-writer|tidal-controller)$")
           if [ "$count" -ne 5 ]; then
             echo "FAIL: expected 5 operator binaries in /bin/, found $count"
             exit 1
