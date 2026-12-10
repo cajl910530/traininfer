@@ -24,6 +24,9 @@ COPY go.mod ./
 COPY go.sum ./
 COPY internal/ ./internal/
 COPY api/ ./api/
+# pkg/ 必须拷贝：kube-api-server 等依赖 traininfer.io/operator/pkg/kubeapi，
+# 缺失时 `go build` 报 "no required module provides package .../pkg/kubeapi"。
+COPY pkg/ ./pkg/
 COPY gen/ ./gen/
 COPY cmd/ ./cmd/
 

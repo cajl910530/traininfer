@@ -2,7 +2,13 @@ ARG GO_IMAGE=golang:1.25
 FROM ${GO_IMAGE} AS build
 WORKDIR /src
 COPY go.mod ./
-COPY internal/tidal ./internal/tidal
+COPY go.sum ./
+# cmd/inference-gateway 的传递依赖：internal/gateway（转发/探测/注册表）、
+# internal/compat、internal/tidal、api/v1。少拷任何一个都会让 `go build`
+# 报 "no required module provides package ..."。
+COPY api/ ./api/
+COPY internal/ ./internal/
+COPY pkg/ ./pkg/
 COPY cmd/inference-gateway ./cmd/inference-gateway
 RUN CGO_ENABLED=0 go build -trimpath -o /out/inference-gateway ./cmd/inference-gateway
 

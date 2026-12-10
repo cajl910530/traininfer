@@ -121,12 +121,38 @@ _SIGTERM = getattr(signal, "SIGTERM", 15)
 _SIGKILL = getattr(signal, "SIGKILL", 9)
 
 
+def _is_zombie(pid):
+    """Return True if ``pid`` is a zombie (terminated but not yet reaped).
+
+    A zombie still answers ``os.kill(pid, 0)`` — the PID slot exists until the
+    parent reaps it — so a liveness probe built only on that call reports a
+    dead process as alive. That breaks two things here: ``kill_process`` would
+    spin its whole grace period waiting for a process that is already gone, and
+    orphan-recovery would refuse to clean up a finished worker.
+
+    Reads ``/proc/<pid>/stat`` and checks the state field. Returns False when
+    the file is absent (non-Linux, or the process is already fully gone).
+    """
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as fh:
+            # The comm field is parenthesized and may contain spaces, so scan
+            # for the LAST ')' and read the state that follows it.
+            data = fh.read()
+        state = data.rsplit(b")", 1)[1].split()[0]
+    except (OSError, IndexError):
+        return False
+    return state == b"Z"
+
+
 def process_running(pid):
     """Return True if a process with this PID exists on the local host.
 
     Cross-platform, zero third-party deps:
       - POSIX:  os.kill(pid, 0) raises if the process does not exist (or if
         we lack permission to signal it; PermissionError still means it exists).
+        A terminated-but-unreaped child is a zombie: the PID slot is still
+        occupied, but the process is functionally dead, so it is reported as
+        not running (see ``_is_zombie``).
       - Windows: ``taskkill /PID <pid>`` returns 0 only when the process is found.
     """
     if pid <= 0:
@@ -148,7 +174,6 @@ def process_running(pid):
     else:
         try:
             os.kill(pid, 0)
-            return True
         except ProcessLookupError:
             return False
         except PermissionError:
@@ -156,6 +181,8 @@ def process_running(pid):
             return True
         except OSError:
             return False
+        # Signallable, but is it still running? A zombie answers signal 0.
+        return not _is_zombie(pid)
 
 
 def kill_process(pid, grace_seconds=10):
