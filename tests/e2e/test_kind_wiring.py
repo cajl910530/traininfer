@@ -104,6 +104,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import time
 import urllib.error
@@ -973,10 +974,17 @@ def _mock_inference_deployment(replicas):
     }
 
 
-def _start_port_forward(svc_name, remote_port, local_port=None):
+def _start_port_forward(svc_name, remote_port, local_port=None, timeout_s=30):
     """`kubectl port-forward svc/<svc_name> <local>:<remote>`; return Popen.
     local_port defaults to remote_port; pass an explicit local port to avoid
-    collisions (the console readback reuses 18765:8765 elsewhere)."""
+    collisions (the console readback reuses 18765:8765 elsewhere).
+
+    Waits until the local port actually accepts a connection rather than sleeping
+    a fixed interval: `kubectl port-forward` must first resolve the Service, pick
+    a pod, and open the forwarding tunnel, which on a cold CI runner regularly
+    exceeds a flat 3s sleep. Returning early made callers send traffic at an
+    unbound port and report a misleading "0/N delivered" instead of the real
+    cause. If the process exits first, its stderr is surfaced verbatim."""
     if local_port is None:
         local_port = remote_port
     cmd = [
@@ -990,9 +998,40 @@ def _start_port_forward(svc_name, remote_port, local_port=None):
     proc = subprocess.Popen(
         cmd, cwd=str(ROOT), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
     )
-    # Give it a moment to bind.
-    time.sleep(3)
-    return proc
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            err = ""
+            try:
+                err = (proc.stderr.read() or b"").decode("utf-8", "replace").strip()
+            except Exception:
+                pass
+            raise AssertionError(
+                f"kubectl port-forward exited early (rc={proc.returncode}) for "
+                f"svc/{svc_name} {local_port}:{remote_port} -n {NAMESPACE}.\n"
+                f"--- stderr ---\n{err or '(empty)'}"
+            )
+        # A bare TCP connect is enough to prove the tunnel is bound; nothing is
+        # sent, so the gateway sees no request and the counter is untouched.
+        try:
+            with socket.create_connection(("127.0.0.1", local_port), timeout=2):
+                return proc
+        except OSError:
+            time.sleep(POLL_INTERVAL_S)
+    # Timed out: report the process state and any stderr rather than failing
+    # silently downstream.
+    err = ""
+    try:
+        err = (proc.stderr.read() if proc.poll() is not None else b"") or b""
+        err = err.decode("utf-8", "replace").strip()
+    except Exception:
+        pass
+    _stop_port_forward(proc)
+    raise AssertionError(
+        f"port-forward to svc/{svc_name} {local_port}:{remote_port} -n {NAMESPACE} "
+        f"did not become reachable within {timeout_s}s "
+        f"(proc alive={proc.poll() is None}).\n--- stderr ---\n{err or '(empty)'}"
+    )
 
 
 def _stop_port_forward(proc):
