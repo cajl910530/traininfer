@@ -257,6 +257,38 @@ func (r *Reconciler) readPolicy(ctx context.Context) (*Policy, error) {
 	return p, nil
 }
 
+// applyPolicyToController 把策略 ConfigMap 中的水位 / 低水位窗口 / 冷却应用到
+// controller，使其真正影响 Evaluate 的判定。
+//
+// 此前 readPolicy 解析了 highWM / lowWM / lowWindowSec / cooldownSec，却只有
+// rpsPerReplica 与 minReady 被消费——其余四项解析后直接丢弃，实际生效的永远
+// 是 main.go 里 tidal.New(...) 的硬编码默认值（0.30/0.75、15m、10m）。于是策略
+// 里的低水位窗口**静默失效**：把 lowWindowSec 调小毫无作用，缩容仍要求采样窗口
+// 覆盖 LowWindow*9/10（默认 13.5 分钟），任何短于该时长的观测都会被判为
+// "low watermark but window incomplete: hold"。
+//
+// Controller 的这四个字段是导出的，且每次 reconcile 都会重读策略，故每轮覆盖
+// 即可让策略变更即时生效。仅在策略显式给出正值时覆盖：留空/为 0 表示「不覆盖，
+// 沿用构造时的默认」，避免把未配置的项误清零值（0 水位会让 Evaluate 失去
+// fail-safe 语义）。
+func applyPolicyToController(c *Controller, policy *Policy) {
+	if policy == nil || c == nil {
+		return
+	}
+	if policy.HighWM > 0 {
+		c.HighWM = policy.HighWM
+	}
+	if policy.LowWM > 0 {
+		c.LowWM = policy.LowWM
+	}
+	if policy.LowWindowSec > 0 {
+		c.LowWindow = time.Duration(policy.LowWindowSec) * time.Second
+	}
+	if policy.CooldownSec > 0 {
+		c.Cooldown = time.Duration(policy.CooldownSec) * time.Second
+	}
+}
+
 // reconcileDeployment 对单个 Deployment 执行一次潮汐决策与执行。
 func (r *Reconciler) reconcileDeployment(ctx context.Context, dep *apps.Deployment, policy *Policy, now time.Time) error {
 	// 只处理带潮汐注解的 Deployment。
@@ -276,6 +308,9 @@ func (r *Reconciler) reconcileDeployment(ctx context.Context, dep *apps.Deployme
 	sample := LoadSample{At: now, EquivRPS: rps}
 	r.history.Append(dep.Name, sample)
 	window := r.history.Window(dep.Name)
+
+	// 2b. 把策略中的水位/窗口/冷却应用到 controller（见 applyPolicyToController）。
+	applyPolicyToController(r.controller, policy)
 
 	// 3. 构造 EvalContext。
 	ready := int(dep.Status.ReadyReplicas)
