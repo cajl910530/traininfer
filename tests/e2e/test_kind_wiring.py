@@ -1198,11 +1198,27 @@ def test_kind_wiring(kind_available):
         f"lease holder {old_holder!r} -> {new_holder!r}"
     )
 
-    # 9. (Optional, best-effort) Console readback of the freeze gate. Only when a
-    #    console Pod exists in this namespace; otherwise note and skip the assert.
-    console_pod = _console_pod()
+    # 9. (Optional, best-effort) Console readback of the freeze gate.
+    #
+    # The console Deployment is NOT gated by an `enabled` flag in the chart, so
+    # it is always rendered — a pod object will exist even when the console can
+    # never run. The wiring e2e only builds/loads the operator-family :ci
+    # images (tidal-controller / load-signal-writer / inference-gateway /
+    # operator); there is no console image, so the console pod stays un-runnable
+    # (ImagePullBackOff) and `kubectl port-forward svc/traininfer-console`
+    # exits rc=1. Checking only for pod *existence* therefore turned an
+    # explicitly-optional step into a hard failure.
+    #
+    # Gate on the pod actually being Ready instead: that is the real precondition
+    # for a working port-forward. When the console is not deployed for real (the
+    # normal case for this test), skip — which is exactly what "optional,
+    # best-effort" is meant to mean.
+    console_pod = _console_ready_pod()
     if not console_pod:
-        print("console not deployed in this namespace; skipping API readback assert")
+        print(
+            "console not running in this namespace (no Ready console pod); "
+            "skipping optional API readback assert"
+        )
         return
 
     svc_name = _console_service()
@@ -1246,7 +1262,24 @@ def _tidal_controller_pod():
     return None
 
 
-def _console_pod():
+def _console_ready_pod():
+    """Name of a console pod that is actually Ready, else None.
+
+    Note this is not a plain pod-existence check: the chart renders the console
+    Deployment unconditionally, so a pod object exists even when the image is
+    absent and the pod is stuck in ImagePullBackOff. Port-forward needs a
+    *running* pod, so the optional readback must gate on readiness, not
+    existence.
+
+    Reads the full pod list as JSON and filters on
+    ``status.conditions[type==Ready].status == "True"`` client-side: kubectl's
+    jsonpath cannot filter on a list element's field reliably across versions,
+    and ``.items[0]`` would pick an arbitrary (possibly not-Ready) pod.
+
+    Any failure — kubectl error, unparseable output, missing fields — yields
+    None, i.e. "no usable console", which makes the caller skip the optional
+    readback rather than fail the test.
+    """
     try:
         p = _run(
             [
@@ -1258,12 +1291,19 @@ def _console_pod():
                 "-l",
                 "app.kubernetes.io/component=console",
                 "-o",
-                "jsonpath={.items[0].metadata.name}",
+                "json",
             ],
             timeout=60,
         )
-        if p.returncode == 0 and (p.stdout or "").strip():
-            return p.stdout.strip()
+        if p.returncode != 0:
+            return None
+        items = (json.loads(p.stdout or "{}") or {}).get("items") or []
+        for item in items:
+            conds = (item.get("status") or {}).get("conditions") or []
+            if any(
+                c.get("type") == "Ready" and c.get("status") == "True" for c in conds
+            ):
+                return (item.get("metadata") or {}).get("name")
     except Exception:
         pass
     return None
