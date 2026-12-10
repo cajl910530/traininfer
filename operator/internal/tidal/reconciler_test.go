@@ -382,3 +382,70 @@ func TestReconcileSkipsNonTidalDeployment(t *testing.T) {
 		t.Errorf("non-tidal deployment should be unchanged, got %d", *got.Spec.Replicas)
 	}
 }
+
+// TestExecuteScaleUpWritesFreezeGate 回归：过载扩容必须同时冻结 Silver 准入。
+//
+// Evaluate 的 handleOverload 在**所有**过载分支上置 FreezeSilver=true，语义是
+// 「高水位 → 冻结让渡」。但 execute 此前只在 ActionFreeze 分支消费该标志，
+// scale-up 路径直接丢弃它：决策日志写着 freezeSilver=true，ConfigMap 却从未
+// 被创建，门禁形同虚设。kind e2e 实测复现（controller 决策 scale-up 且
+// freezeSilver=true，traininfer-tidal-admission 始终不存在）。
+//
+// 本测试直接驱动 execute，因此不依赖水位调参即可稳定复现该路径。
+func TestExecuteScaleUpWritesFreezeGate(t *testing.T) {
+	r, client := newTestReconciler(t, map[string]string{
+		"rpsPerReplica": "10",
+		"minReady":      "1",
+		"highWM":        "0.75",
+		"lowWM":         "0.30",
+	})
+	dep := newTestDeployment("tidal-svc", 2, 2, "20")
+	if _, err := client.AppsV1().Deployments(testNamespace).Create(
+		context.Background(), dep, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	dec := &Decision{Action: ActionScaleUp, Replicas: 1, FreezeSilver: true}
+	if err := r.execute(context.Background(), dep, dec, 20, 10); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+
+	cm, err := client.CoreV1().ConfigMaps(testNamespace).Get(
+		context.Background(), FreezeConfigMapName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("freeze gate ConfigMap was not written on scale-up: %v", err)
+	}
+	if cm.Data["status"] != "frozen" {
+		t.Errorf("expected status=frozen, got %q", cm.Data["status"])
+	}
+	if cm.Data["frozenAt"] == "" {
+		t.Error("expected frozenAt to be set")
+	}
+}
+
+// TestExecuteScaleUpWithoutFreezeGate 反向用例：FreezeSilver=false 时不得
+// 创建门禁——否则「扩容即冻结」会污染所有不要求让渡的部署。
+func TestExecuteScaleUpWithoutFreezeGate(t *testing.T) {
+	r, client := newTestReconciler(t, map[string]string{
+		"rpsPerReplica": "10",
+		"minReady":      "1",
+		"highWM":        "0.75",
+		"lowWM":         "0.30",
+	})
+	dep := newTestDeployment("tidal-svc", 2, 2, "20")
+	if _, err := client.AppsV1().Deployments(testNamespace).Create(
+		context.Background(), dep, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	dec := &Decision{Action: ActionScaleUp, Replicas: 1, FreezeSilver: false}
+	if err := r.execute(context.Background(), dep, dec, 20, 10); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+
+	_, err := client.CoreV1().ConfigMaps(testNamespace).Get(
+		context.Background(), FreezeConfigMapName, metav1.GetOptions{})
+	if err == nil {
+		t.Error("freeze gate must NOT be created when FreezeSilver is false")
+	}
+}
