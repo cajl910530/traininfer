@@ -610,8 +610,77 @@ def _wait_for(fn, desc, timeout_s):
             return last
         time.sleep(POLL_INTERVAL_S)
     raise AssertionError(
-        f"timed out after {timeout_s}s waiting for {desc}; last={last!r}"
+        f"timed out after {timeout_s}s waiting for {desc}; last={last!r}\n"
+        f"{_component_logs_detail()}"
     )
+
+
+def _component_logs_detail(tail=25):
+    """Dump recent logs of the signal-chain components plus the live counter, so
+    a timeout says *why* the chain stalled instead of just "last=None".
+
+    Covers the three links whose silence is otherwise indistinguishable:
+      - gateway: did it see traffic and what is the counter now?
+      - load-signal-writer: did it fetch the counter, and did it annotate?
+      - tidal-controller: did it consume the annotation at all?
+    """
+    lines = ["--- component logs (signal chain diagnosis) ---"]
+    selectors = (
+        ("gateway", "app.kubernetes.io/component=gateway"),
+        ("load-signal-writer", "app.kubernetes.io/component=load-signal-writer"),
+        ("tidal-controller", "app.kubernetes.io/component=tidal-controller"),
+    )
+    for name, sel in selectors:
+        try:
+            p = _run(
+                [
+                    "kubectl",
+                    "logs",
+                    "-n",
+                    NAMESPACE,
+                    "-l",
+                    sel,
+                    "--tail",
+                    str(tail),
+                    "--prefix",
+                    "--all-containers",
+                ],
+                timeout=45,
+            )
+            body = (p.stdout or "").strip() or (p.stderr or "").strip()
+            lines.append(f"[{name} logs] rc={p.returncode}\n{body or '(empty)'}")
+        except Exception as exc:  # pragma: no cover - diagnostic only
+            lines.append(f"[{name} logs] diagnostic failed: {exc}")
+    # The raw counter the writer is supposed to be consuming.
+    try:
+        p = _run(
+            [
+                "kubectl",
+                "exec",
+                "-n",
+                NAMESPACE,
+                "-l",
+                "app.kubernetes.io/component=gateway",
+                "--",
+                "wget",
+                "-qO-",
+                "http://127.0.0.1:8090/metrics",
+            ],
+            timeout=45,
+        )
+        body = (p.stdout or "").strip()
+        counter = [
+            ln
+            for ln in body.splitlines()
+            if ln.startswith("traininfer_gateway_requests_total")
+        ]
+        lines.append(
+            "[gateway /metrics counter] "
+            + (counter[0] if counter else f"(not found; rc={p.returncode})")
+        )
+    except Exception as exc:  # pragma: no cover - diagnostic only
+        lines.append(f"[gateway /metrics] diagnostic failed: {exc}")
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
