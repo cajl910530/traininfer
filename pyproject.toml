@@ -9,9 +9,18 @@
 #   - tests/ 额外用 jsonschema、kubernetes、numpy。
 # torch 走 CPU 索引安装（见 CI），CUDA/verl 等重型依赖放可选 extras。
 #
-# 仓库尚未 pip install -e（以 sys.path + conftest.py 方式运行），
-# 故 [tool.hatch.build.targets.wheel] 仅用于满足 `pip install -e .`，
-# 不发布 wheel。
+# 仓库以 sys.path + conftest.py 方式运行，不发布 wheel；
+# [build-system] + [tool.hatch.build.targets.wheel] 仅用于满足
+# `pip install -e ".[dev]"`（CI 与 make install-lint 使用）。
+#
+# 必须显式声明 hatchling 为构建后端：否则 pip 回退到 setuptools，
+# 而 setuptools 的 flat-layout 自动发现会在本仓库遇到多个顶层目录
+# （ops/ deploy/ worker/ console/ operator/ contracts/）而报错
+# "Multiple top-level packages discovered in a flat-layout"。
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
 
 [project]
 name = "traininfer"
