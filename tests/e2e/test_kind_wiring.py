@@ -954,8 +954,14 @@ def test_kind_wiring(kind_available):
 
         def _traffic_loop():
             try:
+                # Span BOTH load-driven windows: the writer publishes the
+                # annotation, then the controller needs time to observe it and
+                # scale. Stopping after the first window left the second with no
+                # load, so rps decayed and the controller correctly held.
                 ok, errs = _generate_gateway_traffic_sustained(
-                    TRAFFIC_LOCAL_PORT, ANNOTATION_TIMEOUT_S, stop=traffic_stop
+                    TRAFFIC_LOCAL_PORT,
+                    ANNOTATION_TIMEOUT_S + SCALE_TIMEOUT_S,
+                    stop=traffic_stop,
                 )
                 traffic_ok[0] = ok
                 traffic_err.extend(errs)
@@ -986,35 +992,41 @@ def test_kind_wiring(kind_available):
                 f"load-signal-writer to publish non-zero {LOAD_RPS_ANNOTATION} on {DEPLOY_NAME}",
                 ANNOTATION_TIMEOUT_S,
             )
+            assert writer_rps, (
+                f"load-signal-writer never wrote a non-zero {LOAD_RPS_ANNOTATION} within "
+                f"{ANNOTATION_TIMEOUT_S}s (last raw={_get_annotation(LOAD_RPS_ANNOTATION)!r}). "
+                f"FAILING rather than falling back to the manual annotation: the "
+                f"writer→annotation→controller chain is what this test exists to prove. "
+                f"Check `kubectl logs -l app.kubernetes.io/component=load-signal-writer -n {NAMESPACE}` "
+                f"and `kubectl logs -l app.kubernetes.io/component=gateway -n {NAMESPACE}`."
+            )
+
+            # Now the CONSUMER (controller) must react: scale 2→≥3.
+            def scaled_up():
+                r = _get_replicas()
+                if r is not None and r >= 3:
+                    return r
+                return None
+
+            up = _wait_for(
+                scaled_up,
+                f"scale-up (spec.replicas > 2) on {DEPLOY_NAME}",
+                SCALE_TIMEOUT_S,
+            )
+            assert isinstance(up, int) and up >= 3, (
+                f"controller did not scale up after writer annotation "
+                f"(load-rps={writer_rps}): replicas={up!r}"
+            )
         finally:
-            # Stop the sustained generator as soon as the assertion resolves, so a
-            # passing run does not leave traffic hammering the cluster through the
-            # remaining scale-down/freeze/leader-failover phases.
+            # Stop the sustained generator only once BOTH load-driven assertions
+            # have resolved. Retiring it after the annotation check alone was a
+            # bug: the controller then saw rps decay to 0 and correctly held, so
+            # the scale-up assertion timed out even though the chain was healthy
+            # (observed in CI: writer annotated 17.0 → 8.0 → 2.0 → 0 while the
+            # poller had already stopped generating traffic). Traffic must span
+            # the annotation AND the scale-up window.
             traffic_stop.set()
             traffic_thread.join(timeout=15)
-        assert writer_rps, (
-            f"load-signal-writer never wrote a non-zero {LOAD_RPS_ANNOTATION} within "
-            f"{ANNOTATION_TIMEOUT_S}s (last raw={_get_annotation(LOAD_RPS_ANNOTATION)!r}). "
-            f"FAILING rather than falling back to the manual annotation: the "
-            f"writer→annotation→controller chain is what this test exists to prove. "
-            f"Check `kubectl logs -l app.kubernetes.io/component=load-signal-writer -n {NAMESPACE}` "
-            f"and `kubectl logs -l app.kubernetes.io/component=gateway -n {NAMESPACE}`."
-        )
-
-        # Now the CONSUMER (controller) must react: scale 2→≥3.
-        def scaled_up():
-            r = _get_replicas()
-            if r is not None and r >= 3:
-                return r
-            return None
-
-        up = _wait_for(
-            scaled_up, f"scale-up (spec.replicas > 2) on {DEPLOY_NAME}", SCALE_TIMEOUT_S
-        )
-        assert isinstance(up, int) and up >= 3, (
-            f"controller did not scale up after writer annotation "
-            f"(load-rps={writer_rps}): replicas={up!r}"
-        )
 
         # Freeze gate must exist and be frozen (scale-up sets FreezeSilver=true).
         def frozen():
