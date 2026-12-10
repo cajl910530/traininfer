@@ -101,6 +101,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -1019,6 +1020,30 @@ def _console_tidal_admission(local_port):
 # ---------------------------------------------------------------------------
 import textwrap as _tw  # noqa: E402
 
+# Scalars PyYAML resolves to a non-string type. This mirrors PyYAML's own
+# implicit-resolver regexes (yaml/resolver.py, Resolver.yaml1_1), covering the
+# YAML 1.1 tag family: bool, null, int (dec/hex/oct/binary/sexagesimal/underscored),
+# float (incl. .inf/.nan and exponents), and timestamp.
+#
+# Hand-rolled per-form checks were tried first and kept missing cases — Python's
+# float() accepts "1_000" but rejects ".inf", and nothing caught "0x1f"/"0b101"/
+# bare dates — so the resolver patterns are used directly instead of approximating.
+_YAML_NON_STRING_RES = [
+    re.compile(p)
+    for p in (
+        r"^(?:yes|Yes|YES|no|No|NO|true|True|TRUE|false|False|FALSE|on|On|ON|off|Off|OFF)$",
+        r"^(?:null|Null|NULL|~|)$",
+        r"^(?:[-+]?0b[0-1_]+|[-+]?0x[0-9a-fA-F_]+|[-+]?0o?[0-7_]+|[-+]?(?:0|[1-9][0-9_]*)|[-+]?[1-9][0-9_]*(:[0-5]?[0-9])+)$",
+        r"^(?:[-+]?(?:[0-9][0-9_]*)\.[0-9_]*(?:[eE][-+][0-9]+)?"
+        r"|\.[0-9_]+(?:[eE][-+][0-9]+)?"
+        r"|[-+]?[0-9][0-9_]*(?:\.[0-9_]*)?[eE][-+]?[0-9]+"
+        r"|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$",
+        r"^(?:\d{4}-\d\d?-\d\d?"
+        r"(?:[Tt]|[ \t]+)\d\d?:\d\d:\d\d(?:\.\d*)?(?:[ \t]*(?:Z|[-+]\d\d?(?::?\d\d)?))?"
+        r"|\d{4}-\d\d?-\d\d?)$",
+    )
+]
+
 
 def _yaml_scalar(v):
     if v is None:
@@ -1034,9 +1059,24 @@ def _yaml_scalar(v):
         any(c in s for c in ":#{}[]&*!|>'\"%@`,")
         or s != s.strip()
         or s.startswith("- ")
+        # 字符串若形如数字/布尔/null，裸标量会被 YAML 解析回非字符串类型，
+        # 必须显式加引号。典型故障：ConfigMap.data 要求 map[string]string，
+        # 而 "10"/"0.75" 被 dump 成裸 10/0.75 后，kubectl apply 报
+        # "cannot unmarshal number into Go struct field ConfigMap.data of type string"。
+        or _yaml_looks_non_string(s)
     ):
         return json.dumps(s)
     return s
+
+
+def _yaml_looks_non_string(s):
+    """True if the bare scalar ``s`` would resolve to a non-string type.
+
+    Uses PyYAML's own implicit-resolver patterns (_YAML_NON_STRING_RES) rather than
+    approximating with float()/str comparisons, so emission stays faithful to the
+    source types. Kept regex-only on purpose: this module emits with the stdlib.
+    """
+    return any(rx.match(s) is not None for rx in _YAML_NON_STRING_RES)
 
 
 def _yaml_key(k):
