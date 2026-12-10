@@ -1,0 +1,36 @@
+{
+  "id": "cap-qwen3-27b-rtx6000-20261208",
+  "model_version": "Qwen3.8-27B-FP8@vllm-0.32.0",
+  "device": "NVIDIA RTX PRO 6000 Blackwell 96GB",
+  "image_digest": "vllm-0.32.0-06c8ba0a",
+  "request_set": "synthetic-256tok-prompt-256tok-gen",
+  "max_concurrency": 8,
+  "target_rps": 5.0,
+  "qualified_rps": 1.309,
+  "ttft_p50_ms": 220.6,
+  "ttft_p95_ms": 272.0,
+  "ttft_p99_ms": 782.9,
+  "latency_p50_ms": 6055.0,
+  "latency_p95_ms": 6105.5,
+  "latency_p99_ms": 6603.7,
+  "error_rate": 0.0,
+  "slo_ttft_limit_ms": 5000,
+  "slo_pass_rate": 1.0,
+  "benchmark_run_id": "bench-20261208-8x60s",
+  "created_at": "2026-12-08T12:24:31Z",
+  "metadata": {
+    "params": {
+      "prompt_len": 256,
+      "max_tokens": 256,
+      "concurrency": 8,
+      "duration_s": 60
+    },
+    "tokens_per_second": 548.5,
+    "completion_tokens_per_second": 335.1,
+    "requests_total": 80,
+    "requests_ok": 80,
+    "vllm_version": "0.32.0",
+    "gpu_memory_mb": 97887,
+    "hami_resources": "nvidia.com/gpucores=100, nvidia.com/gpumem=97887"
+  }
+}

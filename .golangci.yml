@@ -1,0 +1,97 @@
+# golangci-lint v2 配置（operator/ Go 模块）。
+#
+# 用法：在 operator/ 目录下运行 `golangci-lint run`，或仓库根
+# `make lint-go`（已 cd 到 operator/）。
+#
+# 规则集取向：宁缺毋滥——只开启能抓真实缺陷的 linter
+# （govet/staticcheck/ineffassign/unused/errorlint/bodyclose/gosec 等），
+# 风格类（gofmt/goimports）交给 formatters，避免与编辑器/CI 冲突。
+# 生成代码（operator/gen/）与测试文件按惯例豁免。
+version: "2"
+
+run:
+  timeout: 10m
+  issues-exit-code: 1
+  # 配置在仓库根、代码在 operator/：golangci-lint 从当前目录向上查找
+  # 配置，因此须在 operator/ 下运行（make lint-go 已处理）。
+  # 默认包含 _test.go 文件（tests 选项在 v2 已移除，测试文件由
+  # exclusions.rules 中 path: _test\.go 放宽）。
+
+linters:
+  # 关闭全部默认 linter，只保留下面显式开启的，避免版本升级引入新噪音。
+  default: none
+  enable:
+    - govet
+    - staticcheck
+    - ineffassign
+    - unused
+    - misspell
+    - unparam
+    - gocyclo
+    - gosec
+    - revive
+    - whitespace
+    - errorlint
+    - bodyclose
+
+  settings:
+    gocyclo:
+      # 阈值 30：operator 控制器/协调逻辑允许适度复杂度，只抓极端函数。
+      min-complexity: 30
+    gosec:
+      excludes:
+        - G104 # 未检查的 error 交给 errcheck/静态检查，避免重复噪音
+        - G404 # 使用 math/rand 非安全场景（调度/采样），非加密用途
+    revive:
+      # 关闭 var-naming（存量缩写命名较多，如 tidal/gpu 相关），
+      # 其余规则保持默认。
+      rules:
+        - name: var-naming
+          disabled: true
+        - name: exported
+          disabled: true # 注释风格豁免（存量代码无完整 doc 注释）
+        - name: package-comments
+          disabled: true
+        - name: increment-decrement
+          disabled: true
+        - name: confusing-naming
+          disabled: true
+        - name: flag-parameter
+          disabled: true
+        - name: cognitive-complexity
+          disabled: true
+        - name: function-length
+          disabled: true
+        - name: line-length-limit
+          disabled: true
+    errorlint:
+      # 只对 fmt.Errorf 用 %w 包装的裸 err 比较报警，避免全量噪音。
+      errorf: true
+      asserts: false
+      comparison: true
+
+  exclusions:
+    # 生成代码与 vendor 目录整体豁免。
+    paths:
+      - operator/gen
+      - .*_pb2\.py
+      - vendor
+    rules:
+      # 测试文件放宽：允许未用变量/字段、忽略 errcheck 类问题、
+      # 允许 gosec 在测试中的常见模式（如 G404 math/rand）。
+      - path: _test\.go
+        linters:
+          - gosec
+          - unparam
+          - revive
+          - gocyclo
+
+formatters:
+  enable:
+    - goimports
+    - gofmt
+  settings:
+    goimports:
+      # 本地前缀：traininfer.io/operator 的导入与第三方分开分组。
+      local-prefixes:
+        - traininfer.io

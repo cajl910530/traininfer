@@ -1,0 +1,620 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>节点监控 · 训推一体化平台</title>
+  <link rel="stylesheet" href="/static/console.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --primary: #3b82f6;
+      --success: #10b981;
+      --warning: #f59e0b;
+      --danger: #ef4444;
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --surface-hover: #334155;
+      --text: #f1f5f9;
+      --text-muted: #94a3b8;
+      --border: #334155;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      line-height: 1.5;
+    }
+
+    .topbar {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 0.75rem 1.5rem;
+      display: flex;
+      align-items: center;
+      gap: 2rem;
+    }
+
+    .brand {
+      font-weight: 600;
+      font-size: 1.125rem;
+      color: var(--primary);
+    }
+
+    nav {
+      display: flex;
+      gap: 1.5rem;
+    }
+
+    nav a {
+      color: var(--text-muted);
+      text-decoration: none;
+      font-size: 0.875rem;
+      transition: color 0.2s;
+    }
+
+    nav a:hover, nav a.active {
+      color: var(--text);
+    }
+
+    main {
+      max-width: 1600px;
+      margin: 0 auto;
+      padding: 2rem 1.5rem;
+    }
+
+    .page-header {
+      margin-bottom: 2rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .page-header h1 {
+      margin: 0 0 0.5rem 0;
+      font-size: 1.875rem;
+      font-weight: 700;
+    }
+
+    .page-header p {
+      margin: 0;
+      color: var(--text-muted);
+      font-size: 0.875rem;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(350px, 1fr));
+      gap: 1.5rem;
+      margin-bottom: 2rem;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 0.5rem;
+      padding: 1.5rem;
+    }
+
+    .card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 1rem;
+    }
+
+    .card-title {
+      margin: 0;
+      font-size: 1rem;
+      font-weight: 600;
+    }
+
+    button {
+      padding: 0.5rem 1rem;
+      border: none;
+      border-radius: 0.375rem;
+      font-size: 0.875rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+
+    button.primary {
+      background: var(--primary);
+      color: white;
+    }
+
+    button.secondary {
+      background: var(--surface-hover);
+      color: var(--text);
+    }
+
+    button.secondary:hover {
+      background: #475569;
+    }
+
+    button.small {
+      padding: 0.375rem 0.75rem;
+      font-size: 0.75rem;
+    }
+
+    .node-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 0.5rem;
+      padding: 1.5rem;
+      margin-bottom: 1.5rem;
+    }
+
+    .node-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 1rem;
+      padding-bottom: 1rem;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .node-name {
+      font-size: 1.125rem;
+      font-weight: 600;
+    }
+
+    .node-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.375rem 0.75rem;
+      border-radius: 0.375rem;
+      font-size: 0.75rem;
+      font-weight: 500;
+      background: rgba(16, 185, 129, 0.1);
+      color: var(--success);
+    }
+
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--success);
+    }
+
+    .metric-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 1rem;
+      margin-bottom: 1.5rem;
+    }
+
+    .metric {
+      padding: 1rem;
+      background: var(--bg);
+      border-radius: 0.375rem;
+      text-align: center;
+    }
+
+    .metric-label {
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      margin-bottom: 0.5rem;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+
+    .metric-value {
+      font-size: 1.5rem;
+      font-weight: 700;
+      color: var(--primary);
+    }
+
+    .metric-unit {
+      font-size: 0.875rem;
+      color: var(--text-muted);
+      margin-left: 0.25rem;
+    }
+
+    .gpu-card {
+      background: var(--bg);
+      border-radius: 0.375rem;
+      padding: 1rem;
+      margin-bottom: 1rem;
+    }
+
+    .gpu-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 0.75rem;
+    }
+
+    .gpu-name {
+      font-size: 0.875rem;
+      font-weight: 600;
+    }
+
+    .gpu-usage {
+      font-size: 0.75rem;
+      color: var(--text-muted);
+    }
+
+    .progress-bar {
+      width: 100%;
+      height: 8px;
+      background: var(--surface);
+      border-radius: 4px;
+      overflow: hidden;
+      margin-bottom: 0.5rem;
+    }
+
+    .progress-fill {
+      height: 100%;
+      background: linear-gradient(90deg, var(--primary), var(--success));
+      transition: width 0.3s ease;
+    }
+
+    .progress-fill.high {
+      background: linear-gradient(90deg, var(--warning), var(--danger));
+    }
+
+    .gpu-stats {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 0.5rem;
+      font-size: 0.75rem;
+    }
+
+    .gpu-stat {
+      text-align: center;
+    }
+
+    .gpu-stat-label {
+      color: var(--text-muted);
+      margin-bottom: 0.25rem;
+    }
+
+    .gpu-stat-value {
+      font-weight: 600;
+    }
+
+    .chart-container {
+      margin-top: 1rem;
+      height: 200px;
+      position: relative;
+    }
+
+    .pod-list {
+      margin-top: 1rem;
+    }
+
+    .pod-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 0.75rem;
+      background: var(--bg);
+      border-radius: 0.375rem;
+      margin-bottom: 0.5rem;
+      font-size: 0.875rem;
+    }
+
+    .pod-name {
+      font-weight: 500;
+    }
+
+    .pod-status {
+      padding: 0.25rem 0.5rem;
+      border-radius: 0.25rem;
+      font-size: 0.75rem;
+      font-weight: 500;
+    }
+
+    .pod-status.running {
+      background: rgba(16, 185, 129, 0.2);
+      color: var(--success);
+    }
+
+    .pod-status.pending {
+      background: rgba(245, 158, 11, 0.2);
+      color: var(--warning);
+    }
+
+    .pod-status.failed {
+      background: rgba(239, 68, 68, 0.2);
+      color: var(--danger);
+    }
+
+    .refresh-indicator {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.75rem;
+      color: var(--text-muted);
+    }
+
+    .refresh-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--success);
+      animation: pulse 2s infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.3; }
+    }
+
+    @media (max-width: 768px) {
+      .grid {
+        grid-template-columns: 1fr;
+      }
+      
+      .metric-grid {
+        grid-template-columns: repeat(2, 1fr);
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">训推一体化平台</span>
+    <nav>
+      <a href="/">工作台</a>
+      <a href="/models">模型部署</a>
+      <a href="/cluster">集群作业</a>
+      <a href="/benchmark">推理压测</a>
+      <a href="/model-chain">链路追踪</a>
+      <a href="/evaluation">模型评估</a>
+      <a href="/monitoring" class="active">节点监控</a>
+      <a href="/tidal">潮汐编排</a>
+    </nav>
+  </header>
+
+  <main>
+    <div class="page-header">
+      <div>
+        <h1>节点监控</h1>
+        <p>实时监控集群节点、GPU 和资源使用情况</p>
+      </div>
+      <div class="refresh-indicator">
+        <span class="refresh-dot"></span>
+        <span>自动刷新 (5秒)</span>
+      </div>
+    </div>
+
+    <!-- 集群概览 -->
+    <div class="grid">
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">集群概览</h3>
+          <button id="refresh-cluster" type="button" class="secondary small">刷新</button>
+        </div>
+        <div class="metric-grid">
+          <div class="metric">
+            <div class="metric-label">节点总数</div>
+            <div class="metric-value" id="cluster-nodes">-</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">运行中</div>
+            <div class="metric-value" id="cluster-running">-</div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">Pod 总数</div>
+            <div class="metric-value" id="cluster-pods">-</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">资源使用</h3>
+        </div>
+        <div class="metric-grid">
+          <div class="metric">
+            <div class="metric-label">CPU 使用率</div>
+            <div class="metric-value" id="resource-cpu">-<span class="metric-unit">%</span></div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">内存使用率</div>
+            <div class="metric-value" id="resource-memory">-<span class="metric-unit">%</span></div>
+          </div>
+          <div class="metric">
+            <div class="metric-label">GPU 使用率</div>
+            <div class="metric-value" id="resource-gpu">-<span class="metric-unit">%</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 节点详情 -->
+    <div id="nodes-container">
+      <p style="color: var(--text-muted); text-align: center; padding: 2rem;">加载节点信息...</p>
+    </div>
+  </main>
+
+  <script>
+    let refreshInterval = null;
+    let gpuCharts = {};
+
+    document.addEventListener('DOMContentLoaded', () => {
+      loadClusterOverview();
+      loadNodes();
+      
+      document.getElementById('refresh-cluster').addEventListener('click', () => {
+        loadClusterOverview();
+        loadNodes();
+      });
+      
+      // 自动刷新
+      refreshInterval = setInterval(() => {
+        loadClusterOverview();
+        loadNodes();
+      }, 5000);
+    });
+
+    async function loadClusterOverview() {
+      try {
+        // 这里应该调用实际的集群 API
+        // 暂时使用模拟数据
+        document.getElementById('cluster-nodes').textContent = '1';
+        document.getElementById('cluster-running').textContent = '1';
+        document.getElementById('cluster-pods').textContent = '5';
+        document.getElementById('resource-cpu').textContent = '45';
+        document.getElementById('resource-memory').textContent = '62';
+        document.getElementById('resource-gpu').textContent = '78';
+      } catch (err) {
+        console.error('Failed to load cluster overview:', err);
+      }
+    }
+
+    async function loadNodes() {
+      try {
+        // 这里应该调用实际的节点 API
+        // 暂时使用模拟数据
+        const nodes = [
+          {
+            name: 'gpu-node-1',
+            status: 'Ready',
+            ip: '192.0.2.10',
+            cpus: 32,
+            memory: '128Gi',
+            gpus: [
+              {
+                name: 'NVIDIA RTX PRO 6000 Blackwell',
+                memory_total: 96,
+                memory_used: 75,
+                utilization: 78,
+                temperature: 65,
+                power: 250
+              }
+            ]
+          }
+        ];
+        
+        renderNodes(nodes);
+      } catch (err) {
+        console.error('Failed to load nodes:', err);
+        document.getElementById('nodes-container').innerHTML = 
+          '<p style="color: var(--danger); text-align: center; padding: 2rem;">加载节点信息失败</p>';
+      }
+    }
+
+    function renderNodes(nodes) {
+      const container = document.getElementById('nodes-container');
+      
+      container.innerHTML = nodes.map(node => `
+        <div class="node-card">
+          <div class="node-header">
+            <div>
+              <div class="node-name">${node.name}</div>
+              <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 0.25rem;">
+                ${node.ip} · ${node.cpus} CPUs · ${node.memory}
+              </div>
+            </div>
+            <div class="node-status">
+              <span class="status-dot"></span>
+              <span>${node.status}</span>
+            </div>
+          </div>
+          
+          ${node.gpus && node.gpus.length > 0 ? `
+            <h4 style="margin: 0 0 1rem 0; font-size: 0.875rem; color: var(--text-muted);">GPU 设备</h4>
+            ${node.gpus.map((gpu, idx) => renderGPU(gpu, idx)).join('')}
+          ` : '<p style="color: var(--text-muted); font-size: 0.875rem;">无 GPU 设备</p>'}
+        </div>
+      `).join('');
+    }
+
+    function renderGPU(gpu, index) {
+      const memoryPercent = (gpu.memory_used / gpu.memory_total * 100).toFixed(1);
+      const isHighUsage = gpu.utilization > 80;
+      
+      return `
+        <div class="gpu-card">
+          <div class="gpu-header">
+            <div class="gpu-name">GPU ${index}: ${gpu.name}</div>
+            <div class="gpu-usage">利用率 ${gpu.utilization}%</div>
+          </div>
+          
+          <div class="progress-bar">
+            <div class="progress-fill ${isHighUsage ? 'high' : ''}" style="width: ${gpu.utilization}%"></div>
+          </div>
+          
+          <div class="gpu-stats">
+            <div class="gpu-stat">
+              <div class="gpu-stat-label">显存</div>
+              <div class="gpu-stat-value">${gpu.memory_used}/${gpu.memory_total} GB</div>
+            </div>
+            <div class="gpu-stat">
+              <div class="gpu-stat-label">温度</div>
+              <div class="gpu-stat-value">${gpu.temperature}°C</div>
+            </div>
+            <div class="gpu-stat">
+              <div class="gpu-stat-label">功耗</div>
+              <div class="gpu-stat-value">${gpu.power}W</div>
+            </div>
+          </div>
+          
+          <div class="chart-container">
+            <canvas id="gpu-chart-${index}"></canvas>
+          </div>
+        </div>
+      `;
+    }
+
+    function updateGPUChart(gpuIndex, data) {
+      const canvasId = `gpu-chart-${gpuIndex}`;
+      const ctx = document.getElementById(canvasId);
+      
+      if (!ctx) return;
+      
+      if (gpuCharts[gpuIndex]) {
+        gpuCharts[gpuIndex].destroy();
+      }
+      
+      gpuCharts[gpuIndex] = new Chart(ctx.getContext('2d'), {
+        type: 'line',
+        data: {
+          labels: data.labels,
+          datasets: [{
+            label: 'GPU 利用率 (%)',
+            data: data.values,
+            borderColor: '#3b82f6',
+            backgroundColor: 'rgba(59, 130, 246, 0.1)',
+            tension: 0.4,
+            fill: true
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: {
+              display: false
+            }
+          },
+          scales: {
+            x: {
+              display: false
+            },
+            y: {
+              beginAtZero: true,
+              max: 100,
+              grid: {
+                color: '#334155'
+              },
+              ticks: {
+                color: '#94a3b8'
+              }
+            }
+          }
+        }
+      });
+    }
+  </script>
+</body>
+</html>

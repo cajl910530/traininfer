@@ -1,0 +1,588 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>链路追踪 · 训推一体化平台</title>
+<link rel="stylesheet" href="/static/console.css">
+<style>
+  /* ===== 引导区 ===== */
+  .guide {
+    padding: 28px 0 8px;
+    display: grid; grid-template-columns: 1fr auto; gap: 12px 32px; align-items: center;
+  }
+  .guide-text h1 { font-size: 22px; margin: 0 0 6px; font-weight: 700; }
+  .guide-text p { margin: 0; color: var(--text-2); font-size: 14px; line-height: 1.6; max-width: 560px; }
+  .guide-steps {
+    display: flex; gap: 0; align-items: center;
+    font-size: 12px; color: var(--text-3); white-space: nowrap;
+  }
+  .gs { display: flex; align-items: center; gap: 6px; padding: 6px 12px;
+    background: var(--surface-2); border: 1px solid var(--border); border-radius: 20px; }
+  .gs::after { content: "→"; margin-left: 12px; color: var(--text-3); }
+  .gs:last-child::after { content: ""; }
+  .gs b { color: var(--text); font-weight: 600; }
+
+  /* ===== 空态（未选模型时） ===== */
+  .empty-state {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 80px 20px; text-align: center;
+  }
+  .empty-state .es-icon { font-size: 48px; margin-bottom: 20px; opacity: .5; }
+  .empty-state h2 { font-size: 18px; margin: 0 0 10px; color: var(--text); }
+  .empty-state p { color: var(--text-3); font-size: 14px; max-width: 420px; line-height: 1.7; }
+  .empty-state .es-actions { margin-top: 28px; display: flex; gap: 12px; }
+
+  /* ===== 选择器（紧凑） ===== */
+  .ver-bar {
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+    padding: 14px 0; border-bottom: 1px solid var(--border); margin-bottom: 20px;
+  }
+  .ver-bar label { font-size: 13px; color: var(--text-2); font-weight: 550; flex-shrink: 0; }
+  .ver-bar select { min-width: 280px; max-width: 440px; }
+  .ver-bar .ver-meta { margin-left: auto; font-size: 12px; color: var(--text-3); font-family: var(--mono); }
+
+  /* ===== 健康度（顶部摘要条） ===== */
+  .health-strip {
+    display: flex; gap: 8px 20px; flex-wrap: wrap; align-items: center;
+    padding: 12px 18px; margin-bottom: 20px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+  }
+  .hs-item { display: flex; align-items: center; gap: 7px; font-size: 13px; }
+  .hs-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+  .hs-item.ok   .hs-dot { background: var(--ok);   box-shadow: 0 0 6px rgba(52,211,153,.6); }
+  .hs-item.warn .hs-dot { background: var(--warn); box-shadow: 0 0 6px rgba(251,191,36,.6); }
+  .hs-item.err  .hs-dot { background: var(--err);  box-shadow: 0 0 6px rgba(251,113,133,.6); }
+  .hs-item.idle .hs-dot { background: var(--idle); }
+
+  /* ===== 主体：时间线（全宽，无三栏） ===== */
+  .chain-body { padding-bottom: 40px; }
+  .chain-meta {
+    display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 20px;
+    font-size: 12.5px; color: var(--text-3);
+  }
+  .chain-meta .cm { display: flex; align-items: center; gap: 5px; }
+  .chain-meta .cm b { color: var(--text-2); font-weight: 600; }
+
+  .timeline { list-style: none; margin: 0; padding: 0; position: relative; max-width: 780px; }
+  .timeline::before {
+    content: ""; position: absolute; left: 11px; top: 12px; bottom: 12px;
+    width: 2px; background: linear-gradient(180deg, var(--border-glow), var(--border)); opacity: .4;
+  }
+  .tl-node { position: relative; padding-left: 42px; margin-bottom: 6px; }
+  .tl-dot {
+    position: absolute; left: 0; top: 9px;
+    width: 24px; height: 24px; border-radius: 50%;
+    display: grid; place-items: center; font-size: 12px;
+    background: var(--surface-2); border: 2px solid var(--border);
+  }
+  .tl-dot.benchmark { border-color: var(--info); background: rgba(56,189,248,.12); }
+  .tl-dot.capacity  { border-color: var(--ok);   background: rgba(52,211,153,.12); }
+  .tl-dot.tidal     { border-color: var(--warn);  background: rgba(251,191,36,.12); }
+  .tl-dot.train     { border-color: var(--err);   background: rgba(251,113,133,.12); }
+  .tl-dot.restore   { border-color: var(--idle);  background: rgba(148,163,184,.1); }
+
+  .tl-head {
+    display: flex; align-items: center; gap: 12px;
+    padding: 12px 16px; cursor: pointer;
+    background: var(--surface); border: 1px solid transparent;
+    border-radius: 10px; transition: all .12s;
+  }
+  .tl-head:hover { background: var(--surface-2); border-color: var(--border); }
+  .tl-node.open .tl-head { border-color: var(--brand); background: var(--info-soft); }
+  .tl-label { font-weight: 600; font-size: 14px; min-width: 80px; }
+  .tl-summary { color: var(--text-3); font-size: 13px; flex: 1; min-width: 0;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tl-time { font-family: var(--mono); font-size: 11.5px; color: var(--text-3); white-space: nowrap; }
+  .tl-caret { color: var(--text-3); font-size: 11px; transition: transform .15s; flex-shrink: 0; }
+  .tl-node.open .tl-caret { transform: rotate(90deg); color: var(--brand); }
+
+  .tl-detail {
+    margin: 6px 0 10px 16px; padding: 16px 20px;
+    background: rgba(6,12,24,.5); border: 1px solid var(--border);
+    border-radius: 10px;
+  }
+  .tl-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 24px; }
+  @media (max-width: 600px) { .tl-grid { grid-template-columns: 1fr; } }
+  .tl-grid .info-row { border-bottom: 0; padding: 4px 0; }
+  .tl-grid .k { color: var(--text-3); font-size: 12px; }
+  .tl-grid .v { font-size: 12.5px; }
+
+  .tl-empty { color: var(--text-3); text-align: center; padding: 60px 0; font-size: 14px; line-height: 1.8; }
+
+  /* ===== 响应式 ===== */
+  @media (max-width: 900px) {
+    .guide { grid-template-columns: 1fr; }
+    .guide-steps { justify-content: center; }
+  }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <span class="brand">训推一体化平台</span>
+  <nav>
+    <a href="/">工作台</a>
+    <a href="/models">模型部署</a>
+    <a href="/cluster">集群作业</a>
+    <a href="/benchmark">推理压测</a>
+    <a href="/model-chain" class="active">链路追踪</a>
+    <a href="/evaluation">模型评估</a>
+    <a href="/monitoring">节点监控</a>
+    <a href="/tidal">潮汐编排</a>
+  </nav>
+  <span class="env"></span>
+</header>
+
+<main>
+  <!-- 引导区 -->
+  <div class="guide">
+    <div class="guide-text">
+      <h1>链路追踪</h1>
+      <p>选择一个模型版本，查看它从压测标定 → 容量记录 → 潮汐调度 → 训练迭代 → 容量恢复的完整生命周期。</p>
+    </div>
+    <div class="guide-steps">
+      <span class="gs"><b>压测</b> 标定容量</span>
+      <span class="gs"><b>潮汐</b> 借还 GPU</span>
+      <span class="gs"><b>训练</b> GRPO 迭代</span>
+      <span class="gs"><b>恢复</b> 归还容量</span>
+    </div>
+  </div>
+
+  <!-- 空态（未选模型时显示） -->
+  <div class="empty-state" id="emptyState" hidden>
+    <div class="es-icon">⚡</div>
+    <h2>还没有模型版本</h2>
+    <p>完成一次推理压测或提交一次训练后，该模型版本会自动出现在这里，<br>之后你就能追踪它的完整链路。</p>
+    <div class="es-actions">
+      <a href="/benchmark" class="btn">去压测</a>
+      <a href="/" class="btn btn-ghost">去训练</a>
+    </div>
+  </div>
+
+  <!-- 有数据时 -->
+  <div id="chainContent" hidden>
+    <!-- 版本选择 -->
+    <div class="ver-bar">
+      <label for="modelVersion">模型版本</label>
+      <select id="modelVersion"><option value="">加载中…</option></select>
+      <span class="ver-meta" id="verMeta"></span>
+    </div>
+
+    <!-- 健康度摘要 -->
+    <div class="health-strip" id="healthStrip"></div>
+
+    <!-- 链路元信息 -->
+    <div class="chain-meta" id="chainMeta"></div>
+
+    <!-- 时间线 -->
+    <div class="chain-body">
+      <ul class="timeline" id="timeline"></ul>
+      <div class="tl-empty" id="timelineEmpty" hidden>
+        该版本暂无链路事件<br>
+        <span class="muted small">完成压测、潮汐交接或训练后，事件会按时间出现在这里</span>
+      </div>
+    </div>
+  </div>
+
+  <div id="chainNotice" role="alert" data-base-class=""></div>
+</main>
+
+<script src="/static/console.js"></script>
+<script>
+(() => {
+  "use strict";
+  const token = sessionStorage.getItem("console_token");
+  if (token) window.Console.setToken(token);
+  const { el, get, badge, isActive, fmtTime, fmtNum, esc, setNotice } = window.Console;
+
+  // ---------- 全局状态 ----------
+  let versions = [];
+  let selectedVersion = null;
+  let versionMeta = new Map();
+  let events = [];
+  let deployments = [];
+  let jobs = [];
+  let expanded = new Set();
+  let versionsLoaded = false;
+
+  const EVENT_META = {
+    benchmark: { dot: "benchmark", label: "压测标定" },
+    capacity:  { dot: "capacity",  label: "容量记录" },
+    tidal:     { dot: "tidal",     label: "潮汐调度" },
+    train:     { dot: "train",     label: "训练迭代" },
+    restore:   { dot: "restore",   label: "容量恢复" },
+  };
+
+  const toMs = iso => { const t = iso ? Date.parse(iso) : NaN; return Number.isFinite(t) ? t : 0; };
+
+  // ---------- 拉取带 404 降级 ----------
+  async function getOrEmpty(path, fallback) {
+    try { return await get(path); }
+    catch (err) {
+      if (err && (err.status === 404 || err.status === 405 || err.status === 503)) return fallback;
+      throw err;
+    }
+  }
+  async function listAll(path) {
+    const data = await getOrEmpty(path, { items: [] });
+    return (data && data.items) || [];
+  }
+
+  // ---------- 版本列表 ----------
+  async function loadVersions() {
+    const [models, benches, jobList, capList] = await Promise.all([
+      listAll("/api/models"),
+      listAll("/api/benchmark?pageSize=500"),
+      listAll("/api/jobs?pageSize=500"),
+      listAll("/api/capacity?pageSize=500"),
+    ]);
+    const meta = new Map();
+    const setMeta = (version, patch) => {
+      if (!version) return;
+      const cur = meta.get(version) || {};
+      meta.set(version, Object.assign({}, cur, patch));
+    };
+    for (const m of models) setMeta(m.name, { source: "model-repo", createdAt: m.createdAt });
+    for (const r of benches) {
+      const version = r.model || (r.modelRevision ? "sha256:" + r.modelRevision.slice(0, 12) : null);
+      if (!version) continue;
+      setMeta(version, { source: meta.get(version)?.source || "benchmark", pool: r.pool, image: r.runtimeImage, createdAt: r.createdAt });
+    }
+    for (const j of jobList) {
+      if (!j.name) continue;
+      setMeta(j.name, { source: meta.get(j.name)?.source || "job", device: j.device, createdAt: j.createdAt, jobName: j.name });
+    }
+    for (const c of capList) {
+      const v = c.model_version;
+      if (v) setMeta(v, { source: meta.get(v)?.source || "capacity", device: c.device, createdAt: c.created_at });
+      const mn = c.model_name;
+      if (mn && mn !== v) setMeta(mn, { source: meta.get(mn)?.source || "capacity", device: c.device, createdAt: c.created_at });
+    }
+    versions = [...meta.keys()].sort((a, b) => {
+      const ra = meta.get(a)?.source === "model-repo" ? 0 : 1;
+      const rb = meta.get(b)?.source === "model-repo" ? 0 : 1;
+      return ra - rb || a.localeCompare(b);
+    });
+    versionMeta = meta;
+    if (selectedVersion && !versions.includes(selectedVersion)) selectedVersion = null;
+    if (!selectedVersion && versions.length) selectedVersion = versions[0];
+    renderShell();
+  }
+
+  function renderShell() {
+    const empty = el("emptyState"), content = el("chainContent");
+    if (!versions.length) {
+      empty.hidden = false; content.hidden = true;
+      return;
+    }
+    empty.hidden = true; content.hidden = false;
+    renderSelector();
+  }
+
+  function renderSelector() {
+    const sel = el("modelVersion");
+    sel.replaceChildren();
+    sel.disabled = false;
+    for (const v of versions) {
+      const opt = document.createElement("option");
+      opt.value = v;
+      const m = versionMeta.get(v) || {};
+      opt.textContent = v + (m.pool ? " · " + m.pool : "");
+      if (v === selectedVersion) opt.selected = true;
+    }
+  }
+
+  // ---------- 设备标签 ----------
+  const DEVICE_LABEL = { cpu: "CPU", cuda: "CUDA 同卡", "cuda-split": "CUDA 双卡" };
+
+  // ---------- 事件聚合 ----------
+  async function loadChain(version) {
+    const [benchData, capData, decData, jobData, servicesData] = await Promise.all([
+      listAll("/api/benchmark?pageSize=500"),
+      listAll("/api/capacity?pageSize=500"),
+      listAll("/api/decisions?pageSize=500"),
+      listAll("/api/jobs?pageSize=500"),
+      listAll("/api/model-services"),
+    ]);
+    const capacityRunIds = new Set(capData.map(c => c.benchmark_run_id).filter(Boolean));
+    events = [];
+    const push = ev => { if (ev) events.push(ev); };
+
+    // 1) 压测
+    for (const r of benchData) {
+      if (!matchesVersion(r, version)) continue;
+      const res = r.result || {};
+      push({
+        type: "benchmark", key: "bench-" + (r.runId || r.createdAt),
+        time: r.createdAt, title: "压测标定",
+        summary: f1(res.requestsPerSecond) + " req/s · TTFT P99 " + ms(res.ttftMs && res.ttftMs.p99),
+        detail: {
+          run_id: r.runId, 设备池: r.pool, 达标吞吐: f1(res.requestsPerSecond) + " req/s",
+          "TTFT P99": ms(res.ttftMs && res.ttftMs.p99), "TTFT P50": ms(res.ttftMs && res.ttftMs.p50),
+          SLO: sloText(res), 请求数: res.requests, 镜像: r.runtimeImage,
+        },
+      });
+    }
+
+    // 2) 容量记录
+    for (const c of capData) {
+      if (!matchesCapacityVersion(c, version)) continue;
+      push({
+        type: "capacity", key: "cap-" + (c.id || c.created_at),
+        time: c.created_at || c.createdAt, title: "容量记录",
+        summary: "qualified " + f1(c.qualified_rps) + " req/s · " + (c.device || ""),
+        detail: {
+          record_id: c.id, device: c.device, qualified_rps: f1(c.qualified_rps) + " req/s",
+          "TTFT P99": ms(c.ttft_p99_ms), 压测来源: c.benchmark_run_id ? shortId(c.benchmark_run_id) : "—",
+        },
+      });
+    }
+    for (const r of benchData) {
+      if (!matchesVersion(r, version) || (r.runId && capacityRunIds.has(r.runId))) continue;
+      const res = r.result || {};
+      if (!isQualified(r)) continue;
+      push({
+        type: "capacity", key: "capd-" + (r.runId || r.createdAt),
+        time: r.createdAt, title: "容量记录",
+        summary: "qualified " + f1(res.sloGoodputRps ?? res.requestsPerSecond) + " req/s（推导）",
+        detail: { 来源: "由压测推导", qualified_rps: f1(res.sloGoodputRps ?? res.requestsPerSecond) + " req/s", "TTFT P99": ms(res.ttftMs && res.ttftMs.p99) },
+      });
+    }
+
+    // 3) 潮汐决策
+    for (const d of decData) {
+      if (d.decision === "no_action") continue;
+      push({
+        type: "tidal", key: "tidal-" + (d.id || Math.random().toString(36).slice(2)),
+        time: d.timestamp, title: "潮汐调度", status: d.status,
+        summary: dirShort(d) + " · " + gainShort(d),
+        detail: {
+          触发: d.trigger === "peak" ? "高峰" : d.trigger === "trough" ? "低谷" : d.trigger || "—",
+          方向: dirShort(d), 预期收益: gainText(d), 实际收益: d.actualBenefit || "—",
+          容量来源: d.capacitySource || "—", 耗时: d.durationMs != null ? fmtNum(d.durationMs, 0) + " ms" : "—",
+          状态: statusText(d.status), 受影响设备: (d.affectedDevices || []).join(", ") || "—",
+        },
+      });
+    }
+
+    // 4) 训练
+    for (const j of jobData) {
+      if (!matchesJobVersion(j, version)) continue;
+      if (["完成", "失败"].includes(j.status)) {
+        push({
+          type: "train", key: "train-" + (j.id || j.name),
+          time: j.createdAt, title: "训练迭代",
+          summary: j.name + " · " + j.status,
+          detail: { 名称: j.name, 状态: j.status, 设备: DEVICE_LABEL[j.device] || j.device, 步数: j.steps },
+        });
+      }
+    }
+
+    // 5) 容量恢复
+    for (const d of decData) {
+      if (d.decision !== "handoff_to_inference" || d.status !== "completed") continue;
+      push({
+        type: "restore", key: "restore-" + (d.id || Math.random().toString(36).slice(2)),
+        time: d.timestamp, title: "容量恢复",
+        summary: "恢复耗时 " + (d.durationMs != null ? fmtNum(d.durationMs, 0) + " ms" : "—"),
+        detail: { 耗时: d.durationMs != null ? fmtNum(d.durationMs, 0) + " ms" : "—", 实际收益: d.actualBenefit || "—" },
+      });
+    }
+
+    deployments = filterServices(servicesData.items || [], version);
+    jobs = jobData.filter(j => matchesJobVersion(j, version));
+    events.sort((a, b) => toMs(b.time) - toMs(a.time));
+    renderAll();
+  }
+
+  // ---------- 匹配 ----------
+  function matchesVersion(record, version) {
+    if (!record) return false;
+    if (record.model && record.model === version) return true;
+    if (record.modelRevision && ("sha256:" + record.modelRevision.slice(0, 12)) === version) return true;
+    if (record.modelRevision && record.modelRevision === version) return true;
+    return false;
+  }
+  function matchesCapacityVersion(record, version) {
+    if (!record) return false;
+    const v = record.model_version || record.modelVersion;
+    if (v && v === version) return true;
+    const modelName = record.model_name || record.modelName;
+    if (modelName && modelName === version) return true;
+    const img = (record.image_digest || record.imageDigest) || "";
+    if (img && version && img.includes(version)) return true;
+    return false;
+  }
+  function matchesJobVersion(job, version) { return job && (job.name === version || job.id === version); }
+  function isQualified(r) {
+    const res = r.result || {};
+    if (res.cancelled > 0) return false;
+    if (res.ttftLimitMs == null) return (res.succeeded || 0) > 0;
+    return res.withinSlo != null && res.withinSlo >= (res.requests || 0) && (res.requests || 0) > 0;
+  }
+  function filterServices(items, version) {
+    return (items || []).filter(item => {
+      const ann = (item.metadata && item.metadata.annotations) || {};
+      if (ann["traininfer.io/served-model"] === version) return true;
+      const rev = ann["traininfer.io/model-revision"] || "";
+      return (rev && ("sha256:" + rev.slice(0, 12)) === version) || rev === version;
+    });
+  }
+
+  // ---------- 渲染 ----------
+  function renderAll() { renderHealth(); renderMeta(); renderTimeline(); }
+
+  function renderHealth() {
+    const wrap = el("healthStrip");
+    if (!selectedVersion) { wrap.innerHTML = ""; return; }
+    const items = [];
+    const lastRestore = events.find(e => e.type === "restore");
+    items.push(hs(lastRestore ? "ok" : "idle", lastRestore ? "容量恢复 " + relTime(lastRestore.time) : "无容量恢复记录"));
+    const lastBench = events.find(e => e.type === "benchmark");
+    if (lastBench) {
+      const slo = lastBench.detail.SLO;
+      items.push(hs(slo === "达标" ? "ok" : slo === "未达标" ? "err" : "idle",
+        slo === "达标" ? "推理达标 " + (lastBench.detail["达标吞吐"] || "") : "压测 " + (slo || "—")));
+    } else items.push(hs("idle", "无压测记录"));
+    const pending = events.some(e => e.type === "tidal" && ["pending","in_progress","failed"].includes(e.status));
+    items.push(hs(pending ? "warn" : "ok", pending ? "有待处理潮汐" : "无待处理潮汐"));
+    wrap.innerHTML = items.join("");
+  }
+
+  function hs(cls, text) { return '<div class="hs-item ' + cls + '"><span class="hs-dot"></span>' + esc(text) + "</div>"; }
+
+  function renderMeta() {
+    const wrap = el("chainMeta");
+    const m = versionMeta.get(selectedVersion) || {};
+    const svc = deployments[0];
+    const parts = [];
+    if (m.device) parts.push('<span class="cm">设备 <b>' + esc(m.device) + "</b></span>");
+    if (m.image) parts.push('<span class="cm">镜像 <b>' + esc(m.image) + "</b></span>");
+    if (svc) {
+      const ready = (svc.status && svc.status.readyReplicas) || 0;
+      const desired = (svc.spec && svc.spec.replicas) || 0;
+      parts.push('<span class="cm">推理 <b>' + ready + "/" + desired + "</b> 就绪</span>");
+    }
+    const running = jobs.find(j => isActive(j.status));
+    if (running) parts.push('<span class="cm">训练 <b>运行中</b></span>');
+    else if (jobs.find(j => j.status === "完成")) parts.push('<span class="cm">训练 <b>已完成</b></span>');
+    wrap.innerHTML = parts.join("");
+    el("verMeta").textContent = versions.length + " 个版本";
+  }
+
+  function renderTimeline() {
+    const list = el("timeline");
+    list.replaceChildren();
+    el("timelineEmpty").hidden = events.length > 0;
+    for (const ev of events) {
+      const meta = EVENT_META[ev.type] || { dot: "restore", label: ev.title };
+      const node = document.createElement("li");
+      node.className = "tl-node" + (expanded.has(ev.key) ? " open" : "");
+      const head = document.createElement("div");
+      head.className = "tl-head";
+      head.setAttribute("role", "button"); head.setAttribute("tabindex", "0");
+      head.dataset.key = ev.key;
+      head.innerHTML =
+        '<span class="tl-dot ' + meta.dot + '"></span>' +
+        '<span class="tl-label">' + esc(meta.label) + "</span>" +
+        '<span class="tl-summary">' + esc(ev.summary || "") + "</span>" +
+        '<span class="tl-time">' + esc(fmtTime(ev.time)) + "</span>" +
+        '<span class="tl-caret">▸</span>';
+      head.addEventListener("click", () => toggleNode(ev.key));
+      head.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleNode(ev.key); } });
+      node.appendChild(head);
+
+      const detail = document.createElement("div");
+      detail.className = "tl-detail";
+      detail.hidden = !expanded.has(ev.key);
+      detail.innerHTML = '<div class="tl-grid">' + Object.entries(ev.detail || {})
+        .map(([k, val]) => { if (val == null || val === "") return ""; return '<div class="info-row"><span class="k">' + esc(k) + '</span><span class="v">' + esc(val) + "</span></div>"; })
+        .join("") + "</div>";
+      node.appendChild(detail);
+      list.appendChild(node);
+    }
+  }
+
+  function toggleNode(key) {
+    if (expanded.has(key)) expanded.delete(key); else expanded.add(key);
+    const open = expanded.has(key);
+    const target = el("timeline").querySelector('[data-key="' + cssEscape(key) + '"]');
+    if (target) {
+      const node = target.closest(".tl-node");
+      if (node) node.classList.toggle("open", open);
+      const d = target.querySelector(".tl-detail");
+      if (d) d.hidden = !open;
+    }
+  }
+  function cssEscape(s) { return String(s).replace(/"/g, '\\"'); }
+
+  // ---------- 工具 ----------
+  const f1 = v => (v == null || isNaN(v)) ? "—" : Number(v).toFixed(1);
+  const ms = v => (v == null || isNaN(v)) ? "—" : Number(v).toFixed(0) + " ms";
+  function shortId(id) { return id ? String(id).slice(0, 8) : "—"; }
+  function sloText(res) {
+    if (res.cancelled > 0) return "已取消";
+    if (res.ttftLimitMs == null) return "未设 SLO";
+    if (res.withinSlo == null) return "无样本";
+    return res.withinSlo >= (res.requests || 0) ? "达标" : "未达标";
+  }
+  function dirShort(d) {
+    const m = { handoff_to_inference: "→ 推理扩容", handoff_to_training: "→ 训练归还" };
+    return m[d.decision] || d.decision || "—";
+  }
+  function gainText(d) {
+    const g = d.expectedBenefit ?? d.benefit;
+    return g == null || g === "" ? "—" : String(g);
+  }
+  function gainShort(d) {
+    const g = d.expectedBenefit ?? d.benefit;
+    return g == null || g === "" ? "" : "· " + String(g);
+  }
+  function statusText(s) {
+    const m = { pending: "待执行", in_progress: "执行中", completed: "已完成", failed: "失败", rolled_back: "已回滚" };
+    return m[s] || s || "—";
+  }
+  function relTime(iso) {
+    const t = toMs(iso); if (!t) return "—";
+    const min = Math.round((Date.now() - t) / 60000);
+    if (min < 60) return min + " 分钟前";
+    const hr = Math.round(min / 60);
+    if (hr < 24) return hr + " 小时前";
+    return Math.round(hr / 24) + " 天前";
+  }
+
+  // ---------- 交互 ----------
+  el("modelVersion").addEventListener("change", () => {
+    selectedVersion = el("modelVersion").value || null;
+    expanded = new Set();
+    if (selectedVersion) refreshChain();
+  });
+
+  async function refreshChain() {
+    if (!selectedVersion) return;
+    setNotice("chainNotice", "", "");
+    try { await loadChain(selectedVersion); }
+    catch (err) { setNotice("chainNotice", "warn", "读取链路数据失败：" + ((err && err.message) || "网络错误")); }
+  }
+
+  function tick() {
+    return (async () => {
+      if (!versionsLoaded) {
+        try { await loadVersions(); versionsLoaded = true; } catch (_) {}
+      }
+      if (selectedVersion) await refreshChain();
+      return jobs.some(j => isActive(j.status));
+    })();
+  }
+  window.Console.poll(tick, { interval: 5000, idleInterval: 10000 });
+
+  loadVersions().then(() => {
+    versionsLoaded = true;
+    if (selectedVersion) refreshChain();
+  }).catch(err => {
+    setNotice("chainNotice", "warn", "读取模型版本列表失败：" + ((err && err.message) || "网络错误"));
+  });
+})();
+</script>
+</body>
+</html>

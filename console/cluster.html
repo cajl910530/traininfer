@@ -1,0 +1,777 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>训推一体化 · 集群作业</title>
+<link rel="stylesheet" href="/static/console.css">
+
+<body>
+<!-- 顶栏：品牌 + 导航 + 环境指示（由 console.js 的 initEnv 渲染右侧状态点） -->
+<header class="topbar">
+  <div class="brand">训推一体化平台</div>
+  <nav>
+    <a href="/">工作台</a>
+    <a href="/models">模型部署</a>
+    <a href="/cluster" class="active">集群作业</a>
+    <a href="/benchmark">推理压测</a>
+    <a href="/model-chain">链路追踪</a>
+    <a href="/evaluation">模型评估</a>
+    <a href="/monitoring">节点监控</a>
+    <a href="/tidal">潮汐编排</a>
+  </nav>
+  <span class="env"></span>
+</header>
+
+<main>
+  <!-- 页头 -->
+  <div class="page-head">
+    <h1>集群作业管理</h1>
+    <p>管理 TrainInferJob 分布式训练作业，支持 Volcano gang 调度、潮汐协作与检查点恢复</p>
+  </div>
+
+  <!-- 潮汐准入门禁：当前被冻结、暂停接收 Silver 作业的设备池 -->
+  <section class="card" id="tidal">
+    <div class="row">
+      <h2>潮汐准入门禁</h2>
+      <span id="tidal-pools" class="flex" role="status">正在读取集群状态</span>
+    </div>
+    <p class="hint">冻结期间，设备池暂停接收新的 Silver 训练作业。下方决策预览可用于推演负载变化。</p>
+    <h3>各设备池最近一次潮汐交接</h3>
+    <ul id="tidal-restorations" class="list" aria-label="潮汐交接结果"></ul>
+  </section>
+
+  <div class="layout">
+    <!-- 左侧：提交表单 + 潮汐决策预览 -->
+    <div>
+      <!-- 提交训练作业 -->
+      <section class="card">
+        <h2>提交训练作业</h2>
+        <label>
+          TrainInferJob JSON
+          <textarea id="manifest" spellcheck="false" rows="18"></textarea>
+        </label>
+        <p class="hint">与 deploy/distributed-training/job.example.yaml 等价的 JSON，需包含 <code>distributedTraining</code></p>
+        <div class="btn-row">
+          <button id="load-template" type="button" class="secondary">使用模板</button>
+          <button id="submit-job" type="button">提交作业</button>
+        </div>
+        <div id="submit-notice" data-base-class="" class="notice" role="alert"></div>
+      </section>
+
+      <!-- 潮汐决策预览：用给定决策上下文本地推演，不修改集群 -->
+      <section class="card">
+        <h2>潮汐决策预览</h2>
+        <label>
+          决策上下文 JSON
+          <textarea id="tidal-input" spellcheck="false" rows="12"></textarea>
+        </label>
+        <div class="btn-row">
+          <button id="run-tidal" type="button">计算决策</button>
+        </div>
+        <pre id="tidal-result" class="code mt" hidden></pre>
+        <div id="tidal-notice" data-base-class="" class="notice" role="alert"></div>
+      </section>
+    </div>
+
+    <!-- 右侧：作业列表 + 作业详情 -->
+    <div>
+      <!-- 集群未配置提示（503） -->
+      <div id="cluster-notice" data-base-class="" class="notice" role="alert"></div>
+
+      <!-- 作业列表 -->
+      <section class="card">
+        <div class="row">
+          <h2>作业列表 <span id="job-count" class="muted small"></span></h2>
+        </div>
+        <ul id="jobs" class="list"></ul>
+        <div id="jobs-empty" class="empty">暂无集群作业。<br><span class="muted small">← 在左侧提交第一个训练作业</span></div>
+      </section>
+
+      <!-- 作业详情（选中后显示） -->
+      <section id="detail" class="card" hidden>
+        <div class="row">
+          <h2 id="detail-title"></h2>
+          <div class="btn-row" style="margin-top:0">
+            <button id="copy-config" type="button" class="secondary">复制配置</button>
+            <button id="cancel-job" type="button" class="danger">取消作业</button>
+            <a id="deploy-model" class="secondary" hidden
+               style="display:inline-block;text-decoration:none">部署此 PVC 上的模型</a>
+          </div>
+        </div>
+
+        <div id="detail-notice" data-base-class="" class="notice" role="alert"></div>
+
+        <!-- 指标卡 -->
+        <div id="detail-metrics" class="metrics"></div>
+
+        <!-- 作业 spec 原始 JSON -->
+        <details class="raw">
+          <summary>查看 spec 原始配置</summary>
+          <pre id="detail-spec" class="code"></pre>
+        </details>
+
+        <!-- 失败提示：编辑配置重新提交 -->
+        <div id="failed-hint" class="notice error" hidden>
+          <div class="flex spread">
+            <span>作业失败，可复制配置修改后重新提交。</span>
+            <button id="failed-copy" type="button" class="secondary">复制配置</button>
+          </div>
+        </div>
+
+        <!-- 训练 Workers -->
+        <h3>训练 Workers</h3>
+        <div id="workers-meta" class="muted small"></div>
+        <div class="table-wrap">
+        <table id="workers-table" class="grid" hidden>
+          <thead>
+            <tr><th scope="col">Pod</th><th scope="col">节点</th><th scope="col">阶段</th><th scope="col">原因</th><th scope="col">日志</th></tr>
+          </thead>
+          <tbody id="workers-body"></tbody>
+        </table>
+        </div>
+        <div id="workers-empty" class="muted small">当前没有训练 Pod。</div>
+
+        <!-- Worker 日志查看器 -->
+        <h3 id="log-title">Worker 日志</h3>
+        <pre id="worker-log" class="log" hidden></pre>
+      </section>
+    </div>
+  </div>
+<section class="card" id="grpo">
+  <h2>提交 verl GRPO 作业</h2>
+  <p>使用已经准备好的 CUDA 镜像和 PVC。模型目录为 base，数据文件为 train.parquet 与 validation.parquet，检查点按作业名写入。</p>
+  <form id="verl-form">
+    <div class="form-grid">
+      <label>作业名称 <input name="name" required></label>
+      <label>CUDA 设备池 <input name="pool" required></label>
+      <label>训练镜像（含 SHA-256） <input name="image" required></label>
+      <label>GPU 数 <input name="gpus" type="number" min="1" max="16" value="1" required></label>
+      <label>容器内存（GiB） <input name="memoryGi" type="number" min="16" value="16" required></label>
+      <label>模型 PVC <input name="models" required></label>
+      <label>数据 PVC <input name="datasets" required></label>
+      <label>检查点 PVC <input name="checkpoints" required></label>
+      <label>Rollout 张量并行度 <input name="tensorParallel" type="number" min="1" max="16" value="1" required></label>
+      <label>训练批大小 <input name="batchSize" type="number" min="1" value="32" required></label>
+      <label>每个提示词的采样数 <input name="groupSize" type="number" min="2" value="4" required></label>
+      <label>检查点间隔（步） <input name="checkpointEvery" type="number" min="1" value="10" required></label>
+      <label>训练轮数 <input name="epochs" type="number" min="1" value="1" required></label>
+      <label>KL 损失系数 <input name="klCoef" type="number" min="0" step="any" value="0" required></label>
+    </div>
+    <button>创建 Kubernetes 作业</button>
+  </form>
+  <p id="verl-result" role="status"></p>
+  <h3>verl 作业状态</h3>
+  <ul id="verl-jobs" class="list"></ul>
+  <p id="verl-list-status" role="status"></p>
+  <pre id="verl-log" hidden></pre>
+</section>
+</main>
+
+<script src="/static/console.js"></script>
+<script>
+(function () {
+  "use strict";
+  const _token = sessionStorage.getItem("console_token");
+  if (_token) window.Console.setToken(_token);
+  const { el, get, post, esc, badge, isActive, setNotice, poll } = window.Console;
+
+  const JOBS = "/api/cluster/jobs";
+
+  // 潮汐决策预览默认样本（与旧版手填表单等价的结构化上下文）
+  const TIDAL_SAMPLE = {
+    context: {
+      now: new Date().toISOString(),
+      readyReplicas: 1,
+      rpsPerReplica: 20,
+      minReadyReplicas: 1,
+      monitoringOK: true,
+      window: [{ at: new Date().toISOString(), equivRPS: 45 }],
+    },
+  };
+
+  // ---------- 全局状态 ----------
+  let clusterReady = false;     // 集群是否已配置（503 = 未配置）
+  let selected = null;          // 选中的作业名
+  let linkedJobUid = new URLSearchParams(location.search).get("jobUid");
+  let selectedDoc = null;       // 选中作业的完整对象（用于复制配置）
+  let workerLogPod = null;      // 正在查看日志的 Pod
+  let stopJobPoll = null;       // 作业列表轮询停止函数
+  let stopWorkerPoll = null;    // worker 轮询停止函数
+
+  // ---------- 顶栏环境说明（补充命名空间/context 文本） ----------
+  // initEnv 已渲染状态点；这里在拿到作业列表后补充目标集群信息。
+  let envContext = null;
+
+  // ---------- 潮汐准入门禁 ----------
+  async function refreshAdmission() {
+    const box = el("tidal-pools");
+    const records = el("tidal-restorations");
+    try {
+      const { published, frozenPools, frozenSince, lastFreezeAssertion, restorations } = await get("/api/cluster/tidal-admission");
+      box.textContent = published ? "无冻结池" : "集群尚未发布门禁状态";
+      if (frozenPools.length) {
+        box.replaceChildren();
+        for (const pool of frozenPools) {
+          const badge = document.createElement("span");
+          badge.className = "badge warn";
+          const since = frozenSince?.[pool];
+          const asserted = lastFreezeAssertion?.[pool];
+          badge.textContent = pool + " 已冻结" + (since ? " · 始于 " + Console.fmtTime(since) : "") +
+            (asserted && asserted !== since ? " · 最近确认 " + Console.fmtTime(asserted) : "");
+          box.append(badge);
+        }
+      }
+      records.replaceChildren();
+      const failedStages = {
+        "checkpoint-request": "检查点请求失败",
+        "training-release": "未确认训练资源释放",
+        "inference-recovery": "未确认推理副本恢复",
+      };
+      for (const [pool, record] of Object.entries(restorations || {})) {
+        const timing = record.restoration;
+        const row = document.createElement("li");
+        const summary = [pool, record.deployment, Console.fmtTime(record.completedAt)];
+        const outcome = record.failedStage ? [failedStages[record.failedStage]] : [
+          "训练释放 " + timing.trainingReleaseMs + " ms",
+          "推理恢复 " + timing.inferenceRecoveryMs + " ms",
+          "总计 " + timing.totalMs + " / " + timing.budgetMs + " ms",
+          timing.withinBudget ? "预算内" : "超出预算",
+        ];
+        row.textContent = summary.concat(outcome).join(" · ");
+        records.append(row);
+      }
+      if (!records.children.length) {
+        const empty = document.createElement("li");
+        empty.textContent = "暂无交接记录";
+        records.append(empty);
+      }
+    } catch (error) {
+      box.textContent = error.status === 503 ? "未连接 Kubernetes 集群" : "门禁状态读取失败";
+      records.replaceChildren();
+    }
+  }
+
+  // ---------- 作业列表 ----------
+  function jobPhase(job) {
+    return (job.status && job.status.phase) || "Pending";
+  }
+  function jobMeta(job) {
+    const r = job.spec.resources || {};
+    const s = job.status || {};
+    const parts = [];
+    if (job.spec.qosClass) parts.push(job.spec.qosClass);
+    if (r.nodes && r.gpusPerNode != null) parts.push(r.nodes + "×" + r.gpusPerNode + " GPU");
+    if (r.gpuClass) parts.push(esc(r.gpuClass));
+    if (s.checkpointStep != null) parts.push("检查点 " + s.checkpointStep);
+    return parts.join(" · ");
+  }
+  function renderJobs(items) {
+    const list = el("jobs");
+    list.replaceChildren();
+    el("job-count").textContent = items.length ? "（" + items.length + "）" : "";
+    el("jobs-empty").style.display = items.length ? "none" : "block";
+    if (items.length) el("jobs-empty").textContent = "暂无集群作业。← 在左侧提交第一个训练作业";
+
+    for (const job of items) {
+      const name = job.metadata.name;
+      const li = document.createElement("li");
+      const btn = document.createElement("button");
+      btn.className = "item";
+      btn.setAttribute("aria-current", String(selected === name));
+      const left = document.createElement("div");
+      left.className = "flex";
+      left.style.justifyContent = "flex-start";
+      left.innerHTML =
+        '<span style="font-weight:620">' + esc(name) + "</span>" +
+        badge(jobPhase(job));
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      meta.textContent = jobMeta(job);
+      btn.append(left, meta);
+      btn.onclick = () => selectJob(name);
+      li.append(btn);
+      list.append(li);
+    }
+  }
+
+  async function refreshJobs() {
+    try {
+      const data = await get(JOBS);
+      clusterReady = true;
+      setNotice("cluster-notice", "", "");
+      envContext = { context: data.context, namespace: data.namespace };
+      updateEnvContext();
+      if (linkedJobUid) {
+        const linked = data.items.find(job => job.metadata.uid === linkedJobUid);
+        if (linked) {
+          selectJob(linked.metadata.name);
+          el("detail").scrollIntoView({ block: "start" });
+        } else {
+          setNotice("cluster-notice", "warn", "当前命名空间内找不到链接所指的训练作业。");
+        }
+        linkedJobUid = null;
+      }
+      renderJobs(data.items);
+      // 若选中的作业已消失，清除选中态
+      if (selected && !data.items.some((j) => j.metadata.name === selected)) {
+        selected = null;
+        selectedDoc = null;
+        hideDetail();
+      }
+      // 返回是否仍有活动作业，用于决定轮询频率
+      return data.items.some((j) => isActive(jobPhase(j)));
+    } catch (error) {
+      if (error.status === 503) {
+        clusterReady = false;
+        setNotice("cluster-notice", "info", "未配置集群：" + error.message);
+        el("jobs").replaceChildren();
+        el("job-count").textContent = "";
+    el("jobs-empty").style.display = "block";
+    disableForms();
+        hideDetail();
+        return false;
+      }
+      // 其它错误：保留现有列表，仅在通知条提示
+      setNotice("cluster-notice", "error", "刷新失败：" + error.message);
+      return false;
+    }
+  }
+
+  function updateEnvContext() {
+    // 顶栏环境指示由 console.js initEnv 统一渲染，此处不重复覆写。
+    // 若集群未配置，initEnv 已显示"本地模式"，无需额外处理。
+  }
+
+  // 503 时禁用左侧表单
+  function disableForms(disabled) {
+    for (const id of ["manifest", "submit-job", "load-template", "tidal-input", "run-tidal"]) {
+      const node = el(id);
+      if (node) node.disabled = !!disabled;
+    }
+  }
+
+  // ---------- 作业选中 / 详情 ----------
+  function selectJob(name) {
+    if (!clusterReady) return;
+    selected = name;
+    workerLogPod = null;
+    el("worker-log").hidden = true;
+    // aria-current 由 renderJobs 全量重建时设置（refreshJobs 每次轮询都会调用）
+    showDetail();
+  }
+  function showDetail() {
+    el("detail").hidden = false;
+  }
+  function hideDetail() {
+    el("detail").hidden = true;
+    if (stopWorkerPoll) { stopWorkerPoll(); stopWorkerPoll = null; }
+    el("worker-log").hidden = true;
+    el("workers-table").hidden = true;
+    el("workers-body").replaceChildren();
+    el("workers-empty").style.display = "";
+  }
+
+  function renderDetail(job) {
+    const name = job.metadata.name;
+    const phase = jobPhase(job);
+    const s = job.status || {};
+    const r = (job.spec && job.spec.resources) || {};
+
+    // 标题 + 徽章
+    el("detail-title").innerHTML =
+      '<span style="font-weight:680">' + esc(name) + "</span> " + badge(phase);
+
+    // 指标卡
+    const metrics = [
+      ["QoS", job.spec.qosClass],
+      ["节点数", r.nodes],
+      ["每节点 GPU", r.gpusPerNode],
+      ["GPU 池", r.gpuClass],
+      ["设备类型", r.deviceType || ((job.spec.distributedTraining || {}).deviceType)],
+      ["检查点步", s.checkpointStep],
+      ["已确认的检查点请求", s.checkpointRequestID],
+      ["检查点确认时间", Number.isSafeInteger(s.checkpointConfirmedAt) && s.checkpointConfirmedAt > 0
+        ? Console.fmtTime(s.checkpointConfirmedAt * 1000) : null],
+      ["当前状态原因", s.reason],
+      ["重试次数", s.retries],
+      ["恢复次数", s.resumeCount],
+    ];
+    el("detail-metrics").innerHTML = metrics
+      .filter(([, v]) => v != null && v !== "")
+      .map(([k, v]) =>
+        '<div class="metric"><div class="k">' + esc(k) + '</div><div class="v">' + esc(v) + "</div></div>"
+      ).join("");
+
+    // spec 原始 JSON
+    el("detail-spec").textContent = JSON.stringify(job.spec, null, 2);
+
+    // 失败提示
+    el("failed-hint").hidden = phase !== "Failed";
+
+    // 取消按钮仅在非终态可用
+    el("cancel-job").disabled =
+      Boolean(job.metadata.deletionTimestamp) ||
+      ["Succeeded", "Failed", "Canceled", "Cancelled"].includes(phase);
+
+    // 训练完成后提示部署 PVC 上的模型
+    const claim = job.spec.distributedTraining && job.spec.distributedTraining.logClaimName;
+    const deployBtn = el("deploy-model");
+    if (phase === "Succeeded" && claim) {
+      deployBtn.hidden = false;
+      deployBtn.href = "/models?modelClaim=" + encodeURIComponent(claim) +
+        "&trainingJob=" + encodeURIComponent(name);
+    } else {
+      deployBtn.hidden = true;
+    }
+
+    setNotice("detail-notice", "", "");
+  }
+
+  // ---------- Workers ----------
+  function renderWorkers(data) {
+    const meta = el("workers-meta");
+    meta.textContent =
+      "日志 PVC " + (data.claim || "—") + " · 执行批次 " + (data.attempt || "—");
+
+    const body = el("workers-body");
+    body.replaceChildren();
+    const workers = data.workers || [];
+    el("workers-table").hidden = !workers.length;
+    el("workers-empty").style.display = workers.length ? "none" : "block";
+    el("workers-empty").textContent =
+      workers.length ? "" : "当前没有训练 Pod（日志仍可从 PVC 查找）。";
+
+    for (const w of workers) {
+      const tr = document.createElement("tr");
+      const logButton = document.createElement("button");
+      logButton.className = "ghost";
+      logButton.textContent = "日志";
+      logButton.onclick = () => showWorkerLog(w.pod);
+      tr.innerHTML =
+        "<td>" + esc(w.pod) + "</td>" +
+        "<td>" + esc(w.node || "未分配节点") + "</td>" +
+        "<td>" + badge(w.phase, w.phase) + "</td>" +
+        "<td class='muted'>" + esc(w.reason || "—") + "</td>" +
+        "<td></td>";
+      tr.lastElementChild.append(logButton);
+      body.append(tr);
+    }
+  }
+
+  async function refreshWorkers() {
+    const jobName = selected;
+    if (!jobName) return false;
+    try {
+      const data = await get(JOBS + "/" + encodeURIComponent(jobName) + "/workers");
+      if (selected !== jobName) return false;
+      if (!el("detail").hidden) {
+        renderWorkers(data);
+      }
+      // 仅当选中的作业仍在活动时继续快轮询 worker
+      return selectedDoc != null && isActive(jobPhase(selectedDoc));
+    } catch (error) {
+      if (selected !== jobName) return false;
+      if (error.status === 503) { /* 集群未配置，忽略 */ }
+      else if (!el("detail").hidden) {
+        el("workers-empty").style.display = "block";
+        el("workers-empty").textContent = "读取 Workers 失败：" + error.message;
+      }
+      return false;
+    }
+  }
+
+  async function showWorkerLog(pod) {
+    workerLogPod = pod;
+    const log = el("worker-log");
+    el("log-title").textContent = "Worker 日志 · " + pod;
+    log.hidden = false;
+    log.textContent = "正在读取 " + pod + " …";
+    try {
+      const { log: text } = await get(
+        JOBS + "/" + encodeURIComponent(selected) + "/workers/" + encodeURIComponent(pod) + "/log"
+      );
+      if (workerLogPod === pod) log.textContent = text || "暂无输出";
+    } catch (error) {
+      if (workerLogPod === pod) log.textContent = "读取日志失败：" + error.message;
+    }
+  }
+
+  // ---------- 复制 / 取消 ----------
+  async function copyConfig() {
+    if (!selectedDoc) return;
+    const doc = selectedDoc;
+    const suffix = "-retry-" + Date.now().toString(36);
+    const base = doc.metadata.name.slice(0, 63 - suffix.length).replace(/[.-]+$/, "");
+    const manifest = {
+      apiVersion: doc.apiVersion,
+      kind: doc.kind,
+      metadata: { name: base + suffix, namespace: doc.metadata.namespace },
+      spec: doc.spec,
+    };
+    const text = JSON.stringify(manifest, null, 2);
+    try {
+      await navigator.clipboard.writeText(text);
+      setNotice("detail-notice", "ok", "配置已复制到剪贴板（新名称 " + manifest.metadata.name + "）。");
+    } catch (_) {
+      setNotice("detail-notice", "error", "复制失败，请手动复制。");
+    }
+  }
+
+  async function cancelJob() {
+    const jobName = selected;
+    if (!jobName) return;
+    if (!confirm("取消作业 " + jobName + "？此操作不可撤销。")) return;
+    el("cancel-job").disabled = true;
+    try {
+      await post(JOBS + "/" + encodeURIComponent(jobName) + "/cancel");
+      if (selected !== jobName) return;
+      setNotice("detail-notice", "ok", "已提交取消请求。");
+    } catch (error) {
+      if (selected !== jobName) return;
+      el("cancel-job").disabled = false;
+      setNotice("detail-notice", "error", "取消失败：" + error.message);
+    }
+  }
+
+  // ---------- 提交作业 ----------
+  async function loadTemplate(force) {
+    try {
+      const template = await get("/api/cluster/job-template");
+      const text = JSON.stringify(template, null, 2);
+      if (!force && el("manifest").value.trim() &&
+          !confirm("替换当前作业配置？")) return;
+      el("manifest").value = text;
+      setNotice("submit-notice", "ok", "已载入模板。");
+    } catch (error) {
+      setNotice("submit-notice", "error", "载入模板失败：" + error.message);
+    }
+  }
+
+  async function submitJob() {
+    setNotice("submit-notice", "", "");
+    let manifest;
+    try {
+      manifest = JSON.parse(el("manifest").value);
+    } catch (_) {
+      setNotice("submit-notice", "error", "JSON 解析失败，请检查配置。");
+      return;
+    }
+    el("submit-job").disabled = true;
+    try {
+      const job = await post(JOBS, manifest);
+      setNotice("submit-notice", "ok", "已提交作业 " + (job.metadata && job.metadata.name));
+      selected = job.metadata && job.metadata.name;
+      await refreshJobs();
+    } catch (error) {
+      setNotice("submit-notice", "error", "提交失败：" + error.message);
+    } finally {
+      el("submit-job").disabled = !clusterReady;
+    }
+  }
+
+  // ---------- 潮汐决策预览 ----------
+  async function runTidal() {
+    setNotice("tidal-notice", "", "");
+    let decision;
+    try {
+      decision = JSON.parse(el("tidal-input").value);
+    } catch (_) {
+      setNotice("tidal-notice", "error", "JSON 解析失败，请检查决策上下文。");
+      return;
+    }
+    el("run-tidal").disabled = true;
+    const result = el("tidal-result");
+    try {
+      const out = await post("/api/cluster/tidal-preview", decision);
+      result.textContent =
+        "Decision: " + JSON.stringify(out.Decision, null, 2) +
+        "\n\nState: " + JSON.stringify(out.State, null, 2);
+      result.hidden = false;
+    } catch (error) {
+      if (error.status === 503) {
+        setNotice("tidal-notice", "warn", "未配置潮汐决策执行文件，无法预览：" + error.message);
+      } else {
+        setNotice("tidal-notice", "error", "计算决策失败：" + error.message);
+      }
+      result.hidden = true;
+    } finally {
+      el("run-tidal").disabled = !clusterReady;
+    }
+  }
+
+  // ---------- 轮询编排 ----------
+  // 作业列表：有活动作业时 5s，全空闲 15s
+  function startJobPolling() {
+    stopJobPoll = poll(
+      async () => {
+        const active = await refreshJobs();
+        // 详情与 worker 跟随当前选中作业刷新
+        if (selected && clusterReady) {
+          const item = currentItems.find((j) => j.metadata.name === selected);
+          if (item) {
+            selectedDoc = item;
+            renderDetail(item);
+            if (isActive(jobPhase(item))) {
+              // 启动 worker 轮询（若尚未启动）
+              if (!stopWorkerPoll) {
+                stopWorkerPoll = poll(refreshWorkers, { interval: 5000, idleInterval: 15000 });
+              }
+            } else if (stopWorkerPoll) {
+              stopWorkerPoll(); stopWorkerPoll = null;
+            }
+          }
+        }
+        return active;
+      },
+      { interval: 5000, idleInterval: 15000 }
+    );
+  }
+
+  // ---------- 事件绑定 ----------
+  let verlLogRequest = 0;
+  async function showVerlLog(name) {
+    const request = ++verlLogRequest;
+    const panel = el("verl-log");
+    panel.hidden = false;
+    panel.textContent = "正在读取 " + name;
+    try {
+      const result = await get("/api/cluster/verl-jobs/" + encodeURIComponent(name) + "/log");
+      if (request === verlLogRequest) {
+        panel.textContent = [result.pod, result.diagnostic, result.log].filter(Boolean).join("\n");
+        if (!result.diagnostic && !result.log) panel.textContent += "\n暂无输出";
+      }
+    } catch (error) {
+      if (request === verlLogRequest) panel.textContent = error.message;
+    }
+  }
+
+  async function refreshVerl() {
+    const status = el("verl-list-status");
+    const list = el("verl-jobs");
+    try {
+      const {items} = await get("/api/cluster/verl-jobs");
+      list.replaceChildren();
+      const labels = {Pending:"等待", Running:"调度或运行中", Suspending:"正在停止", Suspended:"已停止", Complete:"完成", Failed:"失败", Terminating:"正在删除"};
+      const namesByUid = new Map(items.map(item => [item.uid, item.name]));
+      for (const item of items) {
+        const row = document.createElement("li");
+        row.textContent = [item.name, labels[item.phase] || item.phase, item.reason].filter(Boolean).join(" · ");
+        const logs = document.createElement("button");
+        logs.type = "button";
+        logs.className = "ghost";
+        logs.textContent = "查看日志";
+        logs.onclick = () => showVerlLog(item.name);
+        row.append(" ", logs);
+        if (item.uid && ["Pending", "Running"].includes(item.phase)) {
+          const stop = document.createElement("button");
+          stop.type = "button";
+          stop.className = "danger";
+          stop.textContent = "停止作业";
+          stop.onclick = async () => {
+            if (!confirm("停止 " + item.name + "？尚未保存的训练进度可能丢失。")) return;
+            stop.disabled = true;
+            try {
+              await post("/api/cluster/verl-jobs/" + encodeURIComponent(item.name) + "/stop", {uid:item.uid});
+              el("verl-result").textContent = "已请求停止 " + item.name;
+              await refreshVerl();
+            } catch (error) {
+              el("verl-result").textContent = error.message;
+              stop.disabled = false;
+            }
+          };
+          row.append(" ", stop);
+        }
+        if (item.canResume) {
+          const resume = document.createElement("button");
+          resume.type = "button";
+          resume.textContent = "从检查点续训";
+          resume.onclick = async () => {
+            resume.disabled = true;
+            const status = el("verl-result");
+            try {
+              const next = await post("/api/cluster/verl-jobs/" + encodeURIComponent(item.name) + "/resume", {uid:item.uid});
+              status.textContent = (next.reused ? "已找到现有续训作业 " : "已创建续训作业 ") + next.name;
+              await refreshVerl();
+            } catch (error) {
+              status.textContent = error.message;
+              resume.disabled = false;
+            }
+          };
+          row.append(" ", resume);
+        }
+        const details = document.createElement("div");
+        details.className = "muted small";
+        details.textContent = [
+          item.pool && "设备池 " + item.pool,
+          item.checkpointClaim && "检查点配置 " + [item.checkpointClaim, item.checkpointPath].filter(Boolean).join(" · "),
+          item.resumedFrom && "续训来源 " + (namesByUid.get(item.resumedFrom) || item.resumedFrom),
+          item.finishedAt && "结束于 " + Console.fmtTime(item.finishedAt),
+        ].filter(Boolean).join(" ｜ ");
+        if (details.textContent) row.append(details);
+        if (item.message) {
+          const conditionMessage = document.createElement("div");
+          conditionMessage.className = "muted small";
+          conditionMessage.textContent = item.message;
+          row.append(conditionMessage);
+        }
+        list.append(row);
+      }
+      status.textContent = items.length ? "" : "暂无 verl 作业";
+      return items.some(item => ["Pending", "Running", "Suspending", "Terminating"].includes(item.phase));
+    } catch (error) {
+      status.textContent = "无法读取 verl 作业：" + error.message;
+      return false;
+    }
+  }
+  poll(refreshVerl, {interval:5000, idleInterval:15000});
+
+  el("verl-form").onsubmit = async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector("button");
+    const status = el("verl-result");
+    const input = Object.fromEntries(new FormData(form));
+    for (const field of ["gpus", "memoryGi", "tensorParallel", "batchSize", "groupSize", "checkpointEvery", "epochs", "klCoef"]) {
+      input[field] = Number(input[field]);
+    }
+    button.disabled = true;
+    status.textContent = "正在提交";
+    try {
+      const result = await post("/api/cluster/verl-jobs", input);
+      status.textContent = "已创建 " + result.namespace + " / " + result.name;
+      await refreshVerl();
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  };
+  el("load-template").onclick = () => loadTemplate(false);
+  el("submit-job").onclick = submitJob;
+  el("run-tidal").onclick = runTidal;
+  el("copy-config").onclick = copyConfig;
+  el("failed-copy").onclick = copyConfig;
+  el("cancel-job").onclick = cancelJob;
+
+  // 预填表单默认值
+  el("tidal-input").value = JSON.stringify(TIDAL_SAMPLE, null, 2);
+  el("cancel-job").disabled = true; // 选中作业后按阶段启用/禁用
+
+  // ---------- 启动 ----------
+  // 首次加载：尝试载入模板；集群未配置时显示提示并禁用表单
+  (async function init() {
+    try {
+      const template = await get("/api/cluster/job-template");
+      el("manifest").value = JSON.stringify(template, null, 2);
+    } catch (_) {
+      el("manifest").value = "";
+    }
+    refreshAdmission();
+    // 低频刷新潮汐门禁
+    poll(refreshAdmission, { interval: 30000, idleInterval: 60000 });
+    startJobPolling();
+  })();
+})();
+</script>
+</body>
+</html>

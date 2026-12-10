@@ -1,0 +1,136 @@
+// 权重分片清单与同步计划。
+//
+// 规范依据：
+//   - 训推一体化平台开发实施规格 v1.2 第 6 节
+//   - 训推一体化平台详细设计文档 v1.1 第 4 节
+syntax = "proto3";
+
+package traininfer.v1;
+
+option go_package = "traininfer.io/operator/gen/v1;v1";
+
+// 张量布局标识。未知布局必须在计划编译阶段提前拒绝（UNSUPPORTED_CAPABILITY）。
+enum TensorLayout {
+  LAYOUT_UNSPECIFIED = 0;
+  // 普通连续张量，直接交集拷贝。
+  CONTIGUOUS = 1;
+  // fused QKV（Q/K/V 合并存储）。
+  FUSED_QKV = 2;
+  // 转置存储。
+  TRANSPOSED = 3;
+  // 量化（带 scale/zero-point 伴随张量）。
+  QUANTIZED = 4;
+  // 共享权重（多逻辑名指向同一物理存储）。
+  SHARED = 5;
+  // MoE 专家布局。
+  MOE_EXPERTS = 6;
+}
+
+// 单张量在 ShardManifest 中的记录。
+message ShardEntry {
+  // 规范参数名（逻辑名）。
+  string canonical_name = 1;
+  // 逻辑形状（每维大小）。
+  repeated int64 shape = 2;
+  // dtype 标识：float32 / float16 / bfloat16 / int8 ...
+  string dtype = 3;
+  TensorLayout layout = 4;
+  // 本分片覆盖的逻辑坐标范围（每维 [start, end)）。
+  repeated int64 shard_start = 5;
+  repeated int64 shard_end = 6;
+  // 持有 rank。
+  int32 rank = 7;
+  // 设备 UUID（CPU 环境为 "cpu"）。
+  string device_uuid = 8;
+  // 副本组：同一片逻辑范围可能有多个 DP 副本，计划选择唯一发送 rank。
+  string replica_group = 9;
+  // 转换规则名（layout != CONTIGUOUS 时由引擎注册表解析）。
+  string transform_spec = 10;
+  // 物理张量标识（引擎内存储名，可能与 canonical_name 不同）。
+  string physical_name = 11;
+  int64 byte_size = 12;
+}
+
+// ShardManifest：训练端或推理端的分片上报。
+// 摘要绑定引擎版本与实例拓扑；计划变更必须重新握手。
+message ShardManifest {
+  string job_uid = 1;
+  uint64 epoch = 2;
+  // 模型摘要（结构 hash），用于缓存键。
+  string model_digest = 3;
+  // 引擎标识与版本，例如 "reference-torch/2.11.0"。
+  string engine_id = 4;
+  // 拓扑摘要（world size、每 rank 设备等）。
+  string topology_digest = 5;
+  repeated ShardEntry entries = 6;
+  // manifest 内容 sha256（十六进制小写）。
+  string manifest_hash = 7;
+}
+
+// 传输模式。
+enum TransferMode {
+  TRANSFER_MODE_UNSPECIFIED = 0;
+  // 同节点同卡：VMM 可共享句柄 + Unix socket SCM_RIGHTS（M4 启用）。
+  VMM_HANDLE = 1;
+  // 同节点跨进程：CPU 交接（首发简单路径）。
+  CPU_HANDOFF = 2;
+  // 跨卡/跨节点：独立 NCCL 同步通信组。
+  NCCL = 3;
+}
+
+// BucketPlan：同步计划中的单个桶。
+// 512 MiB 为示例上限，实际以阶段显存预算约束切桶与并发。
+message Bucket {
+  string bucket_id = 1;
+  // 目标分片（推理端 rank 上的一片目标张量范围）。
+  string target_canonical_name = 2;
+  int32 target_rank = 3;
+  // 相交源片列表（按固定顺序：目标 rank、参数名、偏移）。
+  repeated SourceSlice sources = 4;
+  // 目标内偏移（元素数）。
+  int64 target_offset = 5;
+  int64 element_count = 6;
+  // 转换类型（可空，CONTIGUOUS 时为空）。
+  string transform = 7;
+  TransferMode transfer_mode = 8;
+  int64 expected_bytes = 9;
+}
+
+message SourceSlice {
+  string canonical_name = 1;
+  int32 source_rank = 2;
+  // 唯一 DP 发送 rank 选择结果。
+  int32 sender_rank = 3;
+  // 源片内的元素偏移与计数。
+  int64 offset = 4;
+  int64 element_count = 5;
+  // 副本组标识，用于校验唯一性。
+  string replica_group = 6;
+}
+
+// ShardPlan：编译器输出，训练端与推理端握手后的同步计划。
+message ShardPlan {
+  string job_uid = 1;
+  uint64 epoch = 2;
+  string source_manifest_hash = 3;
+  string target_manifest_hash = 4;
+  repeated Bucket buckets = 5;
+  // 计划摘要：对 buckets 稳定序列化后的 sha256。
+  string plan_hash = 6;
+  // 引擎与拓扑绑定。
+  string engine_id = 7;
+  string topology_digest = 8;
+}
+
+// 同步结果回执（rank 级）。
+message SyncAck {
+  string job_uid = 1;
+  uint64 epoch = 2;
+  int32 rank = 3;
+  // 已完成桶序号（单调递增上报）。
+  uint64 completed_buckets = 4;
+  uint64 completed_bytes = 5;
+  // 设备水位 MiB。
+  uint64 device_mem_active_mib = 6;
+  string error_code = 7;
+}

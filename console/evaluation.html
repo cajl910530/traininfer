@@ -1,0 +1,626 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>模型评估 · 训推一体化平台</title>
+  <link rel="stylesheet" href="/static/console.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --primary: #3b82f6;
+      --success: #10b981;
+      --warning: #f59e0b;
+      --danger: #ef4444;
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --surface-hover: #334155;
+      --text: #f1f5f9;
+      --text-muted: #94a3b8;
+      --border: #334155;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      line-height: 1.5;
+    }
+
+    .topbar {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 0.75rem 1.5rem;
+      display: flex;
+      align-items: center;
+      gap: 2rem;
+    }
+
+    .brand {
+      font-weight: 600;
+      font-size: 1.125rem;
+      color: var(--primary);
+    }
+
+    nav {
+      display: flex;
+      gap: 1.5rem;
+    }
+
+    nav a {
+      color: var(--text-muted);
+      text-decoration: none;
+      font-size: 0.875rem;
+      transition: color 0.2s;
+    }
+
+    nav a:hover, nav a.active {
+      color: var(--text);
+    }
+
+    main {
+      max-width: 1400px;
+      margin: 0 auto;
+      padding: 2rem 1.5rem;
+    }
+
+    .page-header {
+      margin-bottom: 2rem;
+    }
+
+    .page-header h1 {
+      margin: 0 0 0.5rem 0;
+      font-size: 1.875rem;
+      font-weight: 700;
+    }
+
+    .page-header p {
+      margin: 0;
+      color: var(--text-muted);
+      font-size: 0.875rem;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 1.5rem;
+      margin-bottom: 2rem;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 0.5rem;
+      padding: 1.5rem;
+    }
+
+    .card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 1rem;
+    }
+
+    .card-title {
+      margin: 0;
+      font-size: 1rem;
+      font-weight: 600;
+    }
+
+    button {
+      padding: 0.5rem 1rem;
+      border: none;
+      border-radius: 0.375rem;
+      font-size: 0.875rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+
+    button.primary {
+      background: var(--primary);
+      color: white;
+    }
+
+    button.primary:hover {
+      background: #2563eb;
+    }
+
+    button.secondary {
+      background: var(--surface-hover);
+      color: var(--text);
+    }
+
+    button.secondary:hover {
+      background: #475569;
+    }
+
+    button.small {
+      padding: 0.375rem 0.75rem;
+      font-size: 0.75rem;
+    }
+
+    .form-group {
+      margin-bottom: 1rem;
+    }
+
+    label {
+      display: block;
+      margin-bottom: 0.5rem;
+      font-size: 0.875rem;
+      color: var(--text-muted);
+    }
+
+    select, input, textarea {
+      width: 100%;
+      padding: 0.5rem 0.75rem;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 0.375rem;
+      color: var(--text);
+      font-size: 0.875rem;
+    }
+
+    select:focus, input:focus, textarea:focus {
+      outline: none;
+      border-color: var(--primary);
+    }
+
+    .notice {
+      margin-top: 1rem;
+      padding: 0.75rem;
+      border-radius: 0.375rem;
+      font-size: 0.875rem;
+      display: none;
+    }
+
+    .notice.show {
+      display: block;
+    }
+
+    .notice.success {
+      background: rgba(16, 185, 129, 0.1);
+      border: 1px solid var(--success);
+      color: var(--success);
+    }
+
+    .notice.error {
+      background: rgba(239, 68, 68, 0.1);
+      border: 1px solid var(--danger);
+      color: var(--danger);
+    }
+
+    .notice.info {
+      background: rgba(59, 130, 246, 0.1);
+      border: 1px solid var(--primary);
+      color: var(--primary);
+    }
+
+    .eval-comparison {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 1rem;
+      margin: 1rem 0;
+    }
+
+    .eval-card {
+      padding: 1.5rem;
+      background: var(--bg);
+      border-radius: 0.5rem;
+      text-align: center;
+    }
+
+    .eval-label {
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      margin-bottom: 0.5rem;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+
+    .eval-value {
+      font-size: 2.5rem;
+      font-weight: 700;
+    }
+
+    .eval-value.base { color: var(--text-muted); }
+    .eval-value.trained { color: var(--success); }
+
+    .eval-detail {
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      margin-top: 0.5rem;
+    }
+
+    .improvement-banner {
+      padding: 1rem;
+      background: linear-gradient(135deg, rgba(16, 185, 129, 0.1), rgba(59, 130, 246, 0.1));
+      border: 1px solid var(--success);
+      border-radius: 0.5rem;
+      text-align: center;
+      margin: 1rem 0;
+    }
+
+    .improvement-value {
+      font-size: 2rem;
+      font-weight: 700;
+      color: var(--success);
+    }
+
+    .results-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 1rem;
+      font-size: 0.875rem;
+    }
+
+    .results-table th {
+      text-align: left;
+      padding: 0.75rem;
+      background: var(--bg);
+      border-bottom: 2px solid var(--border);
+      font-weight: 600;
+      color: var(--text-muted);
+      font-size: 0.75rem;
+      text-transform: uppercase;
+    }
+
+    .results-table td {
+      padding: 0.75rem;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .results-table tr:hover {
+      background: var(--surface-hover);
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 0.25rem 0.5rem;
+      border-radius: 0.25rem;
+      font-size: 0.75rem;
+      font-weight: 500;
+    }
+
+    .badge.success {
+      background: rgba(16, 185, 129, 0.2);
+      color: var(--success);
+    }
+
+    .badge.error {
+      background: rgba(239, 68, 68, 0.2);
+      color: var(--danger);
+    }
+
+    .hidden {
+      display: none;
+    }
+
+    .dataset-info {
+      padding: 1rem;
+      background: var(--bg);
+      border-radius: 0.375rem;
+      margin-top: 1rem;
+    }
+
+    .dataset-info-item {
+      display: flex;
+      justify-content: space-between;
+      padding: 0.5rem 0;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .dataset-info-item:last-child {
+      border-bottom: none;
+    }
+
+    .dataset-info-label {
+      color: var(--text-muted);
+      font-size: 0.875rem;
+    }
+
+    .dataset-info-value {
+      font-weight: 600;
+      font-size: 0.875rem;
+    }
+
+    @media (max-width: 768px) {
+      .grid {
+        grid-template-columns: 1fr;
+      }
+      
+      .eval-comparison {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">训推一体化平台</span>
+    <nav>
+      <a href="/">工作台</a>
+      <a href="/models">模型部署</a>
+      <a href="/cluster">集群作业</a>
+      <a href="/benchmark">推理压测</a>
+      <a href="/model-chain">链路追踪</a>
+      <a href="/evaluation" class="active">模型评估</a>
+      <a href="/monitoring">节点监控</a>
+      <a href="/tidal">潮汐编排</a>
+    </nav>
+  </header>
+
+  <main>
+    <div class="page-header">
+      <h1>模型评估</h1>
+      <p>对比训练前后模型性能，支持多种测试数据集</p>
+    </div>
+
+    <!-- 评估配置 -->
+    <div class="grid">
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">评估配置</h3>
+        </div>
+        
+        <div class="form-group">
+          <label>测试数据集</label>
+          <select id="dataset-select">
+            <option value="gsm8k">GSM8K (数学推理)</option>
+            <option value="mmlu">MMLU (综合知识)</option>
+            <option value="humaneval">HumanEval (代码生成)</option>
+            <option value="custom">自定义数据集</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label>评估样本数</label>
+          <input type="number" id="max-samples" value="50" min="1" max="1000">
+        </div>
+
+        <div class="form-group">
+          <label>基础模型路径</label>
+          <input type="text" id="base-model" value="/opt/vllm/vllm_model/Qwen/Qwen3-0.6B" readonly>
+        </div>
+
+        <div class="form-group">
+          <label>训练后模型路径</label>
+          <input type="text" id="trained-model" value="/opt/training-output/merged" readonly>
+        </div>
+
+        <button id="start-evaluation" type="button" class="primary" style="width: 100%;">
+          🚀 开始评估
+        </button>
+        <div id="eval-notice" class="notice"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">数据集信息</h3>
+        </div>
+        <div class="dataset-info">
+          <div class="dataset-info-item">
+            <span class="dataset-info-label">数据集名称</span>
+            <span class="dataset-info-value" id="info-name">GSM8K</span>
+          </div>
+          <div class="dataset-info-item">
+            <span class="dataset-info-label">任务类型</span>
+            <span class="dataset-info-value" id="info-type">数学推理</span>
+          </div>
+          <div class="dataset-info-item">
+            <span class="dataset-info-label">样本数量</span>
+            <span class="dataset-info-value" id="info-samples">1,319</span>
+          </div>
+          <div class="dataset-info-item">
+            <span class="dataset-info-label">评估指标</span>
+            <span class="dataset-info-value" id="info-metric">准确率</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 评估结果 -->
+    <div class="card hidden" id="results-card">
+      <div class="card-header">
+        <h3 class="card-title">评估结果</h3>
+        <button id="refresh-results" type="button" class="secondary small">刷新</button>
+      </div>
+
+      <!-- 对比展示 -->
+      <div class="eval-comparison">
+        <div class="eval-card">
+          <div class="eval-label">基础模型</div>
+          <div class="eval-value base" id="result-base">-</div>
+          <div class="eval-detail" id="result-base-detail">-</div>
+        </div>
+        <div class="eval-card">
+          <div class="eval-label">训练后模型</div>
+          <div class="eval-value trained" id="result-trained">-</div>
+          <div class="eval-detail" id="result-trained-detail">-</div>
+        </div>
+      </div>
+
+      <!-- 提升展示 -->
+      <div class="improvement-banner">
+        <div style="font-size: 0.75rem; color: var(--text-muted); margin-bottom: 0.5rem;">性能提升</div>
+        <div class="improvement-value" id="result-improvement">-</div>
+      </div>
+
+      <!-- 详细结果表格 -->
+      <h4 style="margin: 1.5rem 0 0.5rem 0; font-size: 0.875rem; color: var(--text-muted);">详细评估结果</h4>
+      <table class="results-table">
+        <thead>
+          <tr>
+            <th>问题</th>
+            <th>正确答案</th>
+            <th>模型预测</th>
+            <th>状态</th>
+          </tr>
+        </thead>
+        <tbody id="results-tbody">
+          <tr>
+            <td colspan="4" style="text-align: center; color: var(--text-muted);">暂无数据</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </main>
+
+  <script>
+    const datasetInfo = {
+      'gsm8k': {
+        name: 'GSM8K',
+        type: '数学推理',
+        samples: '1,319',
+        metric: '准确率'
+      },
+      'mmlu': {
+        name: 'MMLU',
+        type: '综合知识',
+        samples: '14,042',
+        metric: '准确率'
+      },
+      'humaneval': {
+        name: 'HumanEval',
+        type: '代码生成',
+        samples: '164',
+        metric: 'Pass@1'
+      },
+      'custom': {
+        name: '自定义',
+        type: '自定义',
+        samples: '自定义',
+        metric: '自定义'
+      }
+    };
+
+    document.addEventListener('DOMContentLoaded', () => {
+      document.getElementById('dataset-select').addEventListener('change', updateDatasetInfo);
+      document.getElementById('start-evaluation').addEventListener('click', startEvaluation);
+      document.getElementById('refresh-results').addEventListener('click', loadResults);
+      
+      // 尝试加载已有结果
+      loadResults();
+    });
+
+    function updateDatasetInfo() {
+      const dataset = document.getElementById('dataset-select').value;
+      const info = datasetInfo[dataset];
+      
+      document.getElementById('info-name').textContent = info.name;
+      document.getElementById('info-type').textContent = info.type;
+      document.getElementById('info-samples').textContent = info.samples;
+      document.getElementById('info-metric').textContent = info.metric;
+    }
+
+    async function startEvaluation() {
+      const dataset = document.getElementById('dataset-select').value;
+      const maxSamples = document.getElementById('max-samples').value;
+      const notice = document.getElementById('eval-notice');
+      
+      showNotice(notice, 'info', '启动评估任务...');
+      
+      try {
+        const res = await fetch('/api/tidal/evaluate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ 
+            max_samples: parseInt(maxSamples),
+            dataset: dataset 
+          })
+        });
+        const data = await res.json();
+        
+        if (data.ok) {
+          showNotice(notice, 'success', '评估任务已启动，预计需要几分钟...');
+          // 30 秒后自动刷新结果
+          setTimeout(loadResults, 30000);
+        } else {
+          showNotice(notice, 'error', data.message || '评估启动失败');
+        }
+      } catch (err) {
+        showNotice(notice, 'error', '请求失败: ' + err.message);
+      }
+    }
+
+    async function loadResults() {
+      try {
+        const res = await fetch('/api/tidal/evaluation');
+        const data = await res.json();
+        
+        if (data.error) {
+          return;
+        }
+        
+        // 显示结果卡片
+        document.getElementById('results-card').classList.remove('hidden');
+        
+        // 更新对比数据
+        const baseAcc = (data.base_model.accuracy * 100).toFixed(1);
+        const trainedAcc = (data.trained_model.accuracy * 100).toFixed(1);
+        const improvement = data.improvement.percentage.toFixed(1);
+        
+        document.getElementById('result-base').textContent = baseAcc + '%';
+        document.getElementById('result-base-detail').textContent = 
+          `${data.base_model.correct}/${data.base_model.total} 正确`;
+        
+        document.getElementById('result-trained').textContent = trainedAcc + '%';
+        document.getElementById('result-trained-detail').textContent = 
+          `${data.trained_model.correct}/${data.trained_model.total} 正确`;
+        
+        document.getElementById('result-improvement').textContent = 
+          (improvement >= 0 ? '+' : '') + improvement + '%';
+        
+        // 更新详细结果表格
+        updateResultsTable(data.detailed_results);
+      } catch (err) {
+        console.error('Failed to load results:', err);
+      }
+    }
+
+    function updateResultsTable(detailedResults) {
+      const tbody = document.getElementById('results-tbody');
+      
+      if (!detailedResults || !detailedResults.base || detailedResults.base.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="4" style="text-align: center; color: var(--text-muted);">暂无数据</td></tr>';
+        return;
+      }
+      
+      // 只显示前 10 条
+      const results = detailedResults.base.slice(0, 10);
+      
+      tbody.innerHTML = results.map(item => {
+        const status = item.correct ? 
+          '<span class="badge success">✓ 正确</span>' : 
+          '<span class="badge error">✗ 错误</span>';
+        
+        return `
+          <tr>
+            <td>${truncate(item.question, 50)}</td>
+            <td>${item.ground_truth}</td>
+            <td>${truncate(item.prediction, 50)}</td>
+            <td>${status}</td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function truncate(text, maxLength) {
+      if (!text) return '-';
+      return text.length > maxLength ? text.substring(0, maxLength) + '...' : text;
+    }
+
+    function showNotice(element, type, message) {
+      element.className = `notice show ${type}`;
+      element.textContent = message;
+      
+      setTimeout(() => {
+        element.classList.remove('show');
+      }, 5000);
+    }
+  </script>
+</body>
+</html>

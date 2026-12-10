@@ -1,0 +1,56 @@
+{{- if .Values.tidalController.enabled }}
+# tidal-controller 经 client-go 工作（常驻 reconciler，watch 本 namespace）。
+# 最小权限（按需收敛）：
+#   - deployments   get/list/watch + update/patch（潮汐伸缩：读水位 → 改副本数/标注）
+#   - configmaps    get/list/watch + create/update（traininfer-tidal-policy 读取、
+#                   traininfer-tidal-admission 冻结门禁创建/更新）
+#   - traininferjobs (traininfer.io CRD)  get/list（潮汐决策读取训练任务状态）
+#   - leases (coordination.k8s.io)        get/create/update（多副本 leader 选举锁）
+# in-cluster：SA 经 ServiceAccount 授权。
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "traininfer.fullname" . }}-tidal-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "traininfer.tidalController.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "traininfer.fullname" . }}-tidal-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "traininfer.tidalController.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, watch, update, patch]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, list, watch, create, update]
+  # 多副本 leader 选举：持有 coordination.k8s.io/v1 Lease 锁，保证单写者。
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, create, update]
+  # CRD：TrainInferJob 查询（潮汐决策读取训练任务状态）。
+  - apiGroups: [traininfer.io]
+    resources: [traininferjobs]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "traininfer.fullname" . }}-tidal-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "traininfer.tidalController.labels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "traininfer.tidalController.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "traininfer.fullname" . }}-tidal-controller
+{{- end }}

@@ -1,0 +1,28 @@
+# Normalize line endings on commit; check out as-is on the contributor's
+# platform. Prevents CRLF/LF churn in diffs across Windows and Linux
+# contributors (the project is developed on Windows, CI runs on Linux).
+* text=auto eol=lf
+
+# Shell scripts must keep LF or they will not execute on Linux CI.
+*.sh text eol=lf
+Makefile text eol=lf
+make.ps1 text eol=crlf
+
+# Go / Python source
+*.go text eol=lf
+*.py text eol=lf
+
+# Generated protobuf stubs and vendored artifacts: treat as binary-ish for
+# diff purposes to keep review noise down.
+contracts/gen/** -diff
+operator/gen/** -diff
+
+# Images
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.svg text
+
+# Markdown: preserve as-is (author controls line breaks)
+*.md text eol=lf

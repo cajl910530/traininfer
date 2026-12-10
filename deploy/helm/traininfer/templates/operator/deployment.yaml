@@ -1,0 +1,58 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "traininfer.fullname" . }}-operator
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "traininfer.operator.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.operator.replicas }}
+  # 潮汐决策器为单点决策（经 kubectl 发布），使用 Recreate 避免多实例竞争。
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "traininfer.operator.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "traininfer.operator.selectorLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "traininfer.operator.serviceAccountName" . }}
+      {{- include "traininfer.imagePullSecrets" . | nindent 6 }}
+      containers:
+        - name: operator
+          image: "{{ .Values.operator.image }}"
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          env:
+            - name: TRAININFER_LOG_LEVEL
+              value: {{ .Values.operator.env.logLevel | quote }}
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            {{- with .Values.operator.kubeConfigSecret }}
+            - name: KUBECONFIG
+              value: /etc/kubeconfig/config
+            {{- end }}
+          # tidal-decision 默认入口；operator.args 追加潮汐决策器参数。
+          {{- with .Values.operator.args }}
+          args:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.operator.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.operator.kubeConfigSecret }}
+          volumeMounts:
+            - name: kubeconfig
+              mountPath: /etc/kubeconfig
+              readOnly: true
+          {{- end }}
+      {{- with .Values.operator.kubeConfigSecret }}
+      volumes:
+        - name: kubeconfig
+          secret:
+            secretName: {{ . }}
+      {{- end }}

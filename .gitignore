@@ -1,0 +1,110 @@
+# ---------------------------------------------------------------------------
+# Build artifacts / compiled output
+# ---------------------------------------------------------------------------
+bin/
+**/bin/
+**/testbin/
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+_output/
+output/
+vendor/
+
+# ---------------------------------------------------------------------------
+# Python
+# ---------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+wheels/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.venv/
+venv/
+env/
+
+# ---------------------------------------------------------------------------
+# Test / coverage output
+# ---------------------------------------------------------------------------
+htmlcov/
+.coverage
+.coverage.*
+coverage.xml
+coverprofile.out*
+junit*.xml
+.hypothesis/
+
+# ---------------------------------------------------------------------------
+# Logs and runtime output
+# ---------------------------------------------------------------------------
+*.log
+logs/
+results/
+
+# ---------------------------------------------------------------------------
+# Credentials / local cluster config  — NEVER commit these
+# ---------------------------------------------------------------------------
+kubeconfig*.yaml
+!deploy/**/kubeconfig*.example.yaml
+.kubeconfig
+.kube/
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa
+id_ed25519
+.env
+.env.*
+!.env.example
+secrets.yaml
+*-secret.yaml
+
+# ---------------------------------------------------------------------------
+# Local scratch / editor / OS
+# ---------------------------------------------------------------------------
+tmp/
+.cache/
+nul
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.code-workspace
+*.swp
+*.swo
+*~
+\#*\#
+.netrwhist
+Session.vim
+
+# ---------------------------------------------------------------------------
+# AI coding assistant working dirs
+# ---------------------------------------------------------------------------
+.claude/
+.zcode/
+.codex/
+.cursor/
+
+# ---------------------------------------------------------------------------
+# Ad-hoc debugging dumps (Kubernetes patch/replace payloads)
+# ---------------------------------------------------------------------------
+/cp-script*.json
+/update-script*.json
+/fix-*.json
+/copy-eval-script.json
+/tmp-copy-pod.yaml

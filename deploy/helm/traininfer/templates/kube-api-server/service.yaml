@@ -1,0 +1,18 @@
+{{- if .Values.kubeApiServer.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "traininfer.fullname" . }}-kube-api-server
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "traininfer.kubeApiServer.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: {{ .Values.kubeApiServer.port }}
+      targetPort: http
+      protocol: TCP
+  selector:
+    {{- include "traininfer.kubeApiServer.selectorLabels" . | nindent 4 }}
+{{- end }}

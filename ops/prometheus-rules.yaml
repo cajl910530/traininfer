@@ -1,0 +1,606 @@
+# 训推一体化平台 Prometheus 告警规则
+#
+# 用法：
+#   kubectl apply -f ops/prometheus-rules.yaml -n monitoring
+# 或在 Prometheus 配置中引用：
+#   rule_files:
+#     - /etc/prometheus/rules/traininfer.yaml
+#
+# 相关文档：
+#   ops/alerts.md        - 告警规则定义（表达式 + 阈值 + 级别）
+#   ops/runbook.md       - 告警响应流程（P0/P1/P2）
+#   ops/slo.md           - SLO 定义与错误预算
+#   ops/prometheus-rules-recording.yaml - Recording rules（预计算）
+#
+# 指标来源：
+#   platform_* 指标来自 console/server.py 的 /metrics 端点
+#   traininfer_* 指标来自 worker/operator（LLD 第 7 节）
+#   节点指标来自 node-exporter / gpu-exporter
+
+groups:
+  # ===========================================================================
+  # 控制台可用性
+  # ===========================================================================
+  - name: traininfer-console
+    rules:
+      # P0：控制台进程不可用（/healthz 连续 3 次失败）
+      - alert: ConsoleDown
+        expr: |
+          up{job="traininfer-console", target=~".*/healthz"} == 0
+            or
+          (probe_success{target=~".*/healthz"} == 0)
+        for: 30s
+        labels:
+          severity: critical
+          service: console
+          tier: P0
+        annotations:
+          summary: "控制台健康检查连续失败"
+          description: >
+            控制台 /healthz 端点连续 3 次探测失败（每 10s 一次，共 30s）。
+            控制台进程可能已崩溃或不可达。
+            影响：所有 API 请求失败，页面不可用。
+            响应时限：5 分钟（P0）。
+          runbook: "ops/runbook.md#21-p0推理服务不可用"
+          dashboard: "grafana/d/traininfer-console"
+
+      # P1：控制台响应过慢（P99 延迟 > 2s 持续 5 分钟）
+      - alert: ConsoleSlow
+        expr: |
+          histogram_quantile(0.99,
+            sum(rate(platform_http_request_duration_seconds_bucket[5m])) by (le)
+          ) > 2
+        for: 5m
+        labels:
+          severity: warning
+          service: console
+          tier: P1
+        annotations:
+          summary: "控制台 API P99 延迟超过 2 秒"
+          description: >
+            控制台 API P99 延迟持续 5 分钟超过 2 秒。
+            可能原因：数据库/PVC IO 瓶颈、CPU 资源不足、网络延迟。
+            影响：用户操作卡顿，页面响应慢。
+            响应时限：15 分钟（P1）。
+          runbook: "ops/runbook.md#24-p2压测-slo-未达标"
+          dashboard: "grafana/d/traininfer-console"
+
+      # 信息：控制台长时间运行（超过 30 天未重启）
+      - alert: ConsoleHighUptime
+        expr: platform_uptime_seconds > 30 * 24 * 3600
+        for: 1h
+        labels:
+          severity: info
+          service: console
+          tier: info
+        annotations:
+          summary: "控制台已运行超过 30 天"
+          description: >
+            控制台进程已运行超过 30 天未重启。
+            建议在下一次维护窗口进行滚动重启，释放可能累积的资源。
+
+  # ===========================================================================
+  # 推理服务可用性
+  # ===========================================================================
+  - name: traininfer-inference
+    rules:
+      # P0：推理服务不可用（/readyz 中 inference=down）
+      # 基于 readyz 端点的黑盒探测
+      - alert: InferenceUnavailable
+        expr: |
+          # 方式 1：基于 readyz 探测（推荐）
+          probe_success{target=~".*/readyz"} == 0
+          and
+          probe_body{target=~".*/readyz"} !~ ".*inference.*:.*ok.*"
+          # 方式 2：基于推理 Pod 就绪状态
+          or
+          (
+            kube_deployment_status_ready_replicas{namespace="traininfer"}
+              /
+            kube_deployment_spec_replicas{namespace="traininfer"}
+              == 0
+          )
+        for: 30s
+        labels:
+          severity: critical
+          service: inference
+          tier: P0
+        annotations:
+          summary: "推理服务不可用"
+          description: >
+            推理服务 /readyz 返回 inference=error，或推理 Deployment 无就绪副本。
+            影响：推理请求全部失败，压测不可用。
+            响应时限：5 分钟（P0）。
+            排查：见 ops/runbook.md 2.1 节。
+          runbook: "ops/runbook.md#21-p0推理服务不可用"
+          dashboard: "grafana/d/traininfer-inference"
+
+      # P1：推理 5xx 错误率过高（> 5% 持续 5 分钟）
+      - alert: HighErrorRate
+        expr: |
+          sum(rate(platform_http_requests_total{status=~"5.."}[5m]))
+            /
+          sum(rate(platform_http_requests_total[5m]))
+            > 0.05
+        for: 5m
+        labels:
+          severity: critical
+          service: inference
+          tier: P0
+        annotations:
+          summary: "推理 5xx 错误率超过 5%"
+          description: >
+            推理服务 5xx 错误率持续 5 分钟超过 5%。
+            可能原因：OOM、模型加载失败、GPU 故障、网络超时。
+            影响：用户请求失败率升高。
+            响应时限：5 分钟（P0）。
+          runbook: "ops/runbook.md#21-p0推理服务不可用"
+          dashboard: "grafana/d/traininfer-inference"
+
+      # P1：TTFT P99 延迟超标（> 500ms 持续 10 分钟）
+      - alert: InferenceTTFTHigh
+        expr: |
+          histogram_quantile(0.99,
+            sum(rate(platform_http_request_duration_seconds_bucket{path="/api/benchmark"}[10m])) by (le)
+          ) > 0.5
+        for: 10m
+        labels:
+          severity: warning
+          service: inference
+          tier: P1
+        annotations:
+          summary: "推理 TTFT P99 延迟超过 500ms"
+          description: >
+            推理 TTFT P99 延迟持续 10 分钟超过 500ms（SLO 目标）。
+            可能原因：并发过高、GPU 利用率不足、潮汐冻结导致容量不足。
+            影响：用户体验下降。
+            响应时限：15 分钟（P1）。
+          runbook: "ops/runbook.md#24-p2压测-slo-未达标"
+          dashboard: "grafana/d/traininfer-inference"
+
+      # P2：推理吞吐低于目标（< 20 req/s 持续 15 分钟）
+      - alert: InferenceThroughputLow
+        expr: |
+          sum(rate(platform_http_requests_total{path=~"/api/benchmark"}[15m]))
+            < 20
+        for: 15m
+        labels:
+          severity: warning
+          service: inference
+          tier: P2
+        annotations:
+          summary: "推理吞吐低于 20 req/s"
+          description: >
+            推理服务持续吞吐 15 分钟低于 20 req/s（SLO 目标）。
+            可能原因：并发不足、单卡性能瓶颈、模型过大。
+            影响：无法满足业务吞吐需求。
+            响应时限：1 工作日（P2）。
+          runbook: "ops/runbook.md#24-p2压测-slo-未达标"
+          dashboard: "grafana/d/traininfer-inference"
+
+  # ===========================================================================
+  # 训练作业
+  # ===========================================================================
+  - name: traininfer-training
+    rules:
+      # P1：训练作业卡住（Running 超 1 小时无新检查点）
+      - alert: TrainingStuck
+        expr: |
+          # 基于 worker 指标（如果可用）
+          (time() - traininfer_checkpoint_last_committed_timestamp_seconds) > 3600
+          and
+          traininfer_job_recovering == 0
+          and
+          platform_jobs_total{status="运行中"} > 0
+        for: 1h
+        labels:
+          severity: warning
+          service: training
+          tier: P1
+        annotations:
+          summary: "训练作业卡住（Running 超 1 小时无新检查点）"
+          description: >
+            训练作业处于 Running 状态超过 1 小时，但未产生新的 committed 检查点。
+            可能原因：NCCL hang、GPU 故障、检查点间隔设置过大、存储不可写。
+            影响：训练资源持续占用，潮汐让渡被阻塞。
+            响应时限：15 分钟（P1）。
+            排查：见 ops/runbook.md 2.2 节。
+          runbook: "ops/runbook.md#22-p1训练作业卡住"
+          dashboard: "grafana/d/traininfer-training"
+
+      # P0：检查点保存失败
+      - alert: CheckpointFailed
+        expr: |
+          increase(traininfer_checkpoint_incomplete_total[10m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+          service: training
+          tier: P0
+        annotations:
+          summary: "检查点保存失败"
+          description: >
+            检测到检查点保存不完整（CHECKPOINT_INCOMPLETE）。
+            可能原因：存储配额耗尽、网络中断、磁盘故障。
+            影响：训练故障后无法恢复，数据丢失。
+            响应时限：5 分钟（P0）。
+            排查：见 ops/troubleshooting.md 第 4 节。
+          runbook: "ops/troubleshooting.md#4-检查点不完整--部分写入"
+
+      # P1：训练作业进入 Recovering 状态
+      - alert: TrainingRecovering
+        expr: |
+          traininfer_job_recovering == 1
+        for: 1m
+        labels:
+          severity: warning
+          service: training
+          tier: P1
+        annotations:
+          summary: "训练作业进入 Recovering 状态"
+          description: >
+            训练作业因故障进入 Recovering 状态，将从最近 committed 检查点恢复。
+            检查点恢复目标：RTO ≤ 5 分钟。
+            响应时限：15 分钟（P1）。
+          runbook: "ops/runbook.md#22-p1训练作业卡住"
+
+      # P2：训练 Bubble 率越限（> 15% 持续 15 分钟）
+      - alert: HighBubbleRate
+        expr: |
+          sum(rate(traininfer_phase_overhead_seconds_total[15m]))
+            /
+          sum(rate(traininfer_step_duration_seconds_total[15m]))
+            > 0.15
+        for: 15m
+        labels:
+          severity: warning
+          service: training
+          tier: P2
+        annotations:
+          summary: "训练 Bubble 率超过 15%"
+          description: >
+            训练切换开销（drain_sleep + train_overhead + sync + warmup_commit）
+            占步骤时间的比例持续 15 分钟超过 15%（验收线）。
+            可能原因：drain_sleep 回归、sync 回归、warmup_commit 回归。
+            排查：见 ops/troubleshooting.md 第 3 节。
+            响应时限：1 工作日（P2）。
+          runbook: "ops/troubleshooting.md#3-bubble-率越限15"
+
+      # P2：训练作业 Pending 过久（> 5 分钟）
+      - alert: TrainingPending
+        expr: |
+          time() - traininfer_job_pending_since_seconds > 300
+        for: 5m
+        labels:
+          severity: warning
+          service: training
+          tier: P2
+        annotations:
+          summary: "训练作业 Pending 超过 5 分钟"
+          description: >
+            训练作业处于 Pending 状态超过 5 分钟，Volcano gang 调度未满足。
+            可能原因：GPU 资源不足、节点不可用、配额限制。
+            影响：训练无法启动。
+            响应时限：1 工作日（P2）。
+          runbook: "ops/capacity.md#22-训练扩缩容"
+
+  # ===========================================================================
+  # 潮汐交接
+  # ===========================================================================
+  - name: traininfer-tidal
+    rules:
+      # P1：潮汐交接超时（端到端 > 15s）
+      - alert: TidalHandoffSlow
+        expr: |
+          # 基于 worker 指标（如果可用）
+          traininfer_tidal_restore_seconds > 15
+        for: 0m
+        labels:
+          severity: warning
+          service: tidal
+          tier: P1
+        annotations:
+          summary: "潮汐交接超时（> 15s 恢复预算）"
+          description: >
+            潮汐交接端到端时间超过 15 秒恢复预算。
+            可能原因：网关排空未完成、GPU 回收未确认、推理扩容未就绪。
+            影响：高峰推理扩容延迟，TTFT P99 可能突破 SLO。
+            响应时限：15 分钟（P1）。
+            排查：见 ops/runbook.md 2.3 节。
+          runbook: "ops/runbook.md#23-p1潮汐交接超时"
+          dashboard: "grafana/d/traininfer-tidal"
+
+      # P1：潮汐抢占未按时完成
+      - alert: TidalPreemptionTimeout
+        expr: |
+          # 抢占命令发出到完成超过恢复预算（15s）+ 宽限（5s）
+          traininfer_tidal_preempt_duration_seconds > 20
+        for: 0m
+        labels:
+          severity: critical
+          service: tidal
+          tier: P1
+        annotations:
+          summary: "潮汐抢占未按时完成（> 20s）"
+          description: >
+            潮汐抢占（Silver 作业检查点 + 设备回收）超过恢复预算 + 宽限。
+            影响：推理扩容延迟，训练作业无法及时让渡。
+            响应时限：5 分钟（P0 级别影响，P1 响应）。
+            排查：检查设备回收观察是否完成、租约是否过期。
+          runbook: "ops/runbook.md#23-p1潮汐交接超时"
+
+      # P2：潮汐决策振荡（10 分钟内 > 2 次 scale-* 决策）
+      - alert: TidalDecisionOscillation
+        expr: |
+          increase(traininfer_tidal_decisions_total{action=~"scale-.*"}[10m]) > 2
+        for: 10m
+        labels:
+          severity: warning
+          service: tidal
+          tier: P2
+        annotations:
+          summary: "潮汐决策振荡（10 分钟内 > 2 次扩缩容）"
+          description: >
+            潮汐决策器在 10 分钟内发出超过 2 次 scale-up/scale-down 决策。
+            可能原因：负载波动、冷却窗口设置过短、监控数据不稳定。
+            影响：频繁扩缩容导致资源浪费和服务抖动。
+            响应时限：1 工作日（P2）。
+          runbook: "ops/alerts.md#潮汐控制"
+
+      # P2：潮汐监控缺失冻结
+      - alert: TidalMonitoringMissing
+        expr: |
+          traininfer_tidal_frozen{reason="monitoring_missing"} == 1
+        for: 5m
+        labels:
+          severity: warning
+          service: tidal
+          tier: P2
+        annotations:
+          summary: "潮汐决策因监控缺失而冻结"
+          description: >
+            潮汐决策器因监控数据缺失超过 5 分钟而冻结决策。
+            可能原因：网关 /metrics 端点不可达、Prometheus 数据延迟。
+            影响：潮汐自动扩缩容暂停，容量可能不足。
+            响应时限：1 工作日（P2）。
+          runbook: "ops/alerts.md#潮汐控制"
+
+  # ===========================================================================
+  # 存储与日志
+  # ===========================================================================
+  - name: traininfer-storage
+    rules:
+      # P2：审计日志过大（> 8 MB）
+      - alert: AuditLogLarge
+        expr: |
+          # 基于节点文件系统指标
+          (node_filesystem_size_bytes{mountpoint=~".*console.*"}
+            -
+          node_filesystem_avail_bytes{mountpoint=~".*console.*"}
+          )
+          /
+          node_filesystem_size_bytes{mountpoint=~".*console.*"}
+            > 0.8
+        for: 1h
+        labels:
+          severity: warning
+          service: console
+          tier: P2
+        annotations:
+          summary: "审计日志磁盘使用率超过 80%"
+          description: >
+            控制台数据目录所在磁盘使用率超过 80%。
+            可能原因：audit.log 增长过快、作业日志累积、检查点占用。
+            影响：磁盘空间不足可能导致写入失败。
+            响应时限：1 工作日（P2）。
+            处理：清理旧日志 / 扩容磁盘 / 接入集中日志。
+          runbook: "ops/runbook.md#25-p2审计日志磁盘-80"
+
+      # P1：PVC 使用率过高（> 90%）
+      - alert: PVCAlmostFull
+        expr: |
+          kubelet_volume_stats_used_bytes{namespace="traininfer-training"}
+            /
+          kubelet_volume_stats_capacity_bytes{namespace="traininfer-training"}
+            > 0.9
+        for: 10m
+        labels:
+          severity: critical
+          service: storage
+          tier: P1
+        annotations:
+          summary: "PVC 使用率超过 90%"
+          description: >
+            训练 PVC 使用率持续 10 分钟超过 90%。
+            影响：检查点保存可能失败，训练日志写入可能中断。
+            响应时限：15 分钟（P1）。
+            处理：清理旧检查点 / 扩容 PVC。
+          runbook: "ops/capacity.md#34-存储告警"
+
+      # P2：训练日志 PVC 使用率过高（> 85%）
+      - alert: TrainingLogPVCHigh
+        expr: |
+          kubelet_volume_stats_used_bytes{namespace="traininfer-training",
+            persistentvolumeclaim=~".*logs.*"}
+            /
+          kubelet_volume_stats_capacity_bytes{namespace="traininfer-training",
+            persistentvolumeclaim=~".*logs.*"}
+            > 0.85
+        for: 15m
+        labels:
+          severity: warning
+          service: storage
+          tier: P2
+        annotations:
+          summary: "训练日志 PVC 使用率超过 85%"
+          description: >
+            训练日志 PVC 使用率持续 15 分钟超过 85%。
+            影响：训练日志可能无法写入，影响排障。
+            响应时限：1 工作日（P2）。
+          runbook: "ops/capacity.md#34-存储告警"
+
+  # ===========================================================================
+  # GPU / 节点
+  # ===========================================================================
+  - name: traininfer-gpu
+    rules:
+      # P1：GPU 显存使用率过高（> 90%）
+      - alert: GPUMemoryHigh
+        expr: |
+          node_gpu_memory_usage_bytes
+            /
+          node_gpu_memory_total_bytes
+            > 0.9
+        for: 5m
+        labels:
+          severity: warning
+          service: gpu
+          tier: P1
+        annotations:
+          summary: "GPU 显存使用率超过 90%"
+          description: >
+            GPU 显存使用率持续 5 分钟超过 90%。
+            影响：OOM 风险升高，推理/训练可能崩溃。
+            响应时限：15 分钟（P1）。
+            处理：检查 KV 池配置、降低 batch size、扩容显存。
+          runbook: "ops/capacity.md#31-gpu-资源告警"
+
+      # P0：GPU ECC 错误增加
+      - alert: GPUECCError
+        expr: |
+          increase(node_gpu_ecc_errors_total[1h]) > 0
+        for: 0m
+        labels:
+          severity: critical
+          service: gpu
+          tier: P0
+        annotations:
+          summary: "GPU ECC 错误增加"
+          description: >
+            GPU 检测到新的 ECC 错误，硬件可能出现故障。
+            影响：计算结果可能不正确，数据损坏风险。
+            响应时限：5 分钟（P0）。
+            处理：标记节点 NotReady，维修后重跑基准标定。
+          runbook: "ops/troubleshooting.md#2-慢节点诊断"
+
+      # P2：GPU 温度过高（> 85°C）
+      - alert: GPUTemperatureHigh
+        expr: |
+          node_gpu_temperature_celsius > 85
+        for: 10m
+        labels:
+          severity: warning
+          service: gpu
+          tier: P2
+        annotations:
+          summary: "GPU 温度超过 85°C"
+          description: >
+            GPU 温度持续 10 分钟超过 85°C。
+            影响：GPU 可能降频，性能退化。
+            响应时限：1 工作日（P2）。
+            处理：检查机房温度、风扇转速、散热。
+          runbook: "ops/capacity.md#31-gpu-资源告警"
+
+      # P1：节点 NotReady
+      - alert: NodeNotReady
+        expr: |
+          kube_node_status_ready{condition="Ready"} != 1
+        for: 5m
+        labels:
+          severity: critical
+          service: node
+          tier: P0
+        annotations:
+          summary: "Kubernetes 节点 NotReady"
+          description: >
+            Kubernetes 节点处于 NotReady 状态超过 5 分钟。
+            影响：该节点上的 Pod 可能被驱逐，GPU 资源不可用。
+            响应时限：5 分钟（P0）。
+          runbook: "ops/runbook.md#35-第-4-层节点--设备排查"
+
+  # ===========================================================================
+  # 网络
+  # ===========================================================================
+  - name: traininfer-network
+    rules:
+      # P1：NCCL 通信超时（> 30s）
+      - alert: NCCLTimeout
+        expr: |
+          time() - traininfer_comm_started_seconds > 30
+        for: 0m
+        labels:
+          severity: critical
+          service: network
+          tier: P1
+        annotations:
+          summary: "NCCL 通信超时（> 30s）"
+          description: >
+            GPU 间 NCCL 通信超过 30 秒未完成。
+            可能原因：网络故障、NIC 错误、节点间连接中断。
+            影响：训练卡住，作业可能进入 Recovering。
+            响应时限：5 分钟（P0 级别影响）。
+            排查：检查 NIC 错误计数、NCCL_DEBUG=INFO 日志。
+          runbook: "ops/troubleshooting.md#2-慢节点诊断"
+
+      # P2：NCCL 重传
+      - alert: NCCLRetransmission
+        expr: |
+          increase(nccl_retransmissions_total[5m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          service: network
+          tier: P2
+        annotations:
+          summary: "NCCL 通信出现重传"
+          description: >
+            GPU 间 NCCL 通信出现重传，网络可能不稳定。
+            影响：通信延迟增加，训练效率降低。
+            响应时限：1 工作日（P2）。
+          runbook: "ops/troubleshooting.md#2-慢节点诊断"
+
+  # ===========================================================================
+  # 备份
+  # ===========================================================================
+  - name: traininfer-backup
+    rules:
+      # P1：备份任务失败
+      - alert: BackupFailed
+        expr: |
+          # 基于自定义备份指标（如果已接入）
+          traininfer_backup_last_success_timestamp_seconds
+            < (time() - 2 * 3600)
+          and
+          traininfer_backup_enabled == 1
+        for: 2h
+        labels:
+          severity: critical
+          service: backup
+          tier: P1
+        annotations:
+          summary: "备份任务超过 2 小时未成功"
+          description: >
+            备份任务超过 2 小时未成功完成。
+            可能原因：存储不可用、磁盘空间不足、网络中断。
+            影响：数据丢失风险（无可用备份）。
+            响应时限：15 分钟（P1）。
+            排查：检查备份任务日志、存储状态。
+          runbook: "ops/backup.md#53-备份监控告警"
+
+      # P2：备份过期（最近备份时间 > 2 × 备份频率）
+      - alert: BackupStale
+        expr: |
+          (time() - traininfer_backup_last_success_timestamp_seconds)
+            > 2 * traininfer_backup_interval_seconds
+        for: 1h
+        labels:
+          severity: warning
+          service: backup
+          tier: P2
+        annotations:
+          summary: "备份过期（最近备份超过 2 倍频率）"
+          description: >
+            最近一次成功备份时间超过 2 倍备份间隔。
+            影响：RPO 可能超标，数据丢失量增加。
+            响应时限：1 工作日（P2）。
+          runbook: "ops/backup.md#53-备份监控告警"

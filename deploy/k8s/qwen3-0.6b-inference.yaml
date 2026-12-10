@@ -1,0 +1,52 @@
+# Qwen3-0.6B 推理 Pod（HAMi 虚拟 GPU）
+# 用途：训推一体化验证 - 推理模式
+apiVersion: v1
+kind: Pod
+metadata:
+  name: vllm-qwen3-06b
+  namespace: default
+  labels:
+    app: vllm-inference
+    model: qwen3-0.6b
+    role: inference
+spec:
+  restartPolicy: Never
+  schedulerName: hami-scheduler
+  containers:
+  - name: vllm
+    image: vllm/vllm-openai:latest
+    command: ["python", "-m", "vllm.entrypoints.openai.api_server"]
+    args:
+      - "--model"
+      - "/models/Qwen3-0.6B"
+      - "--served-model-name"
+      - "qwen3-0.6b"
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8000"
+      - "--gpu-memory-utilization"
+      - "0.3"
+      - "--max-model-len"
+      - "8192"
+      - "--dtype"
+      - "auto"
+      - "--trust-remote-code"
+    ports:
+    - containerPort: 8000
+      name: http
+    resources:
+      limits:
+        nvidia.com/gpu: 1  # HAMi 虚拟 GPU
+    volumeMounts:
+    - name: models
+      mountPath: /models
+      readOnly: true
+    env:
+    - name: HUGGING_FACE_HUB_TOKEN
+      value: ""  # 本地模型不需要
+  volumes:
+  - name: models
+    hostPath:
+      path: /opt/vllm/vllm_model/Qwen/Qwen3-0.6B
+      type: Directory

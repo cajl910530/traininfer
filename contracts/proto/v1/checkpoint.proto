@@ -1,0 +1,82 @@
+// 检查点清单与恢复语义。
+//
+// 规范依据：
+//   - 训推一体化平台开发实施规格 v1.2 第 7 节
+//   - 训推一体化平台详细设计文档 v1.1 第 5.2 节
+syntax = "proto3";
+
+package traininfer.v1;
+
+option go_package = "traininfer.io/operator/gen/v1;v1";
+
+// 单分片的持久化记录：不可变对象，带长度与摘要。
+message CheckpointShard {
+  string shard_id = 1;
+  string rank = 2;
+  string file_name = 3;
+  int64 byte_size = 4;
+  // 文件 sha256（十六进制小写）。
+  string sha256 = 5;
+  // 分片类别。
+  ShardKind kind = 6;
+
+  enum ShardKind {
+    SHARD_KIND_UNSPECIFIED = 0;
+    MODEL_WEIGHTS = 1;
+    OPTIMIZER_STATE = 2;
+    LR_SCHEDULER = 3;
+    RNG_STATE = 4;
+    DATA_CURSOR = 5;
+    TOPOLOGY = 6;
+  }
+}
+
+// CheckpointManifest：原子发布的检查点清单。
+// 恢复只读取已提交（committed）清单。
+message CheckpointManifest {
+  string job_uid = 1;
+  // 绑定的已完成训练步。
+  uint64 step = 2;
+  // 该步产出的权重版本。
+  uint64 weight_version = 3;
+  // 生成时间（RFC3339）。
+  string created_at = 4;
+  repeated CheckpointShard shards = 5;
+  // 数据游标（恢复后未提交迭代由游标重放）。
+  string data_cursor = 6;
+  // 拓扑摘要，跨 world size 恢复需先验证。
+  string topology_digest = 7;
+  // 引擎版本。
+  string engine_id = 8;
+  // manifest 内容 sha256。
+  string manifest_hash = 9;
+  // 提交状态：manifest 文件存在不代表已提交；
+  // 控制器确认全部分片校验通过后置为 true 并推进 CRD 指针。
+  bool committed = 10;
+}
+
+// 快照请求/结果。
+message SnapshotRequest {
+  string job_uid = 1;
+  uint64 epoch = 2;
+  uint64 step = 3;
+  string target_uri = 4;
+  // 硬截止时间（RFC3339）。预抢占时预算足够才启动额外快照。
+  string deadline = 5;
+  // 是否允许跨拓扑恢复（由适配器能力决定）。
+  bool allow_topology_change = 6;
+}
+
+message SnapshotResult {
+  string job_uid = 1;
+  uint64 step = 2;
+  // 已写分片数与总字节数。
+  uint64 shard_count = 3;
+  int64 total_bytes = 4;
+  // 清单路径。
+  string manifest_uri = 5;
+  // 写入耗时 ms。
+  uint64 duration_ms = 6;
+  // 超时未完成时为 true：按最近持久状态恢复。
+  bool timed_out = 7;
+}

@@ -1,0 +1,36 @@
+{{- if .Values.console.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "traininfer.fullname" . }}-console
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "traininfer.console.labels" . | nindent 4 }}
+  {{- with .Values.console.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.console.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- if .Values.console.ingress.tls }}
+  tls:
+    - hosts:
+        - {{ .Values.console.ingress.host | quote }}
+      secretName: {{ include "traininfer.fullname" . }}-console-tls
+  {{- end }}
+  rules:
+    - host: {{ .Values.console.ingress.host | quote }}
+      http:
+        paths:
+          {{- range .Values.console.ingress.paths }}
+          - path: {{ .path }}
+            pathType: {{ .pathType }}
+            backend:
+              service:
+                name: {{ include "traininfer.fullname" $ }}-console
+                port:
+                  name: http
+          {{- end }}
+{{- end }}

@@ -1,0 +1,80 @@
+name: "🐛 Bug 报告"
+description: "报告一个可复现的问题（功能异常、崩溃、结果错误）"
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈问题！
+
+        提交前请先搜索 [已有 Issue](../../issues?q=label%3Abug) 确认不是重复项。
+        涉及安全漏洞请**不要**开公开 Issue，见 [SECURITY.md](../../blob/main/SECURITY.md)。
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 简明描述遇到的问题。
+      placeholder: 例如：潮汐控制器在负载突降时未回收 GPU 资源，导致推理扩容失败。
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤
+      description: 请给出最小复现路径，包括完整可复制的命令与清单。
+      placeholder: |
+        1. 部署：`make helm-install`
+        2. 应用作业：`kubectl apply -f deploy/local/traininfer-job.yaml`
+        3. 观察：`kubectl logs -n traininfer deploy/tidal-controller`
+        4. 期望看到 X，实际看到 Y
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为
+      description: 你期望发生什么？
+      placeholder: 潮汐控制器应在负载低于阈值后 60s 内缩容训练 Pod 并释放 GPU。
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际行为
+      description: 实际发生了什么？请贴出关键输出/日志片段（已脱敏）。
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: 环境
+      description: 请填写下列信息，便于定位。
+      value: |
+        - **Go 版本**：（`go version`，仅控制面相关问题需要）
+        - **Python 版本**：（`python --version`，仅 worker/测试相关问题需要）
+        - **Kubernetes 版本**：（`kubectl version --short`）
+        - **集群类型**：（kind / K3s / 自建 / 云托管）
+        - **GPU 型号与数量**：（`nvidia-smi -L`，如 `2× A100-80G`；纯 CPU 可写 `none`）
+        - **GPU 驱动 / CUDA**：（`nvidia-smi --query-gpu=driver_version --format=csv,noheader` / CUDA 版本）
+        - **操作系统**：（如 Ubuntu 22.04 / Windows 11 + WSL2）
+        - **部署方式**：（Helm chart / 手工 apply）
+      render: markdown
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志
+      description: |
+        粘贴相关日志或堆栈。会自动格式化为代码块。
+        **请务必脱敏**：不要包含 kubeconfig、token、私钥、真实内网 IP 或主机名。
+      render: shell
+    validations:
+      required: false

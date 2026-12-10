@@ -1,0 +1,542 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>模型部署 · 训推一体化平台</title>
+<link rel="stylesheet" href="/static/console.css">
+<style>
+  /* 页面级补充样式（共享库之外的少量定制） */
+  .item .item-title { font-weight: 650; font-size: 14.5px; word-break: break-all; }
+  .item .item-meta { color: var(--text-3); font-size: 12.5px; margin-top: 4px; }
+  .item .item-right { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+  .deploy-form .checkbox-label { display: flex; align-items: center; gap: 8px; margin-bottom: 13px;
+    font-size: 13.5px; color: var(--text-2); font-weight: 550; }
+  .deploy-form .checkbox-label input { width: auto; margin: 0; }
+  .ann { margin: 0; }
+  .ann dt { font-size: 12px; color: var(--text-3); font-weight: 550; margin-top: 10px; }
+  .ann dd { margin: 2px 0 0; font-family: var(--mono); font-size: 12.5px; word-break: break-all; }
+  #scale-form { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+</style>
+</head>
+<body>
+<!-- 顶栏与导航：模型部署为当前页 -->
+<header class="topbar">
+  <span class="brand">训推一体化平台</span>
+  <nav>
+    <a href="/">工作台</a>
+    <a href="/models" class="active">模型部署</a>
+    <a href="/cluster">集群作业</a>
+    <a href="/benchmark">推理压测</a>
+    <a href="/model-chain">链路追踪</a>
+    <a href="/evaluation">模型评估</a>
+    <a href="/monitoring">节点监控</a>
+    <a href="/tidal">潮汐编排</a>
+  </nav>
+  <span class="env"></span>
+</header>
+
+<main>
+  <div class="page-head">
+    <h1>模型部署</h1>
+    <p>创建推理服务 Deployment，绑定模型产物摘要与设备池，支持启动前校验</p>
+  </div>
+
+  <!-- 左：部署表单；右：部署列表 + 详情 -->
+  <div class="layout">
+    <div class="col">
+      <!-- 创建推理部署表单 -->
+      <section class="card deploy-form">
+        <h2>创建推理部署</h2>
+        <form id="deploy-form" novalidate>
+          <div class="form-grid">
+            <label>服务名称
+              <input name="name" required placeholder="my-model-svc"
+                     pattern="[a-z0-9](?:[a-z0-9-]*[a-z0-9])?">
+            </label>
+            <label>推理镜像
+              <input name="image" required placeholder="registry/vllm:0.6">
+            </label>
+            <label>服务模型名
+              <input name="model" required placeholder="model-name">
+              <div class="hint">压测时需与此一致</div>
+            </label>
+            <label>设备池
+              <input name="pool" required placeholder="nvidia-pool">
+              <div class="hint">节点 traininfer.io/accelerator 标签值</div>
+            </label>
+            <label>设备插件资源名
+              <input name="resource" required placeholder="nvidia.com/gpu" value="nvidia.com/gpu">
+              <div class="hint">昇腾: huawei.com/Ascend910</div>
+            </label>
+            <label>GPU 卡数
+              <input name="cards" type="number" min="1" max="8" value="1" required>
+            </label>
+          </div>
+
+          <h3>高级选项</h3>
+          <div class="form-grid">
+            <label>模型产物 SHA-256
+              <input name="modelRevision" placeholder="sha256:64 位十六进制"
+                     pattern="(sha256:)?[a-f0-9]{64}">
+              <div class="hint">可选，记录到部署注解用于跨卡对比</div>
+            </label>
+            <label>模型 PVC 名称
+              <input name="modelClaim" placeholder="model-artifacts">
+              <div class="hint">可选，只读挂载到 /models</div>
+            </label>
+          </div>
+          <label class="checkbox-label">
+            <input name="verifyArtifacts" type="checkbox">
+            启动前校验产物
+            <span class="hint" style="margin:0">Init Container 按 model-manifest.json 校验，失败副本不就绪</span>
+          </label>
+          <label>启动参数
+            <input name="args" placeholder="--port 8000 --model /models">
+            <div class="hint">空格分隔</div>
+          </label>
+
+          <div class="btn-row">
+            <button type="submit">创建部署</button>
+          </div>
+          <div id="deploy-notice" role="alert"></div>
+        </form>
+      </section>
+    </div>
+
+    <div class="col">
+      <!-- 推理部署列表 -->
+      <section class="card">
+        <div class="row">
+          <h2>推理部署 <span id="deploy-count" class="badge idle"></span></h2>
+        </div>
+        <div id="deploy-notice2" role="alert" style="margin-bottom:10px"></div>
+        <ul id="deploy-list" class="list"></ul>
+        <div id="deploy-empty" class="empty" hidden>暂无推理部署。<br><span class="muted small">← 在左侧表单创建第一个部署</span></div>
+      </section>
+
+      <!-- 部署详情（选中后显示） -->
+      <section id="detail" class="card" hidden>
+        <div class="row">
+          <h2 id="detail-title"></h2>
+        </div>
+        <div class="metrics" id="detail-metrics"></div>
+        <dl class="ann" id="detail-ann"></dl>
+        <div class="btn-row" id="detail-actions"></div>
+        <div id="detail-notice" role="status"></div>
+        <details class="raw">
+          <summary>Spec JSON</summary>
+          <pre id="detail-json" class="code"></pre>
+        </details>
+      </section>
+    </div>
+  </div>
+</main>
+
+<script src="/static/console.js"></script>
+<script>
+"use strict";
+const _token = sessionStorage.getItem("console_token");
+if (_token) Console.setToken(_token);
+const { get, post, badge, esc, el, setNotice } = Console;
+
+const LIST = "/api/model-services";
+const listEl = el("deploy-list");
+const emptyEl = el("deploy-empty");
+const countEl = el("deploy-count");
+const detailEl = el("detail");
+
+let items = [];        // 当前列表（最近一次成功拉取）
+let selectedName = null; // 当前选中的部署名
+let clusterOK = true;  // 是否已配置集群（503 为否）
+
+// ---------- 部署状态 ----------
+// 返回 { label, cls } 用于徽章
+function deploymentStatus(item) {
+  const meta = item.metadata || {};
+  if (meta.deletionTimestamp) return { label: "删除中", cls: "warn" };
+  const ready = (item.status && item.status.readyReplicas) || 0;
+  const desired = (item.spec && item.spec.replicas) || 0;
+  if (ready >= desired && desired > 0) return { label: "就绪", cls: "ok" };
+  if (ready > 0) return { label: "启动中", cls: "run" };
+  return { label: "未就绪", cls: "idle" };
+}
+// 是否有未完成（未就绪/启动中/删除中）的部署 → 快轮询
+function anyNotReady(items) {
+  return items.some(item => {
+    const s = deploymentStatus(item);
+    return s.cls !== "ok";
+  });
+}
+
+function ann(item, key) {
+  return (item.metadata && item.metadata.annotations && item.metadata.annotations[key]) || "";
+}
+function container(item) {
+  const spec = (item.spec && item.spec.template && item.spec.template.spec) || {};
+  const cs = spec.containers || [];
+  return cs.find(c => c.name === "inference") || cs[0] || {};
+}
+function nodeSelector(item) {
+  const spec = (item.spec && item.spec.template && item.spec.template.spec) || {};
+  const sel = spec.nodeSelector || {};
+  return sel["traininfer.io/accelerator"] || Object.values(sel)[0] || "";
+}
+function shortHash(value) {
+  const v = String(value || "");
+  const core = v.replace(/^sha256:/, "");
+  return core.length > 12 ? core.slice(0, 12) : core;
+}
+
+// ---------- 列表渲染 ----------
+function renderList() {
+  listEl.replaceChildren();
+  const hasItems = items.length > 0;
+  emptyEl.hidden = hasItems;
+  countEl.textContent = String(items.length);
+  countEl.className = "badge " + (anyNotReady(items) ? "run" : (hasItems ? "ok" : "idle"));
+  countEl.innerHTML = '<span class="dot"></span>' + items.length;
+
+  for (const item of items) {
+    const name = item.metadata.name;
+    const st = deploymentStatus(item);
+    const model = ann(item, "traininfer.io/served-model");
+    const pool = nodeSelector(item);
+    const desired = (item.spec && item.spec.replicas) || 0;
+    const revision = ann(item, "traininfer.io/model-revision");
+
+    const li = document.createElement("li");
+    const btn = document.createElement("button");
+    btn.className = "item";
+    btn.type = "button";
+    if (name === selectedName) btn.setAttribute("aria-current", "true");
+    btn.innerHTML =
+      '<span>' +
+        '<span class="item-title">' + esc(name) + '</span>' +
+        '<span class="item-meta">' +
+          [esc(pool), "副本 " + desired, model ? esc(model) : "",
+           revision ? esc(shortHash(revision)) : ""].filter(Boolean).join(" · ") +
+        '</span>' +
+      '</span>' +
+      '<span class="item-right">' +
+        '<span class="badge ' + st.cls + '"><span class="dot"></span>' + esc(st.label) + '</span>' +
+      '</span>';
+    btn.onclick = () => select(name);
+    li.appendChild(btn);
+    listEl.appendChild(li);
+  }
+}
+
+// ---------- 选中 + 详情 ----------
+function select(name) {
+  selectedName = name;
+  renderList();
+  renderDetail();
+}
+
+function renderDetail() {
+  const item = items.find(i => i.metadata.name === selectedName);
+  if (!item) { detailEl.hidden = true; return; }
+  detailEl.hidden = false;
+
+  const st = deploymentStatus(item);
+  const name = item.metadata.name;
+  const model = ann(item, "traininfer.io/served-model");
+  const pool = nodeSelector(item);
+  const image = container(item).image || "";
+  const revision = ann(item, "traininfer.io/model-revision");
+  const verified = ann(item, "traininfer.io/verified-manifest");
+  const desired = (item.spec && item.spec.replicas) || 0;
+  const ready = (item.status && item.status.readyReplicas) || 0;
+
+  el("detail-title").innerHTML = esc(name) +
+    ' <span class="badge ' + st.cls + '"><span class="dot"></span>' + esc(st.label) + '</span>';
+
+  const metrics = [
+    ["副本", ready + " / " + desired],
+    ["集群内地址", item.clusterAddress || "—"],
+    ["设备池", pool || "—"],
+    ["模型名", model || "—"],
+    ["镜像", image || "—"],
+    ["模型摘要", revision ? shortHash(revision) : "—"],
+    ["校验状态", verified === "true" ? "已校验" : (revision ? "声明" : "未配置")],
+  ];
+  let preemptedJobUid = "";
+  for (const [label, key] of [
+    ["高峰交接记录", "traininfer.io/training-handoff-intent"],
+    ["低谷交接记录", "traininfer.io/inference-release-intent"],
+  ]) {
+    const raw = ann(item, key);
+    if (!raw) continue;
+    try {
+      const intent = JSON.parse(raw);
+      if (!intent || intent.DeploymentUID !== item.metadata.uid || intent.Pool !== pool ||
+          !Number.isInteger(intent.Generation) || !Number.isInteger(intent.Target)) {
+        metrics.push([label, "记录与当前部署不匹配"]);
+        continue;
+      }
+      const peak = key === "traininfer.io/training-handoff-intent";
+      const generation = item.metadata.generation;
+      const pending = peak && generation === intent.Generation && desired === intent.Baseline;
+      const scaled = generation === intent.Generation + Number(peak) && desired === intent.Target;
+      const state = pending ? "等待扩容" : scaled ? "已提交副本变更" : "部署已变更";
+      metrics.push([label, state + " · 目标 " + intent.Target + " 副本"]);
+      if (peak && typeof intent.Decision?.ID === "string") {
+        metrics.push(["高峰决策 ID", intent.Decision.ID]);
+      }
+      if (!peak && typeof intent.DrainDecisionID === "string") {
+        metrics.push(["低谷排空决策 ID", intent.DrainDecisionID]);
+      }
+      if (peak && typeof intent.Decision?.PreemptTarget === "string") {
+        preemptedJobUid = intent.Decision.PreemptTarget;
+      }
+    } catch (_) {
+      metrics.push([label, "记录无法读取"]);
+    }
+  }
+  const mWrap = el("detail-metrics");
+  mWrap.replaceChildren();
+  for (const [k, v] of metrics) {
+    const div = document.createElement("div");
+    div.className = "metric";
+    div.innerHTML = '<div class="k">' + esc(k) + '</div>' +
+      '<div class="v"' + (k === "模型摘要" && revision ? ' title="' + esc(revision) + '"' : "") + '>' +
+      esc(v) + '</div>';
+    mWrap.appendChild(div);
+  }
+
+  // 注解展示
+  const annWrap = el("detail-ann");
+  annWrap.replaceChildren();
+  if (preemptedJobUid) {
+    const label = document.createElement("dt");
+    label.textContent = "被抢占训练作业";
+    const value = document.createElement("dd");
+    const link = document.createElement("a");
+    link.href = "/cluster?jobUid=" + encodeURIComponent(preemptedJobUid) + "#detail";
+    link.textContent = preemptedJobUid;
+    value.append(link);
+    annWrap.append(label, value);
+  }
+  const annPairs = [
+    ["model-revision", "traininfer.io/model-revision", revision],
+    ["served-model", "traininfer.io/served-model", model],
+    ["verified-manifest", "traininfer.io/verified-manifest", verified],
+  ].filter(([, , v]) => v);
+  for (const [label, , value] of annPairs) {
+    const dt = document.createElement("dt");
+    dt.textContent = label;
+    const dd = document.createElement("dd");
+    dd.textContent = value;
+    annWrap.append(dt, dd);
+  }
+
+  renderActions(item, { name, model, desired, ready });
+  el("detail-json").textContent = JSON.stringify(item, null, 2);
+  setNotice("detail-notice", "", "");
+}
+
+// 渲染操作按钮
+function renderActions(item, ctx) {
+  const wrap = el("detail-actions");
+  wrap.replaceChildren();
+  const { name, model, desired, ready } = ctx;
+  const stopping = Boolean(item.metadata.deletionTimestamp);
+
+  const make = (label, cls, onClick, disabled) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    if (cls) b.className = cls;
+    b.disabled = Boolean(disabled);
+    b.onclick = onClick;
+    return b;
+  };
+
+  // 开始压测 → 跳转 /benchmark 并带 query
+  const bench = document.createElement("a");
+  bench.textContent = "开始压测";
+  bench.className = "badge ok";
+  bench.style.cursor = "pointer";
+  bench.href = "/benchmark?" + new URLSearchParams({ service: name, model: model || "" }).toString();
+  if (!stopping && ready > 0 && model) {
+    wrap.appendChild(bench);
+  } else {
+    wrap.appendChild(make("等待副本就绪", "secondary", null, true));
+  }
+
+  if (!stopping) {
+    // 注册为模型版本
+    const revision = ann(item, "traininfer.io/model-revision");
+    if (revision && model) {
+      wrap.appendChild(make("注册为模型版本", "secondary", () => registerModelVersion(ctx, revision)));
+    }
+    // 扩容/缩容（内联表单）
+    wrap.appendChild(make("扩容/缩容", "secondary", () => showScale(ctx)));
+    // 创建服务
+    if (!item.clusterAddress) wrap.appendChild(make("创建服务", "secondary", () => expose(name)));
+    // 停止部署
+    wrap.appendChild(make("停止部署", "danger", () => stopDeploy(name)));
+  }
+}
+
+// ---------- 缩放（内联表单）----------
+function showScale(ctx) {
+  const { name, desired } = ctx;
+  // 已有则移除
+  const old = el("scale-form");
+  if (old) old.remove();
+
+  const wrap = el("detail-actions");
+  const form = document.createElement("form");
+  form.id = "scale-form";
+  form.innerHTML =
+    '<div class="form-grid" style="width:100%">' +
+      '<label>当前副本 <input name="current" type="number" value="' + desired + '" readonly></label>' +
+      '<label>目标副本 <input name="target" type="number" min="1" max="16" value="' + desired + '" required></label>' +
+    '</div>' +
+    '<div class="btn-row"><button type="submit">确认</button>' +
+    '<button type="button" class="ghost" data-cancel>取消</button></div>';
+  wrap.after(form);
+
+  form.querySelector("[data-cancel]").onclick = () => form.remove();
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const target = Number(form.elements.target.value);
+    if (target === desired) { setNotice("detail-notice", "info", "目标副本与当前一致"); return; }
+    const submitBtn = form.querySelector('[type="submit"]');
+    submitBtn.disabled = true;
+    try {
+      await post(LIST + "/" + encodeURIComponent(name) + "/scale", { current: desired, target });
+      setNotice("detail-notice", "ok", "已提交调整到 " + target + " 副本");
+      form.remove();
+      await refresh(true);
+    } catch (error) {
+      setNotice("detail-notice", "error", "调整失败: " + error.message);
+    } finally { submitBtn.disabled = false; }
+  };
+  form.elements.target.focus();
+}
+
+// ---------- 创建服务 ----------
+async function expose(name) {
+  try {
+    const result = await post(LIST + "/" + encodeURIComponent(name) + "/expose");
+    await refresh(true);
+    setNotice("detail-notice", "ok", "集群内地址 http://" + (result.address || "") + "/v1/chat/completions");
+  } catch (error) {
+    setNotice("detail-notice", "error", "创建服务失败: " + error.message);
+  }
+}
+
+// ---------- 注册为模型版本 ----------
+async function registerModelVersion(ctx, revision) {
+  const { name, model } = ctx;
+  const notes = window.prompt("注册模型版本（备注，可选）：", "");
+  if (notes === null) return; // 用户取消
+  try {
+    const result = await post("/api/models", {
+      name: model,
+      revision: revision,
+      sourceJob: name,
+      notes: notes,
+    });
+    setNotice("detail-notice", "ok", "已注册模型版本 " + result.name + " " + result.versions[result.versions.length - 1].version);
+  } catch (error) {
+    if (error.status === 409) {
+      setNotice("detail-notice", "warn", "该 revision 已注册过");
+    } else {
+      setNotice("detail-notice", "error", "注册失败: " + error.message);
+    }
+  }
+}
+
+// ---------- 停止部署 ----------
+async function stopDeploy(name) {
+  if (!confirm("停止部署 " + name + "？")) return;
+  try {
+    await post(LIST + "/" + encodeURIComponent(name) + "/stop");
+    setNotice("detail-notice", "ok", "已提交停止请求");
+    await refresh(true);
+  } catch (error) {
+    setNotice("detail-notice", "error", "停止失败: " + error.message);
+  }
+}
+
+// ---------- 拉取列表 ----------
+async function refresh(force) {
+  try {
+    const data = await get(LIST);
+    clusterOK = true;
+    items = data.items || [];
+    setNotice("deploy-notice2", "", "");
+  } catch (error) {
+    if (error.status === 503) {
+      clusterOK = false;
+      items = [];
+      setNotice("deploy-notice2", "warn", "未配置集群，请先用 --kube-context 和 --namespace 启动控制台");
+    } else {
+      setNotice("deploy-notice2", "error", "读取失败: " + error.message);
+    }
+  }
+  renderList();
+  if (selectedName) renderDetail();
+  // 返回是否需要快轮询（未配置集群时降为慢轮询）
+  return clusterOK && anyNotReady(items);
+}
+
+// ---------- 创建部署表单 ----------
+el("deploy-form").onsubmit = async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const data = Object.fromEntries(new FormData(form));
+  data.cards = Number(data.cards);
+  data.verifyArtifacts = form.elements.verifyArtifacts.checked;
+  data.args = (data.args || "").split(/\s+/).filter(Boolean);
+
+  // 本地基础校验（服务端还会再校验）
+  const required = ["name", "image", "model", "pool", "resource"];
+  for (const key of required) {
+    if (!data[key]) { setNotice("deploy-notice", "error", "请填写" + key); return; }
+  }
+  if (!Number.isInteger(data.cards) || data.cards < 1 || data.cards > 8) {
+    setNotice("deploy-notice", "error", "GPU 卡数须为 1–8 的整数"); return;
+  }
+
+  const submitBtn = form.querySelector('button[type="submit"]');
+  submitBtn.disabled = true;
+  try {
+    const created = await post(LIST, data);
+    setNotice("deploy-notice", "ok", "已创建 " + (created.metadata && created.metadata.name || data.name));
+    form.reset();
+    form.elements.resource.value = "nvidia.com/gpu";
+    form.elements.cards.value = "1";
+    await refresh(true);
+    // 自动选中刚创建的部署
+    select(created.metadata && created.metadata.name || data.name);
+  } catch (error) {
+    setNotice("deploy-notice", "error", "创建失败: " + error.message);
+  } finally {
+    submitBtn.disabled = false;
+  }
+};
+
+// ---------- URL 查询参数预填（集群页"部署此 PVC 上的模型"跳转） ----------
+(function prefillFromQuery() {
+  const params = new URLSearchParams(location.search);
+  const form = el("deploy-form");
+  const claim = params.get("modelClaim");
+  if (claim) form.elements.modelClaim.value = claim;
+  const trainingJob = params.get("trainingJob");
+  if (trainingJob) {
+    // 从训练作业名预填服务名称（加 -svc 后缀）
+    if (!form.elements.name.value) form.elements.name.value = trainingJob + "-svc";
+  }
+})();
+
+// ---------- 启动轮询 ----------
+// 5s 快轮询（有未完成部署时），15s 慢轮询（全部就绪时）
+Console.poll(() => refresh(), { interval: 5000, idleInterval: 15000 });
+</script>
+</body>
+</html>

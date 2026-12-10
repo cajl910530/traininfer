@@ -1,0 +1,821 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>推理压测 · 训推一体化平台</title>
+<link rel="stylesheet" href="/static/console.css">
+<style>
+/* 本页专有样式：历史行的对比勾选、加载态、对比表差异配色 */
+#historyBody tr { cursor: pointer; }
+#historyBody tr[aria-current="true"] td { background: var(--info-soft); }
+.spin { color: var(--text-3); font-size: 13px; }
+.diff-same { color: var(--ok); font-weight: 620; }
+.diff-diff { color: var(--warn); font-weight: 620; }
+.diff-missing { color: var(--err); font-weight: 620; }
+.hist-check { width: 15px; height: 15px; accent-color: var(--brand); cursor: pointer; }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <span class="brand">训推一体化平台</span>
+  <nav>
+    <a href="/">工作台</a>
+    <a href="/models">模型部署</a>
+    <a href="/cluster">集群作业</a>
+    <a href="/benchmark" class="active">推理压测</a>
+    <a href="/model-chain">链路追踪</a>
+    <a href="/evaluation">模型评估</a>
+    <a href="/monitoring">节点监控</a>
+    <a href="/tidal">潮汐编排</a>
+  </nav>
+  <span class="env"></span>
+</header>
+
+<main>
+  <div class="page-head">
+    <h1>推理压测</h1>
+    <p>对 OpenAI 兼容推理服务进行 TTFT、延迟和吞吐压测，支持跨设备对比。</p>
+    <p id="activeBenchmark" class="muted" role="status" hidden></p>
+    <button id="cancelBenchmark" type="button" class="secondary" hidden>取消当前压测</button>
+    <button id="openFinishedBenchmark" type="button" class="secondary" hidden>查看刚结束的压测</button>
+  </div>
+
+  <div class="layout">
+    <!-- 左：压测配置 -->
+    <div>
+      <section class="card">
+        <div class="row"><h2>压测配置</h2><span id="formState" class="badge idle"><span class="dot"></span>就绪</span></div>
+        <form id="benchForm">
+          <div class="form-grid">
+            <label>模型部署名称
+              <input id="service" name="service" type="text" autocomplete="off" list="readyServices" placeholder="选择或输入部署名称">
+              <datalist id="readyServices"></datalist>
+              <span class="hint">集群压测通过端口转发测一个推理副本。切换部署时保留负载配置。留空则使用已配置的推理 URL。</span>
+            </label>
+            <label>服务模型名
+              <input id="model" name="model" type="text" required autocomplete="off">
+            </label>
+            <label>提示词
+              <textarea id="prompt" name="prompt" rows="3" spellcheck="false">Hello</textarea>
+              <span class="hint">可填多条（每行一条），默认 1 条</span>
+            </label>
+            <label>请求数
+              <input id="count" name="count" type="number" min="1" max="64" value="10" required>
+            </label>
+            <label>并发
+              <input id="concurrency" name="concurrency" type="number" min="1" max="16" value="4" required>
+            </label>
+            <label>最大生成 token
+              <input id="maxTokens" name="maxTokens" type="number" min="1" max="1024" value="128" required>
+            </label>
+          </div>
+
+          <h3>高级选项</h3>
+          <div class="form-grid">
+            <label>目标速率 (req/s)
+              <input id="targetRps" name="targetRps" type="number" min="1" max="100" step="any">
+              <span class="hint">留空为并发模式，填写为固定速率模式</span>
+            </label>
+            <label>TTFT SLO 上限 (ms)
+              <input id="ttftLimitMs" name="ttftLimitMs" type="number" min="1" max="60000" step="any">
+              <span class="hint">留空不检查 SLO</span>
+            </label>
+          </div>
+
+          <div class="btn-row">
+            <button id="runBtn" type="submit">开始压测</button>
+          </div>
+        </form>
+        <div id="formNotice" role="alert" class="notice"></div>
+      </section>
+    </div>
+
+    <!-- 右：结果 + 对比 + 历史 -->
+    <div>
+      <!-- 压测结果 -->
+      <section class="card" id="results" hidden>
+        <div class="row">
+          <h2>压测结果</h2>
+          <span id="sloBadge"></span>
+        </div>
+        <p id="resultMeta" class="muted small" role="status"></p>
+        <a id="resultLink" hidden>此报告的链接</a>
+        <div class="btn-row" id="reportActions" hidden>
+          <button type="button" id="exportReportBtn" class="secondary">导出报告</button>
+        </div>
+        <div class="metrics" id="resultMetrics"></div>
+        <details class="raw">
+          <summary>查看原始结果 (JSON)</summary>
+          <pre class="code" id="resultRaw"></pre>
+        </details>
+      </section>
+
+      <!-- 对比分析 -->
+      <section class="card" id="compare" hidden>
+        <div class="row"><h2>对比分析</h2><span id="compareTitle" class="muted small"></span></div>
+        <div id="compareNotice" role="status" class="notice"></div>
+        <div class="btn-row"><button type="button" id="exportComparison" class="secondary">下载对比报告</button></div>
+        <div class="table-wrap">
+        <table class="grid" id="condTable">
+          <thead><tr><th>条件</th><th>状态</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        </div>
+        <h3>指标对比</h3>
+        <div class="table-wrap">
+        <table class="grid" id="metricCompare">
+          <thead><tr><th>指标</th><th id="headA">A</th><th id="headB">B</th><th>差异 %</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        </div>
+      </section>
+
+      <!-- 历史记录 -->
+      <section class="card">
+        <div class="row">
+          <h2>历史记录 <span id="histCount" class="muted small"></span></h2>
+          <span class="muted small">勾选两条记录进行对比</span>
+        </div>
+        <div id="histWrap" class="table-wrap">
+          <table class="grid" id="histTable">
+            <thead>
+              <tr>
+                <th>选</th><th>时间</th><th>模型</th><th>部署</th><th>设备池</th>
+                <th>并发</th><th>请求</th><th>TTFT P99</th><th>吞吐</th><th>SLO</th>
+              </tr>
+            </thead>
+            <tbody id="historyBody"></tbody>
+          </table>
+        </div>
+        <div id="histEmpty" class="empty">暂无压测记录。<br><span class="muted small">← 在左侧填写配置并点击「开始压测」</span></div>
+      </section>
+    </div>
+  </div>
+</main>
+
+<script src="/static/console.js"></script>
+<script>
+(function () {
+  "use strict";
+  const _token = sessionStorage.getItem("console_token");
+  if (_token) window.Console.setToken(_token);
+  const C = window.Console;
+  const el = C.el;
+  const esc = C.esc;
+
+  // ---------- 全局状态 ----------
+  let history = [];          // 压测历史（最新在前）
+  let running = false;       // 是否有压测进行中
+  let currentResult = null;  // 当前展示的结果对象
+  let currentMeta = null;    // 当前结果的元信息（model/service/pool/revision…）
+  let selected = new Set();  // 用于对比勾选的记录 createdAt
+  let stopHist = null;       // 历史轮询停止函数
+
+  // 数值格式化：rates 取 1 位小数，ms 取 0 位小数，缺失显示 —
+  const f1 = v => C.fmtNum(v, 1);
+  const f0 = v => C.fmtNum(v, 0);
+  const or = v => (v == null ? "—" : String(v));
+
+  // ---------- URL 预填：来自模型部署页「开始压测」?service=X&model=Y ----------
+  (function prefill() {
+    const q = new URLSearchParams(location.search);
+    const service = q.get("service");
+    const model = q.get("model");
+    if (service) el("service").value = service;
+    if (model) el("model").value = model;
+  })();
+
+  const serviceModels = new Map();
+  el("service").addEventListener("input", () => {
+    const model = serviceModels.get(el("service").value.trim());
+    if (model) el("model").value = model;
+  });
+
+  async function loadReadyServices() {
+    try {
+      const data = await C.get("/api/model-services");
+      for (const item of data.items || []) {
+        const meta = item.metadata || {};
+        const model = (meta.annotations || {})["traininfer.io/served-model"];
+        if (!meta.name || meta.deletionTimestamp || !model || !(item.status?.readyReplicas > 0)) continue;
+        const pool = item.spec?.template?.spec?.nodeSelector?.["traininfer.io/accelerator"];
+        const option = document.createElement("option");
+        option.value = meta.name;
+        option.label = pool ? model + " · " + pool : model;
+        el("readyServices").appendChild(option);
+        serviceModels.set(meta.name, model);
+      }
+    } catch (error) {
+      if (error.status !== 503) {
+        C.setNotice("formNotice", "warn", "读取就绪部署失败，可以手动输入部署名称。");
+      }
+    }
+  }
+
+  // ---------- 表单状态徽标 ----------
+  function setFormState(status, label) {
+    el("formState").outerHTML =
+      '<span id="formState" class="badge ' + status + '"><span class="dot"></span>' +
+      esc(label) + "</span>";
+  }
+
+  // ---------- 提交压测 ----------
+  el("benchForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (running) return;
+
+    // 解析提示词：按行拆分，去除空行
+    const prompts = el("prompt").value
+      .split(/\r?\n/)
+      .map(s => s.trim())
+      .filter(Boolean);
+    if (prompts.length === 0) {
+      C.setNotice("formNotice", "error", "提示词不能为空");
+      return;
+    }
+
+    const count = Number(el("count").value);
+    const concurrency = Number(el("concurrency").value);
+    const maxTokens = Number(el("maxTokens").value);
+    const service = el("service").value.trim();
+    const model = el("model").value.trim();
+
+    // 客户端预校验（与服务端规则一致），尽早给出可读错误
+    if (!model) { C.setNotice("formNotice", "error", "请填写服务模型名"); return; }
+    if (!Number.isInteger(count) || count < prompts.length || count > 64) {
+      C.setNotice("formNotice", "error", "请求数须为整数，且满足「提示词条数 ≤ 请求数 ≤ 64」");
+      return;
+    }
+    if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > Math.min(count, 16)) {
+      C.setNotice("formNotice", "error", "并发须为 1 到 min(请求数, 16) 之间的整数");
+      return;
+    }
+    if (!Number.isInteger(maxTokens) || maxTokens < 1 || maxTokens > 1024) {
+      C.setNotice("formNotice", "error", "最大生成 token 须为 1–1024 之间的整数");
+      return;
+    }
+    const targetRps = el("targetRps").value.trim();
+    if (targetRps !== "") {
+      const rps = Number(targetRps);
+      if (!Number.isFinite(rps) || rps < 1 || rps > 100) {
+        C.setNotice("formNotice", "error", "目标速率须为 1–100 之间的数值");
+        return;
+      }
+    }
+    const ttftLimitMs = el("ttftLimitMs").value.trim();
+    if (ttftLimitMs !== "") {
+      const limit = Number(ttftLimitMs);
+      if (!Number.isFinite(limit) || limit < 1 || limit > 60000) {
+        C.setNotice("formNotice", "error", "TTFT SLO 上限须为 1–60000 之间的数值");
+        return;
+      }
+    }
+
+    const body = {
+      model: model,
+      prompt: prompts.length === 1 ? prompts[0] : prompts,
+      count: count,
+      concurrency: concurrency,
+      maxTokens: maxTokens,
+      service: service,
+    };
+    if (targetRps !== "") body.targetRps = Number(targetRps);
+    if (ttftLimitMs !== "") body.ttftLimitMs = Number(ttftLimitMs);
+
+    // 进入运行态
+    running = true;
+    const btn = el("runBtn");
+    btn.disabled = true;
+    const originalLabel = btn.textContent;
+    btn.textContent = "压测进行中…";
+    setFormState("run", "压测进行中…");
+    C.setNotice("formNotice", "info", "压测进行中，正在向推理服务发送 " + count + " 个请求…");
+
+    try {
+      const result = await C.post("/api/benchmark", body);
+      renderResult(result, { model: model, service: service || null,
+        pool: result.pool, modelRevision: result.modelRevision,
+        runtimeImage: result.runtimeImage, runtimeArgsSha256: result.runtimeArgsSha256,
+        acceleratorLimits: result.acceleratorLimits,
+        targetPod: result.targetPod, targetNode: result.targetNode, runId: result.runId,
+        acceleratorModel: result.acceleratorModel,
+        runtimeImageId: result.runtimeImageId,
+        modelVerificationSource: result.modelVerificationSource, verifiedManifest: result.verifiedManifest });
+      C.setNotice("formNotice", result.cancelled > 0 ? "warn" : "ok",
+        (result.cancelled > 0 ? "压测已取消（" + result.cancelled + " 个请求）" : "压测完成") +
+        "：成功 " + or(result.succeeded) +
+        " / " + or(result.requests) + "，吞吐 " + f1(result.requestsPerSecond) + " req/s。");
+      // 完成后刷新历史（保留对比勾选）
+      await refreshHistory(true);
+    } catch (err) {
+      const status = err && err.status;
+      if (status === 409) {
+        C.setNotice("formNotice", "error", "已有推理测试正在执行，请等待其完成后再试。");
+      } else if (status === 503) {
+        C.setNotice("formNotice", "error", "未配置目标：请填写模型部署名称，或先配置推理 URL / 集群。");
+      } else if (status === 400) {
+        C.setNotice("formNotice", "error", (err.message || "参数有误，请检查配置。"));
+      } else {
+        C.setNotice("formNotice", "error", (err && err.message) || "压测请求失败。");
+      }
+    } finally {
+      running = false;
+      btn.disabled = false;
+      btn.textContent = originalLabel;
+      setFormState("idle", "就绪");
+    }
+  });
+
+  // ---------- 渲染压测结果 ----------
+  function renderResult(result, meta) {
+    currentResult = result;
+    currentMeta = meta || {};
+
+    // SLO 徽章：仅当设置了 SLO 上限时判定达标
+    const requests = result.requests;
+    let sloClass, sloText;
+    if (result.cancelled > 0) {
+      sloClass = "warn";
+      sloText = "已取消 · 部分结果";
+    } else if (result.ttftLimitMs == null) {
+      sloClass = "idle";
+      sloText = "未设置 SLO";
+    } else if (result.withinSlo == null) {
+      sloClass = "err";
+      sloText = "无有效样本";
+    } else if (result.withinSlo >= requests && requests > 0) {
+      sloClass = "ok";
+      sloText = "SLO 达标";
+    } else {
+      sloClass = "err";
+      sloText = "SLO 未达标";
+    }
+    el("sloBadge").outerHTML =
+      '<span id="sloBadge" class="badge ' + sloClass + '"><span class="dot"></span>' +
+      esc(sloText) + "</span>";
+
+    // 元信息行
+    const m = meta || {};
+    const metaParts = [];
+    if (m.runId) metaParts.push("运行 " + m.runId.slice(0, 8));
+    if (m.model) metaParts.push("模型 " + m.model);
+    metaParts.push("部署 " + (m.service || "外部端点"));
+    metaParts.push("设备池 " + (m.pool || "—"));
+    if (m.modelRevision) {
+      metaParts.push("摘要 " + m.modelRevision.slice(0, 8) +
+        (verifiedByPod(m) ? " · Pod 校验通过" : " · 缺少 Pod 校验证据"));
+    }
+    if (m.runtimeImage) metaParts.push("镜像 " + m.runtimeImage);
+    if (m.runtimeImageId) metaParts.push("实际镜像 ID " + m.runtimeImageId);
+    if (m.runtimeArgsSha256) metaParts.push("启动配置摘要 " + m.runtimeArgsSha256.slice(0, 12));
+    if (m.targetPod) metaParts.push("Pod " + m.targetPod);
+    if (m.targetNode) metaParts.push("节点 " + m.targetNode);
+    if (m.acceleratorModel) metaParts.push("节点登记型号 " + m.acceleratorModel);
+    if (m.acceleratorLimits) {
+      const limits = Object.entries(m.acceleratorLimits).map(([name, count]) => name + " × " + count);
+      if (limits.length) metaParts.push("单副本资源 " + limits.join("、"));
+    }
+    el("resultMeta").textContent = metaParts.join(" · ");
+    const resultLink = el("resultLink");
+    resultLink.hidden = !m.runId;
+    if (m.runId) resultLink.href = "/benchmark?run=" + encodeURIComponent(m.runId);
+
+    // 指标卡
+    const q = obj => obj ? (obj.p50, obj.p95, obj.p99) : undefined; // 仅占位，下面逐卡取值
+    const metric = (k, v) =>
+      '<div class="metric"><div class="k">' + esc(k) +
+      '</div><div class="v">' + esc(v) + "</div></div>";
+    const ttft = result.ttftMs || {};
+    const lat = result.latencyMs || {};
+    const tpot = result.tpotMs || {};
+    const cards = [
+      metric("TTFT P50", f0(ttft.p50) + " ms"),
+      metric("TTFT P95", f0(ttft.p95) + " ms"),
+      metric("TTFT P99", f0(ttft.p99) + " ms"),
+      metric("延迟 P50", f0(lat.p50) + " ms"),
+      metric("延迟 P95", f0(lat.p95) + " ms"),
+      metric("延迟 P99", f0(lat.p99) + " ms"),
+      metric("TPOT P50", f0(tpot.p50) + " ms"),
+      metric("TPOT P95", f0(tpot.p95) + " ms"),
+      metric("TPOT P99", f0(tpot.p99) + " ms"),
+      metric("请求吞吐", f1(result.requestsPerSecond) + " req/s"),
+      metric("输出吞吐", f1(result.outputTokensPerSecond) + " tok/s"),
+      metric("SLO Goodput", f1(result.sloGoodputRps) + " req/s"),
+      metric("成功 / 失败 / 丢弃 / 取消", requestCounts(result)),
+    ];
+    el("resultMetrics").innerHTML = cards.join("");
+
+    // 原始结果
+    el("resultRaw").textContent = JSON.stringify(result, null, 2);
+
+    el("results").hidden = false;
+    // 显示导出报告按钮（需要 runId）
+    el("reportActions").hidden = !meta.runId;
+  }
+
+  // ---------- 导出报告 ----------
+  el("exportReportBtn").addEventListener("click", async () => {
+    if (!currentMeta || !currentMeta.runId) return;
+    const btn = el("exportReportBtn");
+    btn.disabled = true;
+    try {
+      const url = "/api/benchmark/" + encodeURIComponent(currentMeta.runId) + "/report?format=text";
+      const resp = await fetch(url, { headers: { "Authorization": (window.Console._token ? "Bearer " + window.Console._token : "") } });
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      const text = await resp.text();
+      const blob = new Blob([text], { type: "text/markdown; charset=utf-8" });
+      const objectUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = objectUrl;
+      a.download = "benchmark-report-" + currentMeta.runId.slice(0, 8) + ".txt";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    } catch (err) {
+      C.setNotice("formNotice", "error", "导出报告失败：" + err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // ---------- 历史记录 ----------
+  function refreshHistory(preserveSelection) {
+    return C.get("/api/benchmark")
+      .then(envelope => {
+        const records = envelope && envelope.items;
+        history = Array.isArray(records) ? records : [];
+        renderHistory(preserveSelection);
+        renderCompare();
+        return history.length > 0;
+      })
+      .catch(err => {
+        C.setNotice("formNotice", "warn", "读取压测历史失败：" + ((err && err.message) || "网络错误"));
+        return false;
+      });
+  }
+
+  function sloCell(record) {
+    const r = record.result || {};
+    if (r.cancelled > 0) return '<span class="badge warn">已取消</span>';
+    if (r.ttftLimitMs == null) return '<span class="muted">—</span>';
+    const ok = r.withinSlo != null && r.requests > 0 && r.withinSlo >= r.requests;
+    return ok
+      ? '<span class="badge ok"><span class="dot"></span>达标</span>'
+      : '<span class="badge err"><span class="dot"></span>未达标</span>';
+  }
+
+  function renderHistory(preserveSelection) {
+    const body = el("historyBody");
+    body.innerHTML = "";
+    el("histCount").textContent = history.length ? "(" + history.length + ")" : "";
+    el("histEmpty").hidden = history.length > 0;
+    el("histWrap").hidden = history.length === 0;
+
+    for (const record of history) {
+      const r = record.result || {};
+      const key = record.createdAt;
+      const tr = document.createElement("tr");
+      tr.setAttribute("data-key", key);
+      if (currentMeta && key === currentMeta._createdAt) tr.setAttribute("aria-current", "true");
+
+      // 勾选框（事件委托里统一处理，避免冒泡触发整行加载）
+      const checkCell = document.createElement("td");
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.className = "hist-check";
+      cb.value = key;
+      cb.checked = selected.has(key);
+      checkCell.appendChild(cb);
+
+      const t99 = (r.ttftMs && r.ttftMs.p99) == null ? "—" : f0(r.ttftMs.p99) + " ms";
+      const cells = [
+        checkCell,
+        td(C.fmtTime(record.createdAt)),
+        tdWithRevision(record),
+        td(esc(record.service || "外部端点")),
+        td(esc(record.pool || "—")),
+        td(or(record.concurrency)),
+        td(or(r.requests)),
+        td(t99),
+        td(f1(r.requestsPerSecond) + " req/s"),
+        td(sloCell(record), true),
+      ];
+      for (const cell of cells) tr.appendChild(cell);
+      body.appendChild(tr);
+    }
+
+    // 行内点击：加载该条结果
+    body.querySelectorAll("tr").forEach(tr => {
+      tr.addEventListener("click", () => loadRecord(tr.getAttribute("data-key")));
+    });
+    // 勾选框：切换对比选择
+    body.querySelectorAll(".hist-check").forEach(cb => {
+      cb.addEventListener("change", () => {
+        const key = cb.value;
+        if (cb.checked) selected.add(key); else selected.delete(key);
+        renderCompare();
+      });
+    });
+  }
+
+  // 模型列：名称 + 摘要(8 位) + 清单校验图标
+  function tdWithRevision(record) {
+    const cell = document.createElement("td");
+    let html = esc(record.model || "—");
+    if (record.modelRevision) {
+      const icon = verifiedByPod(record)
+        ? '<span style="color:var(--ok)">✓</span>'
+        : '<span style="color:var(--err)">✗</span>';
+      html += ' <code>' + esc(record.modelRevision.slice(0, 8)) + "</code> " + icon;
+    }
+    cell.innerHTML = html;
+    return cell;
+  }
+  function td(text, html) {
+    const cell = document.createElement("td");
+    if (html) cell.innerHTML = text; else cell.textContent = text;
+    return cell;
+  }
+
+  function loadRecord(createdAt) {
+    showSavedRecord(history.find(item => item.createdAt === createdAt));
+  }
+
+  function showSavedRecord(record) {
+    if (!record || !record.result) return;
+    currentMeta = {
+      model: record.model,
+      service: record.service,
+      pool: record.pool,
+      modelRevision: record.modelRevision,
+      runtimeImage: record.runtimeImage,
+      runtimeArgsSha256: record.runtimeArgsSha256,
+      acceleratorLimits: record.acceleratorLimits,
+      targetPod: record.targetPod,
+      runId: record.runId,
+      targetNode: record.targetNode,
+      acceleratorModel: record.acceleratorModel,
+      runtimeImageId: record.runtimeImageId,
+      verifiedManifest: record.verifiedManifest,
+      modelVerificationSource: record.modelVerificationSource,
+      _createdAt: record.createdAt,
+    };
+    renderResult(record.result, currentMeta);
+    // 高亮当前选中的历史行
+    el("historyBody").querySelectorAll("tr").forEach(tr => {
+      tr.setAttribute("aria-current", String(tr.getAttribute("data-key") === record.createdAt));
+    });
+    el("results").hidden = false;
+    // 滚动到结果面板
+    el("results").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  // ---------- 对比分析 ----------
+  // 取记录的对比字段：优先取请求结果里回写的负载参数（targetRps/ttftLimitMs/requests）
+  function condFields(record) {
+    const r = record.result || {};
+    const acceleratorCounts = Object.values(record.acceleratorLimits || {});
+    const acceleratorCount = acceleratorCounts.length === 1 ? Number(acceleratorCounts[0]) : null;
+    return {
+      model: record.model,
+      modelRevision: record.modelRevision,          // 可能为 null（未记录）
+      runtimeImage: record.runtimeImage,
+      runtimeImageId: record.runtimeImageId,
+      runtimeArgsSha256: record.runtimeArgsSha256,
+      acceleratorCount: Number.isSafeInteger(acceleratorCount) && acceleratorCount > 0 ? acceleratorCount : null,
+      promptCount: record.promptCount,
+      requestSha256: record.requestSha256,
+      targetRps: r.targetRps === null ? "并发模式" : r.targetRps,
+      ttftLimitMs: r.ttftLimitMs === null ? "未启用" : r.ttftLimitMs,
+      concurrency: record.concurrency,
+      requests: (r.requests != null) ? r.requests : null,
+      maxTokens: record.maxTokens,
+    };
+  }
+
+  // 判断两条记录的某一条件是否一致
+  // missing: 任一为空 → 缺失；diff: 不同；same: 相同
+  function condState(a, b) {
+    const hasA = a != null && a !== "" && !(Array.isArray(a) && a.length === 0);
+    const hasB = b != null && b !== "" && !(Array.isArray(b) && b.length === 0);
+    if (!hasA || !hasB) return "missing";
+    if (typeof a === "object" || typeof b === "object") {
+      return JSON.stringify(a) === JSON.stringify(b) ? "same" : "diff";
+    }
+    return a === b ? "same" : "diff";
+  }
+
+  function renderCompare() {
+    const panel = el("compare");
+    const keys = [...selected];
+    if (keys.length !== 2) {
+      panel.hidden = true;
+      return;
+    }
+    const a = history.find(r => r.createdAt === keys[0]);
+    const b = history.find(r => r.createdAt === keys[1]);
+    if (!a || !b) { panel.hidden = true; return; }
+
+    panel.hidden = false;
+    el("compareTitle").textContent = "A: " + shortId(a) + "  vs  B: " + shortId(b);
+
+    // 条件检查表
+    const FA = condFields(a), FB = condFields(b);
+    const conditions = [
+      ["模型名", "model"],
+      ["模型摘要", "modelRevision"],
+      ["运行时镜像", "runtimeImage"],
+      ["实际镜像 ID", "runtimeImageId"],
+      ["启动命令与参数摘要", "runtimeArgsSha256"],
+      ["单副本加速资源数量", "acceleratorCount"],
+      ["请求集条数", "promptCount"],
+      ["请求集 (SHA)", "requestSha256"],
+      ["负载模式与速率", "targetRps"],
+      ["TTFT 目标", "ttftLimitMs"],
+      ["并发", "concurrency"],
+      ["请求数", "requests"],
+      ["输出上限", "maxTokens"],
+    ];
+    const condBody = el("condTable").querySelector("tbody");
+    condBody.innerHTML = "";
+    const differing = [];
+    const missing = [];
+    const checks = [];
+    for (const [label, field] of conditions) {
+      const state = condState(FA[field], FB[field]);
+      checks.push({ field, state, a: FA[field] ?? null, b: FB[field] ?? null });
+      const tr = document.createElement("tr");
+      const labelCell = document.createElement("td");
+      labelCell.textContent = label;
+      const stateCell = document.createElement("td");
+      const stateText = { same: "相同", diff: "不同", missing: "缺失" }[state];
+      stateCell.innerHTML = '<span class="diff-' + state + '">' + stateText + "</span>";
+      if (state === "diff") differing.push(label);
+      if (state === "missing") missing.push(label);
+      tr.appendChild(labelCell);
+      tr.appendChild(stateCell);
+      condBody.appendChild(tr);
+    }
+    const modelVerified = verifiedByPod(a) && verifiedByPod(b);
+    const fullRun = !(a.result?.cancelled > 0 || b.result?.cancelled > 0);
+    if (differing.length || missing.length || !modelVerified || !fullRun) {
+      const explanations = [];
+      if (differing.length) explanations.push("条件不同：" + differing.join("、"));
+      if (missing.length) explanations.push("缺少记录：" + missing.join("、"));
+      if (!modelVerified) explanations.push("至少一次压测未确认模型文件校验通过");
+      if (!fullRun) explanations.push("至少一次压测已取消，结果只覆盖部分请求");
+      C.setNotice("compareNotice", "warn", explanations.join("。") + "。指标差异仅供参考。");
+    } else {
+      C.setNotice("compareNotice", "ok", "两条记录的压测条件一致，可直接对比。");
+    }
+
+    el("exportComparison").onclick = () => {
+      const report = { schemaVersion: 1, a, b, conditions: checks, modelVerified, fullRun };
+      const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2) + "\n"],
+        { type: "application/json" }));
+      const download = document.createElement("a");
+      download.href = url;
+      download.download = "traininfer-benchmark-comparison.json";
+      download.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+
+    // 指标对比表
+    renderMetricCompare(a, b);
+  }
+
+  function verifiedByPod(record) {
+    return record.verifiedManifest === true && record.modelVerificationSource === "pod-init-container";
+  }
+
+  function shortId(record) {
+    const r = record.result || {};
+    const t99 = (r.ttftMs && r.ttftMs.p99) == null ? "—" : f0(r.ttftMs.p99) + "ms";
+    const resources = Object.entries(record.acceleratorLimits || {})
+      .map(([resource, quantity]) => resource + " × " + quantity).join("、");
+    return [record.service || "外部端点", record.pool, record.acceleratorModel, resources, record.model,
+      "TTFT P99 " + t99, f1(r.requestsPerSecond) + " req/s"]
+      .filter(Boolean).join(" · ");
+  }
+
+  function requestCounts(result) {
+    const failures = result.failed ?? (result.errors == null ? null : result.errors - (result.dropped ?? 0));
+    return [result.succeeded, failures, result.dropped, result.cancelled ?? 0].map(or).join(" / ");
+  }
+
+  function renderMetricCompare(a, b) {
+    const ra = a.result || {}, rb = b.result || {};
+    // 数值指标：[标签, A 值, B 值]
+    const rows = [
+      ["TTFT P50 (ms)", ra.ttftMs && ra.ttftMs.p50, rb.ttftMs && rb.ttftMs.p50],
+      ["TTFT P95 (ms)", ra.ttftMs && ra.ttftMs.p95, rb.ttftMs && rb.ttftMs.p95],
+      ["TTFT P99 (ms)", ra.ttftMs && ra.ttftMs.p99, rb.ttftMs && rb.ttftMs.p99],
+      ["延迟 P99 (ms)", ra.latencyMs && ra.latencyMs.p99, rb.latencyMs && rb.latencyMs.p99],
+      ["TPOT P99 (ms)", ra.tpotMs && ra.tpotMs.p99, rb.tpotMs && rb.tpotMs.p99],
+      ["请求吞吐 (req/s)", ra.requestsPerSecond, rb.requestsPerSecond],
+      ["输出吞吐 (tok/s)", ra.outputTokensPerSecond, rb.outputTokensPerSecond],
+      ["SLO Goodput (req/s)", ra.sloGoodputRps, rb.sloGoodputRps],
+      ["成功 / 失败 / 丢弃 / 取消", requestCounts(ra), requestCounts(rb)],
+    ];
+    const tbody = el("metricCompare").querySelector("tbody");
+    tbody.innerHTML = "";
+    for (const [label, va, vb] of rows) {
+      const tr = document.createElement("tr");
+      const labelCell = document.createElement("td");
+      labelCell.textContent = label;
+
+      const isString = typeof va === "string" || typeof vb === "string";
+      const cellA = document.createElement("td");
+      const cellB = document.createElement("td");
+      const cellD = document.createElement("td");
+
+      if (isString) {
+        cellA.textContent = va == null ? "—" : String(va);
+        cellB.textContent = vb == null ? "—" : String(vb);
+        cellD.textContent = "—";
+      } else {
+        cellA.textContent = f1(va);
+        cellB.textContent = f1(vb);
+        // 差异 %：以 A 为基准，(B-A)/A*100
+        if (Number.isFinite(va) && va > 0 && Number.isFinite(vb)) {
+          const numA = va, numB = vb;
+          const diff = ((numB - numA) / numA) * 100;
+          cellD.textContent = (diff >= 0 ? "+" : "") + diff.toFixed(1) + "%";
+          cellD.className = diff >= 0 ? "" : "muted";
+        } else {
+          cellD.textContent = "—";
+        }
+      }
+      tr.appendChild(labelCell);
+      tr.appendChild(cellA);
+      tr.appendChild(cellB);
+      tr.appendChild(cellD);
+      tbody.appendChild(tr);
+    }
+  }
+
+  // ---------- 历史轮询：每 10 秒刷新 ----------
+  stopHist = C.poll(() => refreshHistory(true), { interval: 5000, idleInterval: 15000 });
+
+  // 首次加载历史
+  let observedRunId = null;
+  C.poll(async () => {
+    const box = el("activeBenchmark");
+    try {
+      const p = await C.get("/api/benchmark/progress");
+      if (observedRunId && observedRunId !== p.runId) {
+        const finishedId = observedRunId;
+        const openFinished = el("openFinishedBenchmark");
+        openFinished.hidden = false;
+        openFinished.onclick = async () => {
+          openFinished.disabled = true;
+          try {
+            const record = await C.get("/api/benchmark/" + encodeURIComponent(finishedId));
+            showSavedRecord(record);
+          } catch (error) {
+            C.setNotice("formNotice", "warn", "读取压测结果失败：" + error.message);
+          } finally {
+            openFinished.disabled = false;
+          }
+        };
+        refreshHistory(true);
+      }
+      observedRunId = p.active ? p.runId : null;
+      box.hidden = !p.active;
+      const cancel = el("cancelBenchmark");
+      cancel.hidden = !p.active;
+      if (p.active) {
+        const processed = p.succeeded + p.failed + p.dropped + p.cancelled;
+        cancel.disabled = Boolean(p.cancelling) || processed >= p.total;
+        box.textContent = [p.service || "外部端点", p.model, "运行 " + p.runId.slice(0, 8),
+          "已处理 " + processed + " / " + p.total,
+          "成功 " + p.succeeded, "失败 " + p.failed, "丢弃 " + p.dropped,
+          "取消 " + p.cancelled, p.cancelling ? "正在取消" : ""].filter(Boolean).join(" · ");
+        cancel.onclick = async () => {
+          cancel.disabled = true;
+          try {
+            await C.post("/api/benchmark/" + p.runId + "/cancel", {});
+          } catch (error) {
+            C.setNotice("formNotice", "warn", error.message);
+          }
+        };
+      }
+      return p.active || running;
+    } catch (_) {
+      el("cancelBenchmark").hidden = true;
+      if (!box.hidden) box.textContent = "暂时无法读取压测进度";
+      return running;
+    }
+  }, { interval: 1000, idleInterval: 3000 });
+  loadReadyServices();
+  refreshHistory(false);
+  const linkedRun = new URLSearchParams(location.search).get("run");
+  if (linkedRun && /^[a-f0-9]{32}$/.test(linkedRun)) {
+    C.get("/api/benchmark/" + linkedRun).then(showSavedRecord).catch(error => {
+      C.setNotice("formNotice", "warn", "读取压测结果失败：" + error.message);
+    });
+  }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,95 @@
+// 控制面 gRPC 服务定义。
+//
+// 控制指令经 gRPC 投递给 Python 作业协调器；Ray 在作业内派发 rank 命令
+// （M2）。M1 单机模式下协调器进程内直接派发。
+//
+// 规范依据：训推一体化平台开发实施规格 v1.2 第 2 节。
+syntax = "proto3";
+
+package traininfer.v1;
+
+import "v1/phase.proto";
+
+option go_package = "traininfer.io/operator/gen/v1;v1";
+
+// 控制器 -> 协调器：阶段命令下发。
+// 连接重建后可重发活动命令；Worker 以 (job_uid, epoch, step, phase, op_id) 去重。
+service JobCoordinator {
+  // 下发阶段命令（同步等待该 rank 回执）。
+  rpc DispatchPhase(PhaseCommand) returns (PhaseAck);
+  // 广播阶段命令到预期成员（M2 经 Ray 扇出；M1 单机即本进程）。
+  rpc BroadcastPhase(PhaseCommand) returns (BroadcastPhaseResult);
+  // 查询当前阶段状态（重复命令返回已记录结果，运行中返回当前状态）。
+  rpc GetOperationStatus(OperationRef) returns (OperationStatus);
+  // 心跳。
+  rpc ReportHeartbeat(Heartbeat) returns (HeartbeatAck);
+}
+
+message BroadcastPhaseResult {
+  repeated PhaseAck acks = 1;
+  // 收齐全部 expected_ranks 时 true。
+  bool complete = 2;
+  // 缺失回执的 rank。
+  repeated int32 missing_ranks = 3;
+}
+
+message OperationRef {
+  string job_uid = 1;
+  uint64 epoch = 2;
+  uint64 step = 3;
+  Phase phase = 4;
+  string op_id = 5;
+}
+
+message OperationStatus {
+  OperationRef ref = 1;
+  Outcome outcome = 2;
+  // 状态：RUNNING / COMPLETED / FAILED。
+  string state = 3;
+  repeated PhaseAck acks = 4;
+  uint64 completed_ranks = 5;
+}
+
+message HeartbeatAck {
+  bool accepted = 1;
+  // 协调器要求 worker 执行的动作（如升 epoch）。
+  string directive = 2;
+}
+
+// 协调器 -> 控制器：回执与事件上报。
+service ControllerIngest {
+  rpc IngestAck(PhaseAck) returns (AckReceipt);
+  // 版本提交（单一提交点）：全部目标 rank 就绪后由协调器请求提交。
+  rpc CommitWeightVersion(CommitRequest) returns (CommitResult);
+  // 检查点提交。
+  rpc CommitCheckpoint(CheckpointCommitRequest) returns (CommitResult);
+}
+
+message AckReceipt {
+  // 重复回执只计一次；true 表示首次计入。
+  bool counted = 1;
+}
+
+message CommitRequest {
+  string job_uid = 1;
+  uint64 epoch = 2;
+  uint64 candidate_version = 3;
+  string plan_hash = 4;
+  // 提交前检查全部通过的证明摘要。
+  repeated string proofs = 5;
+}
+
+// 检查点提交请求（控制器确认分片校验通过后推进 CRD 指针）。
+message CheckpointCommitRequest {
+  string job_uid = 1;
+  string manifest_uri = 2;
+  uint64 step = 3;
+  uint64 weight_version = 4;
+}
+
+message CommitResult {
+  // 提交后的版本（CAS 写入 CRD 的结果）。
+  uint64 committed_version = 1;
+  bool accepted = 2;
+  string reason = 3;
+}

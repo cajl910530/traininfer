@@ -1,0 +1,67 @@
+name: "🔥 Flaky 测试"
+description: "报告一个不稳定（时而通过时而失败）的测试"
+title: "[Flaky]: "
+labels: ["flake", "test"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Flaky 测试会掩盖真实缺陷，优先级很高，感谢报告！
+
+        请注明是 **Python** 测试（`tests/` 下）还是 **Go** 测试（`operator/` 下），
+        以及是否在本地可复现。
+
+  - type: input
+    id: test-name
+    attributes:
+      label: 测试名称
+      description: 请填写完整测试标识（文件路径 + 测试函数名）。
+      placeholder: tests/e2e/test_kind_wiring.py::test_tidal_scale_up_down
+    validations:
+      required: true
+
+  - type: textarea
+    id: symptom
+    attributes:
+      label: 失败现象
+      description: 描述失败的表现（断言失败 / 超时 / panic / 端口冲突等），并贴出失败时的输出。
+      placeholder: |
+        约 1/5 概率失败，报错：
+        AssertionError: expected replicas 5, got 2
+      render: shell
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现命令
+      description: 给出可复制执行的复现命令。请注明是否需要集群/GPU，以及是否设置了 `TRAININFER_KIND` 等环境变量。
+      placeholder: |
+        python -m pytest tests/e2e/test_kind_wiring.py -m kind -v --count=10
+        # 或：TRAININFER_KIND=1 python -m pytest tests/e2e/test_kind_wiring.py -v
+      render: shell
+    validations:
+      required: true
+
+  - type: input
+    id: ci-link
+    attributes:
+      label: CI 链接
+      description: 粘贴失败的 GitHub Actions run / job 链接（至少一个失败、一个通过的对照更好）。
+      placeholder: https://github.com/cajl910530/<REPO>/actions/runs/123456789
+    validations:
+      required: false
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: 环境
+      description: 失败发生在哪里？CI runner 还是本地？
+      value: |
+        - **发生位置**：（CI / 本地，请注明 OS）
+        - **Kubernetes 版本**：（如适用）
+        - **GPU**：（如适用，`nvidia-smi -L`）
+      render: markdown
+    validations:
+      required: false

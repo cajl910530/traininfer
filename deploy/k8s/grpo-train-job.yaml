@@ -1,0 +1,77 @@
+# GRPO 训练 Job（Qwen3-0.6B + GSM8K）
+# 用途：训推一体化验证 - 训练模式
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: grpo-train-qwen3-06b
+  namespace: default
+  labels:
+    app: grpo-training
+    model: qwen3-0.6b
+    role: training
+spec:
+  ttlSecondsAfterFinished: 3600  # 完成后 1 小时自动清理
+  backoffLimit: 2
+  template:
+    metadata:
+      labels:
+        app: grpo-training
+        role: training
+    spec:
+      restartPolicy: Never
+      schedulerName: hami-scheduler
+      containers:
+      - name: trainer
+        image: python:3.11-slim
+        command: ["/bin/bash", "-c"]
+        args:
+          - |
+            # 安装依赖
+            pip install --no-cache-dir \
+              torch>=2.0.0 \
+              transformers>=4.40.0 \
+              trl>=0.8.0 \
+              peft>=0.10.0 \
+              datasets>=2.19.0 \
+              accelerate>=0.29.0 \
+              bitsandbytes>=0.43.0
+            
+            # 执行训练
+            python /workspace/grpo_train.py \
+              --model_path /models/Qwen3-0.6B \
+              --output_dir /output \
+              --dataset gsm8k \
+              --num_train_epochs 1 \
+              --max_steps 10 \
+              --use_4bit \
+              --lora_rank 16
+            
+            # 标记完成
+            touch /output/TRAINING_COMPLETE
+        resources:
+          limits:
+            nvidia.com/gpu: 1  # HAMi 虚拟 GPU
+        volumeMounts:
+        - name: models
+          mountPath: /models
+          readOnly: true
+        - name: scripts
+          mountPath: /workspace
+        - name: output
+          mountPath: /output
+        env:
+        - name: TRANSFORMERS_CACHE
+          value: /tmp/hf_cache
+      volumes:
+      - name: models
+        hostPath:
+          path: /opt/vllm/vllm_model/Qwen/Qwen3-0.6B
+          type: Directory
+      - name: scripts
+        hostPath:
+          path: /opt/training-scripts
+          type: DirectoryOrCreate
+      - name: output
+        hostPath:
+          path: /opt/training-output
+          type: DirectoryOrCreate

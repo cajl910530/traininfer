@@ -1,0 +1,239 @@
+# 训推一体化平台 Helm 默认值（规格 v1.2 第 9 节）。
+# 用法：helm install traininfer ./deploy/helm/traininfer --namespace traininfer --create-namespace
+
+imagePullSecrets: []
+imagePullPolicy: IfNotPresent
+
+# 全局标签（追加到所有资源）。
+global:
+  labels: {}
+
+console:
+  image: traininfer/console:latest
+  port: 8765
+  replicas: 1
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits: { cpu: 500m, memory: 512Mi }
+  # Authentication.
+  #
+  # `mode` is the console --auth-mode:
+  #   - "rbac" (default)  -> admin + viewer roles; requires the admin/viewer
+  #     tokens below (injected from a K8s Secret, NOT plain values).
+  #   - "token"           -> single admin token.
+  #   - "none"            -> NO authentication. Local development only. Never
+  #     use in a shared/production cluster.
+  #
+  # For non-local environments keep mode="rbac" and set adminTokenSecret /
+  # viewerTokenSecret to the names of Secrets holding the tokens. The token
+  # key inside each Secret defaults to "token".
+  #
+  # LOCAL DEVELOPMENT override (local=true): sets mode back to "none" so the
+  # console is reachable without tokens on a laptop / single dev cluster.
+  #   helm install traininfer ./deploy/helm/traininfer --set console.auth.local=true
+  auth:
+    # "rbac" was "none". Production must stay "rbac" with Secret-injected tokens.
+    mode: "rbac"
+    # local=true forces mode to "none" for local development only.
+    local: false
+    # Name of the K8s Secret containing the admin role token (required when
+    # mode is "token" or "rbac"). Injected as TRAININFER_ADMIN_TOKEN env.
+    adminTokenSecret: ""
+    adminTokenKey: "token"
+    # Name of the K8s Secret containing the viewer role token (required when
+    # mode is "rbac"). Injected as TRAININFER_VIEWER_TOKEN env.
+    viewerTokenSecret: ""
+    viewerTokenKey: "token"
+  env:
+    # Legacy auth-mode key. Prefer console.auth.mode; if console.auth.mode is
+    # left empty this value is used as a fallback. Kept for backward
+    # compatibility with existing deployments.
+    authMode: ""
+    logLevel: "info"
+    # 集群模式：设置 kubeContext 后 console 以集群模式运行（--kube-context / --namespace）。
+    kubeContext: ""
+    namespace: ""
+    # OpenAI 兼容推理地址（console --inference-url）。
+    inferenceUrl: ""
+    # 潮汐决策二进制路径（console --tidal-decision）；容器内由 operator 镜像提供时设为 /bin/tidal-decision。
+    tidalDecision: ""
+  service:
+    type: ClusterIP
+    port: 8765
+    annotations: {}
+  # 可选数据卷（持久化 console --data 目录，默认 /app/tmp/console）。
+  persistence:
+    enabled: false
+    size: 1Gi
+    accessModes: [ReadWriteOnce]
+    storageClassName: ""
+  ingress:
+    enabled: false
+    className: ""
+    host: traininfer.local
+    tls: false
+    annotations: {}
+    paths:
+      - path: /
+        pathType: Prefix
+
+operator:
+  image: traininfer/operator:latest
+  replicas: 1
+  # tidal-decision 通过 kubectl 工作，需要 kubeconfig（in-cluster 时经 ServiceAccount）。
+  # 集群外手动运行场景可挂载 kubeconfig 密钥；in-cluster 时留空。
+  kubeConfigSecret: ""
+  env:
+    logLevel: "info"
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits: { cpu: 500m, memory: 512Mi }
+  # 潮汐决策器运行所需参数（tidal-decision 命令行）。
+  args: {}
+  rbac:
+    create: true
+    annotations: {}
+
+gateway:
+  enabled: false
+  image: traininfer/gateway:latest
+  replicas: 1
+  # 推理后端 Service 基址（gateway --upstream）。
+  upstream: ""
+  # 监听地址（gateway --listen）。
+  listen: "0.0.0.0:8090"
+  port: 8090
+  # 就绪/存活探针路径。inference-gateway 提供 /healthz（200）与 /readyz（200，
+  # draining 时 503），但 *没有* 注册 `/` 处理器（GET / 返回 404）。因此探针默认
+  # 指向 /healthz 而非 /，否则 gateway Pod 永远 Running-not-Ready（readiness 404），
+  # e2e 的「全组件 Pod Ready」断言会超时。纯 values 改动，无需改 Go。
+  probePath: "/healthz"
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits: { cpu: 500m, memory: 512Mi }
+  service:
+    type: ClusterIP
+    annotations: {}
+
+# kube-api-server：console 经 HTTP 调用的 K8s 操作代理（原生 client-go，替代 shell 出 kubectl）。
+# 默认关闭；启用后 console 自动注入 --kube-api-url 指向本组件的 Service。
+kubeApiServer:
+  enabled: false
+  image:
+    repository: traininfer/kube-api-server
+    tag: latest
+    pullPolicy: IfNotPresent
+  replicas: 1
+  # 监听端口（kube-api-server --port）。
+  port: 8090
+  # 服务账号名；留空则使用 chart 创建的 {fullname}-kube-api-server SA（in-cluster 访问集群）。
+  serviceAccountName: ""
+  # 设置后以文件形式挂载 kubeconfig（kube-api-server --kubeconfig）；留空则用 in-cluster 配置。
+  # 注意：此处仅为占位说明——实际挂载需配合 Secret/ConfigMap，in-cluster 部署留空即可。
+  kubeconfig: ""
+  # 认证令牌：指向含 token 的 K8s Secret（key: token），经 KUBE_API_TOKEN 注入。
+  #
+  # 生产部署 MUST 设置 authTokenSecret 并创建对应 Secret（key: token），否则
+  # kube-api-server 无认证运行（启动仅打 WARNING）。本地开发可留空。
+  #   kubectl create secret generic kube-api-token --from-literal=token=<secret>
+  authTokenSecret: ""
+  resources: {}
+
+# tidal-controller：常驻 reconciler，watch 本 namespace 的 Deployment 并执行潮汐伸缩
+# （scale + 冻结门禁）。默认关闭。
+tidalController:
+  enabled: false
+  image:
+    repository: traininfer/tidal-controller
+    tag: latest
+    pullPolicy: IfNotPresent
+  replicas: 1
+  # 调和间隔（秒），经 --interval 传给控制器（如 10 → 10s）。
+  interval: 10
+  # 干跑模式：只记录决策，不实际执行 scale/freeze。
+  dryRun: false
+  # 多副本 leader 选举：scale replicas>1 时只让一个副本真正执行 reconcile（单写者，
+  # 避免双写 Deployment scale + 冻结 ConfigMap）。replicas=1 时建议保持 true 亦可；
+  # 本地单副本/调试可设 false 直接跑（不经选举）。
+  leaderElection: true
+  # 选举组逻辑 id（--leader-election-id），同时作为 Lease 锁名（--lease-name 默认取此值）。
+  leaderElectionId: traininfer-tidal-controller
+  # 租约时长（非 leader 多久未观察到续约即强制接管）。
+  leaseDuration: 15s
+  # leader 续约失败多久后放弃领导权。
+  renewDeadline: 10s
+  # 两次选举动作（acquire/renew）的间隔。
+  retryPeriod: 2s
+  # 服务账号名；留空则使用 chart 创建的 {fullname}-tidal-controller SA。
+  serviceAccountName: ""
+  resources: {}
+  # 监控存活探针：抓取网关 /metrics（traininfer_gateway_requests_total），把
+  # 「抓取成功且在 metricsMaxAge 内」映射为 MonitoringOK=true；抓取失败或超过
+  # metricsMaxAge 未再成功 → MonitoringOK=false，使「metrics 缺失 → 冻结让渡」
+  # 安全分支在生产真正生效。留空则禁用探针（保持既有行为：MonitoringOK 恒 true，
+  # 适用于单节点 / 本地开发 / 无独立网关的部署）。
+  gatewayMetricsURL: "http://traininfer-gateway:8090/metrics"
+  # 指标样本的最大新鲜度：超过此时长未再成功抓取即视为监控陈旧 / 下线。
+  metricsMaxAge: 60s
+
+# load-signal-writer：读推理网关 Prometheus 计数器计算 RPS，写入目标 Deployment 的
+# traininfer.io/load-rps 注解（潮汐负载信号生产者）。tidal-controller 读取该注解驱动扩缩容。
+# 默认关闭。
+loadSignalWriter:
+  enabled: false
+  image:
+    repository: traininfer/load-signal-writer
+    tag: latest
+    pullPolicy: IfNotPresent
+  replicas: 1
+  # 网关 /metrics 端点（load-signal-writer --gateway-metrics-url）。
+  # 默认指向 chart 内 gateway Service；启用 gateway 时可用其 Service 名/端口。
+  gatewayMetricsURL: "http://traininfer-gateway:8090/metrics"
+  # 目标 Deployment 名（load-signal-writer --deployment），RPS 注解写到它上面。
+  targetDeployment: "traininfer-gateway"
+  # 采样间隔（秒），经 --interval 传入（如 10 → 10s）。
+  interval: 10
+  # 干跑模式：只记录 RPS，不实际写注解。
+  dryRun: false
+  # 设置后以文件形式挂载 kubeconfig（load-signal-writer --kubeconfig）；留空则用 in-cluster 配置。
+  kubeconfig: ""
+  # 服务账号名；留空则使用 chart 创建的 {fullname}-load-signal-writer SA。
+  serviceAccountName: ""
+  resources: {}
+
+# 异构设备抽象层（多厂商 GPU / NPU / 加速卡）。
+# defaultResource 为默认 K8s 扩展资源名；profiles 供控制台 GET /api/devices/profiles 展示。
+# 多厂商集群下按 node label 自动选择资源名。
+device:
+  # 默认 GPU 资源名（多厂商时按 node label 自动选择）
+  defaultResource: "nvidia.com/gpu"
+  # 设备 profile 列表（控制台展示用）
+  profiles:
+    - vendor: nvidia
+      model: "A100-80GB"
+      totalMemoryGB: 80
+      interconnect: nvlink
+      migCapable: true
+      vgpuCapable: true
+      resourceName: "nvidia.com/gpu"
+    # 取消注释以添加昇腾
+    # - vendor: ascend
+    #   model: "Ascend910B"
+    #   totalMemoryGB: 64
+    #   interconnect: hccs
+    #   migCapable: false
+    #   vgpuCapable: false
+    #   resourceName: "huawei.com/Ascend910"
+  # 拓扑感知
+  topology:
+    enabled: false
+    # 从 node annotation 读取拓扑
+    annotation: "traininfer.io/topology"
+
+# CRD 安装（inferenceservices / tidalpolicies / traininferjobs）。
+# Helm 原生 crds/ 目录：helm install/upgrade 自动安装，helm uninstall 时保留（CRD 不被删除，
+# 避免级联删除用户数据）。如需完全由 Helm 托管（含卸载清理），可将 crds/ 文件移入 templates/
+# 并加 "helm.sh/hook" 注解（Helm <3.1 行为），v3.15 已不推荐。
+# 此处保留 install 开关仅作文档/提示用途；实际 CRD 始终随 chart 安装。
+crds:
+  install: true

@@ -1,0 +1,139 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: traininferjobs.traininfer.io
+spec:
+  group: traininfer.io
+  names:
+    kind: TrainInferJob
+    listKind: TrainInferJobList
+    plural: traininferjobs
+    singular: traininferjob
+    shortNames: [tij]
+  scope: Namespaced
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              x-kubernetes-validations:
+                - rule: "has(self.distributedTraining) == has(oldSelf.distributedTraining)"
+                  message: distributedTraining can only be selected on creation.
+                - rule: "!has(self.distributedTraining) || (self.workloadKind == 'OfflineTrain' && size(self.resources.gpuClass) > 0)"
+                  message: distributedTraining requires OfflineTrain and a nonempty resources.gpuClass.
+              required: [workloadKind, queue, qosClass, modelRef, engineMatrixRef, checkpointStoreRef, resources, run, checkpoint]
+              properties:
+                workloadKind:
+                  type: string
+                  enum: [RL, OfflineTrain]
+                queue:
+                  type: string
+                qosClass:
+                  type: string
+                  enum: [Gold, Silver]
+                modelRef:
+                  type: object
+                  required: [name, digest]
+                  properties:
+                    name: { type: string }
+                    digest:
+                      type: string
+                      pattern: "^[0-9a-f]{64}$"
+                engineMatrixRef:
+                  type: object
+                  required: [name, version]
+                  properties:
+                    name: { type: string }
+                    version: { type: string }
+                checkpointStoreRef: { type: string }
+                distributedTraining:
+                  type: object
+                  required: [deviceType, image, command, logClaimName]
+                  properties:
+                    deviceType: { type: string, enum: [nvidia, ascend-910b] }
+                    image: { type: string, minLength: 1, maxLength: 2048 }
+                    command:
+                      type: array
+                      minItems: 1
+                      maxItems: 128
+                      items: { type: string, maxLength: 8192 }
+                    logClaimName: { type: string, minLength: 1, maxLength: 253 }
+                    startupTimeoutSeconds: { type: integer, minimum: 1, default: 600 }
+                    nodeSelector:
+                      type: object
+                      maxProperties: 32
+                      additionalProperties: { type: string, maxLength: 63 }
+                trainer:
+                  type: object
+                  properties:
+                    engine: { type: string }
+                    imageDigest: { type: string }
+                    parallel: { type: object, x-kubernetes-preserve-unknown-fields: true }
+                rollout:
+                  type: object
+                  properties:
+                    engine: { type: string }
+                    imageDigest: { type: string }
+                    parallel: { type: object, x-kubernetes-preserve-unknown-fields: true }
+                reward:
+                  type: object
+                  properties:
+                    type: { type: string }
+                    serviceRef: { type: string }
+                    onInvalidSample: { type: string, enum: [drop_group, fail_round] }
+                resources:
+                  type: object
+                  required: [nodes, gpusPerNode, gpuClass]
+                  properties:
+                    nodes: { type: integer, minimum: 1 }
+                    gpusPerNode: { type: integer, minimum: 1 }
+                    gpuClass: { type: string }
+                    cpu: { type: string }
+                    memory: { type: string }
+                    pinnedMemoryBytes: { type: integer, format: int64 }
+                    scratchBytes: { type: integer, format: int64 }
+                parallelism:
+                  type: object
+                  properties:
+                    dp: { type: integer, minimum: 0 }
+                    tp: { type: integer, minimum: 0 }
+                    pp: { type: integer, minimum: 0 }
+                    ep: { type: integer, minimum: 0 }
+                    cp: { type: integer, minimum: 0 }
+                    rankMapping: { type: string }
+                run:
+                  type: object
+                  required: [maxSteps, globalBatchSize]
+                  properties:
+                    maxSteps: { type: integer, minimum: 1 }
+                    seed: { type: integer, format: int64 }
+                    globalBatchSize: { type: integer, minimum: 1 }
+                    rolloutGroupSize: { type: integer, minimum: 0 }
+                    maxResponseTokens: { type: integer, minimum: 0 }
+                checkpoint:
+                  type: object
+                  required: [everySteps, maxAgeSeconds, retention]
+                  properties:
+                    everySteps: { type: integer, minimum: 1 }
+                    maxAgeSeconds: { type: integer, minimum: 1 }
+                    retention: { type: integer, minimum: 1 }
+                    expectedMaxLostSteps: { type: integer, minimum: 0 }
+                policy:
+                  type: object
+                  properties:
+                    maxRetries: { type: integer, minimum: 0 }
+                    defaultCommTimeoutSeconds: { type: integer, minimum: 1, default: 30 }
+                    defaultRoundTimeoutSeconds: { type: integer, minimum: 1, default: 300 }
+                    allowedTransferModes:
+                      type: array
+                      items: { type: string }
+            status:
+              type: object
+              x-kubernetes-preserve-unknown-fields: true

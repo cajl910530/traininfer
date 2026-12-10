@@ -1,0 +1,13 @@
+ARG GO_IMAGE=golang:1.25
+FROM ${GO_IMAGE} AS build
+WORKDIR /src
+COPY go.mod ./
+COPY internal/tidal ./internal/tidal
+COPY cmd/inference-gateway ./cmd/inference-gateway
+RUN CGO_ENABLED=0 go build -trimpath -o /out/inference-gateway ./cmd/inference-gateway
+
+FROM scratch
+COPY --from=build /out/inference-gateway /inference-gateway
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+USER 65532:65532
+ENTRYPOINT ["/inference-gateway"]

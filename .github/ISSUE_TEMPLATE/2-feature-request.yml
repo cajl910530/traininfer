@@ -1,0 +1,53 @@
+name: "✨ 功能请求"
+description: "提出一个新功能或能力增强"
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢提出需求！
+
+        本项目以实现 [`docs/SPEC-IMPLEMENTATION-v1.2.md`](../../blob/main/docs/SPEC-IMPLEMENTATION-v1.2.md)
+        与 [`docs/DESIGN-DETAIL-v1.1.md`](../../blob/main/docs/DESIGN-DETAIL-v1.1.md) 为准。
+        如果需求涉及规格变更，请说明与现有规格的关系，维护者会先讨论再排期。
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 需求描述
+      description: 清晰简洁地描述你想要的功能。
+      placeholder: 例如：希望 TidalPolicy 支持按时间窗口的多段潮汐策略（早高峰/晚高峰分别配置）。
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 期望解决的问题
+      description: 这个需求解决了什么痛点？请描述你当前遇到的场景与限制。
+      placeholder: 当前只支持单一线性曲线，无法覆盖一天内多次负载峰谷的场景，导致……
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 方案设想
+      description: |
+        如果你已经有实现思路，请描述。可以包括：
+        - 期望的 CRD 字段 / API 形态（YAML 示例）
+        - 涉及的组件（operator / worker / console / helm）
+        - 与现有行为的兼容性影响
+      render: markdown
+    validations:
+      required: false
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 替代方案
+      description: 你考虑过哪些替代方案或 workaround？为什么它们不够好？
+      placeholder: 我目前用两个 TidalPolicy 手动切换，但需要外部脚本驱动，且切换瞬间无保护。
+    validations:
+      required: false

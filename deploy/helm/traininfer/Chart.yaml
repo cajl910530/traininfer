@@ -1,0 +1,15 @@
+apiVersion: v2
+name: traininfer
+description: 训推一体化平台（console + operator + 可选 inference-gateway，含 CRD）。规格 v1.2 第 9 节。
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.26.0-0"
+home: https://example.com/traininfer
+keywords:
+  - traininfer
+  - training
+  - inference
+  - tidal
+maintainers:
+  - name: traininfer

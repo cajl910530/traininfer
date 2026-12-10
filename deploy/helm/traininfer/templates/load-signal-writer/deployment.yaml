@@ -1,0 +1,55 @@
+{{- if .Values.loadSignalWriter.enabled }}
+# load-signal-writer：读推理网关 /metrics 计数器计算 RPS，写入目标 Deployment 的
+# traininfer.io/load-rps 注解（潮汐负载信号生产者）。tidal-controller 读取该注解驱动扩缩容。
+# 无 HTTP 端口，故无探针——K8s 以进程存活（liveness 由进程在/不在判定）管理其生命周期。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "traininfer.fullname" . }}-load-signal-writer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "traininfer.loadSignalWriter.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.loadSignalWriter.replicas }}
+  # 单一信号生产者（经 client-go 写 Deployment 注解），
+  # 使用 Recreate 避免多实例竞争写。
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "traininfer.loadSignalWriter.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "traininfer.loadSignalWriter.selectorLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "traininfer.loadSignalWriter.serviceAccountName" . }}
+      {{- include "traininfer.imagePullSecrets" . | nindent 6 }}
+      containers:
+        - name: load-signal-writer
+          # 与 operator 同镜像，覆盖 ENTRYPOINT 选择 load-signal-writer 二进制。
+          image: "{{ .Values.loadSignalWriter.image.repository }}:{{ .Values.loadSignalWriter.image.tag }}"
+          imagePullPolicy: {{ .Values.loadSignalWriter.image.pullPolicy }}
+          command: ["/bin/load-signal-writer"]
+          args:
+            - "--gateway-metrics-url"
+            - {{ .Values.loadSignalWriter.gatewayMetricsURL | quote }}
+            - "--deployment"
+            - {{ .Values.loadSignalWriter.targetDeployment | quote }}
+            - "--namespace"
+            - {{ .Release.Namespace | quote }}
+            - "--interval"
+            - "{{ .Values.loadSignalWriter.interval }}s"
+            {{- if .Values.loadSignalWriter.dryRun }}
+            - "--dry-run"
+            {{- end }}
+            {{- with .Values.loadSignalWriter.kubeconfig }}
+            # 设置 kubeconfig 时经 --kubeconfig 指定文件；留空则用 in-cluster 配置。
+            - "--kubeconfig"
+            - {{ . | quote }}
+            {{- end }}
+          {{- with .Values.loadSignalWriter.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+{{- end }}

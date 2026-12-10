@@ -1,0 +1,37 @@
+name: "📝 文档问题"
+description: "报告文档错误、缺失或可以改进之处"
+title: "[Docs]: "
+labels: ["documentation"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        文档问题欢迎直接提 Issue；如果你愿意，也欢迎直接提交 PR 修正
+        （参见 [CONTRIBUTING.md](../../blob/main/CONTRIBUTING.md) 的「文档」一节）。
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 文档问题
+      description: 描述文档中存在的问题（错误、过时、缺失、表述不清、示例不可运行等）。
+      placeholder: 例如：docs/GPU-ACCEPTANCE.md 中 B6 的判读标准与代码实际阈值不一致。
+    validations:
+      required: true
+
+  - type: input
+    id: files
+    attributes:
+      label: 涉及文件/页面
+      description: 请填写仓库相对路径，或线上文档页面 URL。
+      placeholder: docs/GPU-ACCEPTANCE.md §4
+    validations:
+      required: true
+
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: 建议修正
+      description: 你认为正确的内容应该是什么？如方便请给出建议文本。
+      placeholder: 建议将阈值改为 < 5%，并注明测量方法为 vLLM sleep/wake + 训练步取平均。
+    validations:
+      required: false

@@ -1,0 +1,65 @@
+{{- if .Values.kubeApiServer.enabled }}
+# kube-api-server 经 client-go 工作（console 侧的 K8s 操作代理）。
+# 最小权限（按需收敛，逐资源授予）：
+#   - deployments   get/list/watch + create/delete/patch（查询 + 发布/回收 + 伸缩）
+#   - services      get/list/watch + create/delete
+#   - jobs          get/list/watch + create/delete
+#   - pods          get/list/watch（日志、controller-uid 关联查询）
+#   - configmaps    get/list/watch
+#   - nodes         get/list/watch（节点/GPU 信息查询）
+#   - persistentvolumeclaims  get/list/watch（PVC 信息查询）
+#   - replicasets   get/list/watch
+#   - traininferjobs (traininfer.io CRD)  get/list/watch
+# in-cluster：SA 经 ServiceAccount 授权。
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "traininfer.fullname" . }}-kube-api-server
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "traininfer.kubeApiServer.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "traininfer.fullname" . }}-kube-api-server
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "traininfer.kubeApiServer.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, watch, create, delete, patch]
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [get, list, watch]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, watch, create, delete]
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [get, list, watch, create, delete]
+  - apiGroups: [""]
+    resources: [pods, configmaps, nodes, persistentvolumeclaims]
+    verbs: [get, list, watch]
+  # CRD：TrainInferJob 查询。
+  - apiGroups: [traininfer.io]
+    resources: [traininferjobs]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "traininfer.fullname" . }}-kube-api-server
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "traininfer.kubeApiServer.labels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "traininfer.kubeApiServer.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "traininfer.fullname" . }}-kube-api-server
+{{- end }}

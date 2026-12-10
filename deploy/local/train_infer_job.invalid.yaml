@@ -1,0 +1,35 @@
+# 无效作业（必须被准入拒绝）：
+#   1. workloadKind=RL 但缺少 rollout/reward（引擎组合不完整）；
+#   2. modelRef.digest 不是 sha256 十六进制（CRD schema 直接拒绝）。
+apiVersion: traininfer.io/v1
+kind: TrainInferJob
+metadata:
+  name: rl-invalid
+  namespace: default
+spec:
+  workloadKind: RL
+  queue: gold-queue
+  qosClass: Gold
+  modelRef:
+    name: reference-policy
+    digest: "not-a-sha256"
+  engineMatrixRef:
+    name: matrix-cpu-ref
+    version: "1"
+  checkpointStoreRef: shared-nfs
+  trainer:
+    engine: reference-torch
+  resources:
+    nodes: 1
+    gpusPerNode: 1
+    gpuClass: cpu
+    cpu: "8"
+    memory: 32Gi
+  run:
+    maxSteps: 100
+    seed: 42
+    globalBatchSize: 32
+  checkpoint:
+    everySteps: 10
+    maxAgeSeconds: 60
+    retention: 5

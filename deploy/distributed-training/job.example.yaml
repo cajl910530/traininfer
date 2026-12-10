@@ -1,0 +1,44 @@
+apiVersion: traininfer.io/v1
+kind: TrainInferJob
+metadata:
+  name: distributed-training-example
+  namespace: traininfer-training
+spec:
+  workloadKind: OfflineTrain
+  queue: default
+  qosClass: Gold
+  modelRef:
+    name: example-model
+    digest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  engineMatrixRef:
+    name: training
+    version: "example"
+  checkpointStoreRef: training-checkpoints
+  resources:
+    nodes: 2
+    gpusPerNode: 2
+    gpuClass: example-nvidia-pool
+    cpu: "4"
+    memory: 16Gi
+  distributedTraining:
+    deviceType: nvidia
+    image: registry.example.invalid/training:replace-me
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        exec torchrun --nnodes="$NNODES" --nproc-per-node="$NPROC_PER_NODE" \
+          --node-rank="$VC_TASK_INDEX" --master-addr="$MASTER_ADDR" \
+          --master-port="$MASTER_PORT" /app/train.py
+    logClaimName: training-logs
+    startupTimeoutSeconds: 600
+  run:
+    maxSteps: 10
+    seed: 42
+    globalBatchSize: 32
+  checkpoint:
+    everySteps: 10
+    maxAgeSeconds: 3600
+    retention: 2
+  policy:
+    maxRetries: 1

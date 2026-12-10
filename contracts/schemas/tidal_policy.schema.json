@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "traininfer.io/schemas/tidal_policy.schema.json",
+  "title": "TidalPolicy",
+  "description": "潮汐控制策略：线上服务与 Silver 训练队列之间的容量协调。规格 v1.2 第 3.2 节。",
+  "type": "object",
+  "required": ["apiVersion", "kind", "metadata", "spec"],
+  "properties": {
+    "apiVersion": { "const": "traininfer.io/v1" },
+    "kind": { "const": "TidalPolicy" },
+    "metadata": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 253 },
+        "namespace": { "type": "string" },
+        "labels": { "type": "object" }
+      }
+    },
+    "spec": {
+      "type": "object",
+      "required": ["inferenceServiceRef", "silverQueueRef"],
+      "properties": {
+        "inferenceServiceRef": { "type": "string", "minLength": 1 },
+        "silverQueueRef": { "type": "string", "minLength": 1 },
+        "capacityProfile": {
+          "type": "object",
+          "properties": {
+            "gpusPerReplica": { "type": "integer", "minimum": 1 },
+            "residentReplicas": { "type": "integer", "minimum": 0 },
+            "rpsPerGpu": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        },
+        "lowWatermark": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.3 },
+        "highWatermark": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.75 },
+        "lowWindowSeconds": { "type": "integer", "minimum": 1, "default": 900 },
+        "cooldownSeconds": { "type": "integer", "minimum": 0, "default": 600 },
+        "restoreBudgetSeconds": { "type": "integer", "minimum": 1, "default": 15 },
+        "minReadyReplicas": { "type": "integer", "minimum": 1 },
+        "manualFreeze": { "type": "boolean", "default": false },
+        "offlinePreemptEnabled": { "type": "boolean", "default": true }
+      },
+      "allOf": [
+        {
+          "if": {
+            "anyOf": [
+              { "required": ["lowWatermark"] },
+              { "required": ["highWatermark"] }
+            ]
+          },
+          "then": {
+            "required": ["lowWatermark", "highWatermark"]
+          }
+        }
+      ]
+    },
+    "status": { "type": "object" }
+  }
+}

@@ -1,0 +1,31 @@
+训推一体化平台已安装（{{ .Release.Name }} / {{ .Release.Namespace }}）。
+
+组件：
+- CRD：inferenceservices / tidalpolicies / traininferjobs（随 chart 自动安装，{{ .Release.Namespace }}）
+- console: {{ include "traininfer.fullname" . }}-console:{{ .Values.console.service.port }}
+{{- if .Values.operator.rbac.create }}
+- operator: {{ include "traininfer.fullname" . }}-operator（潮汐决策，ServiceAccount: {{ include "traininfer.operator.serviceAccountName" . }}）
+{{- end }}
+{{- if .Values.gateway.enabled }}
+- gateway: {{ include "traininfer.fullname" . }}-gateway:{{ .Values.gateway.port }}（upstream: {{ .Values.gateway.upstream }}）
+{{- end }}
+{{- if .Values.kubeApiServer.enabled }}
+- kube-api-server: {{ include "traininfer.fullname" . }}-kube-api-server:{{ .Values.kubeApiServer.port }}（console --kube-api-url）
+{{- end }}
+{{- if .Values.tidalController.enabled }}
+- tidal-controller: {{ include "traininfer.fullname" . }}-tidal-controller（潮汐伸缩，间隔 {{ .Values.tidalController.interval }}s{{ if .Values.tidalController.dryRun }}，dry-run{{ end }}）
+{{- end }}
+{{- if .Values.loadSignalWriter.enabled }}
+- load-signal-writer: {{ include "traininfer.fullname" . }}-load-signal-writer（负载信号，间隔 {{ .Values.loadSignalWriter.interval }}s，目标 {{ .Values.loadSignalWriter.targetDeployment }}{{ if .Values.loadSignalWriter.dryRun }}，dry-run{{ end }}）
+{{- end }}
+
+访问 console：
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "traininfer.fullname" . }}-console {{ .Values.console.service.port }}:{{ .Values.console.port }}
+
+{{- if .Values.console.ingress.enabled }}
+  或通过 Ingress：http{{ if .Values.console.ingress.tls }}s{{ end }}://{{ .Values.console.ingress.host }}
+{{- end }}
+
+{{- if not .Values.gateway.enabled }}
+注意：gateway 未启用。潮汐决策的 --metrics-url 与推理网关联动需先启用 gateway 并设置 .Values.gateway.upstream。
+{{- end }}

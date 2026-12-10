@@ -1,0 +1,127 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "traininfer.fullname" . }}-console
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "traininfer.console.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.console.replicas }}
+  selector:
+    matchLabels:
+      {{- include "traininfer.console.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "traininfer.console.selectorLabels" . | nindent 8 }}
+    spec:
+      {{- include "traininfer.imagePullSecrets" . | nindent 6 }}
+      containers:
+        - name: console
+          image: "{{ .Values.console.image }}"
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.console.port }}
+              protocol: TCP
+          {{- /*
+            Effective console auth mode.
+              - If console.auth.local is true, force "none" (local development only).
+              - Else use console.auth.mode, falling back to the legacy
+                console.env.authMode key.
+            console.auth.mode defaults to "rbac" in values.yaml; "none" must be
+            set explicitly (or via local=true) for a no-auth deployment.
+          */}}
+          {{- $authLocal := (hasKey .Values.console.auth "local") | and .Values.console.auth.local }}
+          {{- $authMode := (or .Values.console.auth.mode .Values.console.env.authMode "none") }}
+          {{- if $authLocal }}
+          {{- $authMode = "none" }}
+          {{- end }}
+          env:
+            - name: TRAININFER_AUTH_MODE
+              value: {{ $authMode | quote }}
+            - name: TRAININFER_LOG_LEVEL
+              value: {{ .Values.console.env.logLevel | quote }}
+            {{- with .Values.console.env.inferenceUrl }}
+            - name: TRAININFER_INFERENCE_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- /*
+              Inject the console auth tokens from K8s Secrets (never from plain
+              values). Required when the effective mode is token/rbac. The admin
+              token is needed for both "token" and "rbac"; the viewer token only
+              for "rbac". If the referenced Secret is unset the deployment is
+              rendered without that env and the console will fail-fast at start
+              (it validates that the tokens are present in those modes).
+            */}}
+            {{- if or (eq $authMode "token") (eq $authMode "rbac") }}
+            {{- if .Values.console.auth.adminTokenSecret }}
+            - name: TRAININFER_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.console.auth.adminTokenSecret }}
+                  key: {{ .Values.console.auth.adminTokenKey | default "token" }}
+            {{- end }}
+            {{- end }}
+            {{- if eq $authMode "rbac" }}
+            {{- if .Values.console.auth.viewerTokenSecret }}
+            - name: TRAININFER_VIEWER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.console.auth.viewerTokenSecret }}
+                  key: {{ .Values.console.auth.viewerTokenKey | default "token" }}
+            {{- end }}
+            {{- end }}
+          args:
+            - "--port"
+            - {{ .Values.console.port | quote }}
+            {{- if .Values.console.env.kubeContext }}
+            - "--kube-context"
+            - {{ .Values.console.env.kubeContext | quote }}
+            - "--namespace"
+            - {{ .Values.console.env.namespace | quote }}
+            {{- end }}
+            {{- with .Values.console.env.inferenceUrl }}
+            - "--inference-url"
+            - {{ . | quote }}
+            {{- end }}
+            {{- with .Values.console.env.tidalDecision }}
+            - "--tidal-decision"
+            - {{ . | quote }}
+            {{- end }}
+            {{- if .Values.kubeApiServer.enabled }}
+            # kube-api-server 启用时，console 经此 sidecar 以原生 client-go 操作集群。
+            - "--kube-api-url"
+            - "http://{{ include "traininfer.fullname" . }}-kube-api-server:{{ .Values.kubeApiServer.port }}"
+            {{- end }}
+          {{- with .Values.console.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 30
+            timeoutSeconds: 3
+            failureThreshold: 3
+          {{- if .Values.console.persistence.enabled }}
+          volumeMounts:
+            - name: data
+              mountPath: /app/tmp/console
+          {{- end }}
+      {{- if .Values.console.persistence.enabled }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "traininfer.fullname" . }}-console-data
+      {{- end }}

@@ -1,0 +1,10 @@
+# console/ 构建上下文（docker build console/）使用。
+# 控制台运行时仅需 server.py 及其直接依赖；静态/文档/测试不打包。
+__pycache__
+*.pyc
+.pytest_cache
+Dockerfile
+.dockerignore
+# 以下为本仓开发产物，运行时不需要（console 运行时只读 server.py 与模板/静态）。
+# 注意：server.py 运行时读取 index.html / cluster.html / models.html / benchmark.html
+# 与 static/ 目录，故这些 .html 与 static/ 必须保留，不要加入本忽略清单。

@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "traininfer.io/schemas/inference_service.schema.json",
+  "title": "InferenceService",
+  "description": "在线推理服务声明（Platinum）。规格 v1.2 第 3.2 节。",
+  "type": "object",
+  "required": ["apiVersion", "kind", "metadata", "spec"],
+  "properties": {
+    "apiVersion": { "const": "traininfer.io/v1" },
+    "kind": { "const": "InferenceService" },
+    "metadata": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 253 },
+        "namespace": { "type": "string" },
+        "labels": { "type": "object" }
+      }
+    },
+    "spec": {
+      "type": "object",
+      "required": ["modelRef", "engineMatrixRef", "gpuClass", "minReadyReplicas", "maxReplicas"],
+      "properties": {
+        "modelRef": {
+          "type": "object",
+          "required": ["name", "digest"],
+          "properties": {
+            "name": { "type": "string", "minLength": 1 },
+            "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+          }
+        },
+        "engineMatrixRef": {
+          "type": "object",
+          "required": ["name", "version"],
+          "properties": {
+            "name": { "type": "string", "minLength": 1 },
+            "version": { "type": "string", "minLength": 1 }
+          }
+        },
+        "gpuClass": { "type": "string", "minLength": 1 },
+        "minReadyReplicas": { "type": "integer", "minimum": 1 },
+        "maxReplicas": { "type": "integer", "minimum": 1 },
+        "capacityMeasurement": {
+          "type": "object",
+          "properties": {
+            "rpsPerReplica": { "type": "number", "exclusiveMinimum": 0 },
+            "probePath": { "type": "string", "default": "/healthz" },
+            "windowSeconds": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "ttftLimitMs": { "type": "integer", "minimum": 1 },
+        "drainBudgetSeconds": { "type": "integer", "minimum": 0 },
+        "warmupBudgetSeconds": { "type": "integer", "minimum": 0 },
+        "migratable": { "type": "boolean", "default": true }
+      }
+    },
+    "status": { "type": "object" }
+  }
+}

@@ -1,0 +1,63 @@
+{{- if .Values.tidalController.enabled }}
+# tidal-controller：常驻 reconciler，周期性 watch 本 namespace 的 Deployment，
+# 依据负载/水位注解执行潮汐伸缩（scale + freeze 门禁）。无 HTTP 端口，
+# 故无探针——K8s 以进程存活（liveness 由进程在/不在判定）管理其生命周期。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "traininfer.fullname" . }}-tidal-controller
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "traininfer.tidalController.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.tidalController.replicas }}
+  # 单一 reconciler（经 client-go 直接写 Deployment/ConfigMap），
+  # 使用 Recreate 避免多实例竞争写。
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "traininfer.tidalController.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "traininfer.tidalController.selectorLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "traininfer.tidalController.serviceAccountName" . }}
+      {{- include "traininfer.imagePullSecrets" . | nindent 6 }}
+      containers:
+        - name: tidal-controller
+          image: "{{ .Values.tidalController.image.repository }}:{{ .Values.tidalController.image.tag }}"
+          imagePullPolicy: {{ .Values.tidalController.image.pullPolicy }}
+          args:
+            - "--namespace"
+            - {{ .Release.Namespace | quote }}
+            - "--interval"
+            - "{{ .Values.tidalController.interval }}s"
+            {{- if .Values.tidalController.dryRun }}
+            - "--dry-run"
+            {{- end }}
+            # 多副本 leader 选举（单写者保证）：只有持有 Lease 的副本真正执行 reconcile。
+            - "--leader-election"
+            - {{ .Values.tidalController.leaderElection | quote }}
+            - "--leader-election-id"
+            - {{ .Values.tidalController.leaderElectionId | quote }}
+            - "--lease-duration"
+            - {{ .Values.tidalController.leaseDuration | quote }}
+            - "--renew-deadline"
+            - {{ .Values.tidalController.renewDeadline | quote }}
+            - "--retry-period"
+            - {{ .Values.tidalController.retryPeriod | quote }}
+            # 监控存活探针（可选）：抓取网关 /metrics，驱动「metrics 缺失 → 冻结
+            # 让渡」安全分支。URL 留空则禁用（--gateway-metrics-url 不输出，行为同旧版）。
+            {{- if .Values.tidalController.gatewayMetricsURL }}
+            - "--gateway-metrics-url"
+            - {{ .Values.tidalController.gatewayMetricsURL | quote }}
+            - "--metrics-max-age"
+            - {{ .Values.tidalController.metricsMaxAge | quote }}
+            {{- end }}
+          {{- with .Values.tidalController.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+{{- end }}

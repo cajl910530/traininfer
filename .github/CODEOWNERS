@@ -1,0 +1,30 @@
+# 代码所有权：每个 PR 自动请求这些路径的 owner review。
+#
+# 语法：<path-pattern> @owner
+# 多条规则匹配同一文件时，最后匹配的规则生效。
+
+# 默认：所有未单独匹配的内容归主维护者。
+* @cajl910530
+
+# Go 控制面（CRD 类型、Reconciler、潮汐决策、状态机、租约）。
+/operator/ @cajl910530
+
+# 跨语言契约：proto 变更同时影响 Python 与 Go，需格外小心。
+/contracts/ @cajl910530
+
+# 部署清单与 Helm chart（影响线上行为）。
+/deploy/ @cajl910530
+
+# 生成代码由 codegen 产生，不接受手工修改；owner 审查防止手改。
+/contracts/gen/ @cajl910530
+/operator/gen/ @cajl910530
+
+# CI 与仓库治理配置。
+/.github/ @cajl910530
+
+# 治理文档。
+/LICENSE @cajl910530
+/SECURITY.md @cajl910530
+/CODE_OF_CONDUCT.md @cajl910530
+/CONTRIBUTING.md @cajl910530
+/CHANGELOG.md @cajl910530

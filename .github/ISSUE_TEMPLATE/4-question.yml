@@ -1,0 +1,30 @@
+name: "❓ 提问 / 求助"
+description: "使用问题、概念疑问、部署咨询"
+title: "[Question]: "
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提问前请先查阅以下资料，很多常见问题已有答案：
+
+        - [README.md](../../blob/main/README.md) —— 快速开始与目录结构
+        - [docs/PLATFORM-OVERVIEW.md](../../blob/main/docs/PLATFORM-OVERVIEW.md) —— 平台总体说明
+        - [docs/QUICK_START_WEB_UI.md](../../blob/main/docs/QUICK_START_WEB_UI.md) —— Web UI 快速上手
+        - [docs/GPU-ACCEPTANCE.md](../../blob/main/docs/GPU-ACCEPTANCE.md) —— GPU 验收与常见环境坑
+        - [docs/HARDWARE_BLOCKERS.md](../../blob/main/docs/HARDWARE_BLOCKERS.md) —— 已知硬件/环境限制
+        - [ops/](../../tree/main/ops) —— runbook / SLO / 容量 / 告警 / 排障
+
+        如果以上未覆盖你的问题，请继续填写下面的表单。
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 描述你的问题。请尽量给出具体的命令、配置片段与报错信息（已脱敏）。
+      placeholder: |
+        我在 K3s 集群上部署后，tidal-controller 一直不缩容，日志如下：
+        ...
+      render: shell
+    validations:
+      required: true

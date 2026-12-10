@@ -1,0 +1,106 @@
+{
+  "apiVersion": "batch/v1",
+  "kind": "Job",
+  "metadata": {
+    "name": "verl-grpo",
+    "labels": {
+      "traininfer.io/runtime": "verl"
+    }
+  },
+  "spec": {
+    "backoffLimit": 0,
+    "template": {
+      "spec": {
+        "restartPolicy": "Never",
+        "automountServiceAccountToken": false,
+        "nodeSelector": {
+          "traininfer.io/accelerator": "nvidia-grpo"
+        },
+        "containers": [
+          {
+            "name": "trainer",
+            "image": "registry.example.invalid/traininfer/verl:0.5.0",
+            "workingDir": "/app",
+            "command": [
+              "python",
+              "-m",
+              "worker.verl_launcher"
+            ],
+            "args": [
+              "--model",
+              "/models/base",
+              "--train-data",
+              "/datasets/train.parquet",
+              "--validation-data",
+              "/datasets/validation.parquet",
+              "--checkpoint-dir",
+              "/checkpoints/verl-grpo",
+              "--gpus",
+              "1"
+            ],
+            "resources": {
+              "requests": {
+                "cpu": "4",
+                "memory": "16Gi",
+                "nvidia.com/gpu": "1"
+              },
+              "limits": {
+                "memory": "16Gi",
+                "nvidia.com/gpu": "1"
+              }
+            },
+            "volumeMounts": [
+              {
+                "name": "models",
+                "mountPath": "/models",
+                "readOnly": true
+              },
+              {
+                "name": "datasets",
+                "mountPath": "/datasets",
+                "readOnly": true
+              },
+              {
+                "name": "checkpoints",
+                "mountPath": "/checkpoints"
+              },
+              {
+                "name": "shared-memory",
+                "mountPath": "/dev/shm"
+              }
+            ]
+          }
+        ],
+        "volumes": [
+          {
+            "name": "models",
+            "persistentVolumeClaim": {
+              "claimName": "verl-models",
+              "readOnly": true
+            }
+          },
+          {
+            "name": "datasets",
+            "persistentVolumeClaim": {
+              "claimName": "verl-datasets",
+              "readOnly": true
+            }
+          },
+          {
+            "name": "checkpoints",
+            "persistentVolumeClaim": {
+              "claimName": "verl-checkpoints"
+            }
+          },
+          {
+            "name": "shared-memory",
+            "emptyDir": {
+              "medium": "Memory",
+              "sizeLimit": "8Gi"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

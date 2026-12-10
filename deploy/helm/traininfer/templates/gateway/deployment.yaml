@@ -1,0 +1,55 @@
+{{- if .Values.gateway.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "traininfer.fullname" . }}-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "traininfer.gateway.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.gateway.replicas }}
+  selector:
+    matchLabels:
+      {{- include "traininfer.gateway.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "traininfer.gateway.selectorLabels" . | nindent 8 }}
+    spec:
+      {{- include "traininfer.imagePullSecrets" . | nindent 6 }}
+      containers:
+        - name: gateway
+          # 推理网关二进制与 operator 同镜像（inference-gateway），
+          # 默认 image 指向 gateway 镜像；如需复用 operator 镜像请覆盖 .Values.gateway.image。
+          image: "{{ .Values.gateway.image }}"
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.gateway.port }}
+              protocol: TCP
+          # 网关为独立二进制（inference-gateway），覆盖 operator 镜像的 ENTRYPOINT。
+          command: ["/bin/inference-gateway"]
+          args:
+            {{- if .Values.gateway.upstream }}
+            - "--upstream"
+            - {{ .Values.gateway.upstream | quote }}
+            {{- end }}
+            - "--listen"
+            - {{ .Values.gateway.listen | quote }}
+          {{- with .Values.gateway.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          readinessProbe:
+            httpGet:
+              path: {{ .Values.gateway.probePath | default "/healthz" }}
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: {{ .Values.gateway.probePath | default "/healthz" }}
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 30
+{{- end }}

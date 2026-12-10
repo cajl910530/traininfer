@@ -1,0 +1,528 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>推理节点池 · TrainInfer</title>
+<link rel="stylesheet" href="/static/console.css">
+<style>
+:root{--bg:#0f172a;--card:#1e293b;--border:#334155;--text:#f1f5f9;--muted:#94a3b8;--accent:#38bdf8}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,sans-serif;margin:0;padding:0}
+.container{max-width:1200px;margin:0 auto;padding:24px}
+h1{font-size:22px;margin:0 0 4px}
+.subtitle{color:var(--muted);font-size:13px;margin-bottom:20px}
+
+/* 统计栏 */
+.stats{display:flex;gap:20px;margin-bottom:20px;flex-wrap:wrap}
+.stat{background:var(--card);border:1px solid var(--border);border-radius:8px;padding:12px 20px;text-align:center;min-width:100px}
+.stat .num{font-size:28px;font-weight:700}
+.stat .label{font-size:11px;color:var(--muted);margin-top:2px}
+.stat.ready .num{color:#22c55e}
+.stat.degraded .num{color:#f59e0b}
+.stat.down .num{color:#ef4444}
+
+/* 工具栏 */
+.toolbar{display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap;align-items:center}
+.toolbar button,.toolbar select{padding:7px 14px;border-radius:6px;border:1px solid var(--border);background:var(--card);color:var(--text);cursor:pointer;font-size:13px;transition:all .15s}
+.toolbar button:hover{border-color:var(--accent);color:var(--accent)}
+.toolbar button.primary{background:#0ea5e922;border-color:#0ea5e9;color:var(--accent)}
+.toolbar .spacer{flex:1}
+.toolbar .auto-refresh{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px}
+
+/* 节点卡片 */
+.nodes-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:14px}
+.node-card{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:16px;transition:border-color .2s;position:relative;overflow:hidden}
+.node-card:hover{border-color:#475569}
+.node-card.offline{opacity:.6;border-color:#7f1d1d44}
+.node-header{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:10px}
+.node-title{display:flex;align-items:center;gap:8px}
+.node-title h3{margin:0;font-size:15px;font-weight:600}
+.status-dot{width:10px;height:10px;border-radius:50%;flex-shrink:0}
+.status-dot.ready{background:#22c55e;box-shadow:0 0 8px #22c55e88}
+.status-dot.degraded{background:#f59e0b;box-shadow:0 0 8px #f59e0b88}
+.status-dot.down{background:#ef4444;box-shadow:0 0 8px #ef444488}
+.status-dot.draining{background:#6366f1;box-shadow:0 0 8px #6366f188}
+.status-badge{font-size:11px;padding:2px 8px;border-radius:10px;font-weight:600}
+.status-badge.ready{background:#22c55e22;color:#22c55e}
+.status-badge.degraded{background:#f59e0b22;color:#f59e0b}
+.status-badge.down{background:#ef444422;color:#ef4444}
+.status-badge.draining{background:#6366f122;color:#6366f1}
+
+.node-info{font-size:12px;color:var(--muted);line-height:2}
+.node-info b{color:var(--text)}
+.node-info .row{display:flex;gap:6px;align-items:center}
+.badge{display:inline-block;padding:1px 6px;border-radius:3px;font-size:10px;font-weight:600}
+.badge-fp8{background:#7c3aed22;color:#a78bfa;border:1px solid #7c3aed44}
+.badge-vendor{background:#0ea5e922;color:#38bdf8;border:1px solid #0ea5e944}
+.badge-level{background:#22c55e22;color:#22c55e;border:1px solid #22c55e44}
+
+.capacity-section{margin-top:10px;padding-top:10px;border-top:1px solid var(--border)}
+.capacity-header{display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-bottom:4px}
+.capacity-bar{height:6px;background:#334155;border-radius:3px;overflow:hidden}
+.capacity-fill{height:100%;border-radius:3px;transition:width .3s}
+.cap-high{background:linear-gradient(90deg,#22c55e,#4ade80)}
+.cap-mid{background:linear-gradient(90deg,#eab308,#facc15)}
+.cap-low{background:linear-gradient(90deg,#ef4444,#f87171)}
+
+.node-actions{display:flex;gap:6px;margin-top:12px;padding-top:10px;border-top:1px solid var(--border)}
+.node-actions button{flex:1;padding:5px 0;border-radius:5px;border:1px solid var(--border);background:transparent;color:var(--muted);cursor:pointer;font-size:11px;transition:all .15s}
+.node-actions button:hover{border-color:var(--accent);color:var(--accent)}
+.node-actions button.danger:hover{border-color:#ef4444;color:#ef4444}
+.node-actions button.success:hover{border-color:#22c55e;color:#22c55e}
+
+/* 模态框 */
+.modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.6);display:none;place-items:center;z-index:100;backdrop-filter:blur(2px)}
+.modal-overlay.show{display:grid}
+.modal{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:24px;max-width:560px;width:90%;max-height:80vh;overflow-y:auto}
+.modal h3{margin:0 0 16px;font-size:16px}
+.modal label{display:block;font-size:12px;color:var(--muted);margin:10px 0 4px}
+.modal input,.modal select,.modal textarea{width:100%;padding:8px 10px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:13px}
+.modal textarea{font-family:monospace;font-size:12px;min-height:180px;resize:vertical}
+.modal .btn-row{display:flex;gap:8px;margin-top:16px;justify-content:flex-end}
+.modal .btn-row button{padding:8px 16px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);cursor:pointer;font-size:13px}
+.modal .btn-row button.primary{background:#0ea5e9;border-color:#0ea5e9;color:#fff}
+.modal .btn-row button.danger{background:#dc2626;border-color:#dc2626;color:#fff}
+
+/* 路由预览 */
+.preview-panel{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:16px;margin-top:16px}
+.preview-panel h4{margin:0 0 12px;font-size:14px}
+.preview-row{display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap}
+.preview-row input,.preview-row select{padding:7px 10px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:13px}
+.preview-row input{flex:1;min-width:160px}
+.preview-result{font-family:monospace;font-size:12px;color:var(--muted);white-space:pre-wrap;background:var(--bg);padding:12px;border-radius:6px;max-height:200px;overflow-y:auto}
+
+/* 决策表 */
+.decisions-panel{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:16px;margin-top:16px}
+.decisions-panel h4{margin:0 0 12px;font-size:14px}
+table.dec-table{width:100%;border-collapse:collapse;font-size:12px}
+table.dec-table th{text-align:left;padding:6px 8px;border-bottom:1px solid var(--border);color:var(--muted);font-weight:500}
+table.dec-table td{padding:6px 8px;border-bottom:1px solid #1e293b}
+table.dec-table tr:hover td{background:#334155aa}
+
+/* 空状态 */
+.empty{text-align:center;padding:60px 20px;color:var(--muted)}
+.empty .icon{font-size:48px;margin-bottom:12px}
+
+/* toast */
+.toast{position:fixed;top:20px;right:20px;padding:12px 20px;border-radius:8px;font-size:13px;z-index:200;animation:slideIn .3s}
+.toast.success{background:#22c55e;color:#fff}
+.toast.error{background:#ef4444;color:#fff}
+@keyframes slideIn{from{transform:translateX(100px);opacity:0}to{transform:translateX(0);opacity:1}}
+</style>
+</head>
+<body>
+<header class="topbar" style="background:#1e293b;padding:10px 20px;display:flex;align-items:center;gap:16px;border-bottom:1px solid #334155">
+  <span class="brand" style="font-size:15px;font-weight:700;color:#f1f5f9">训推一体化平台</span>
+  <nav style="display:flex;gap:8px;align-items:center">
+    <a href="/" style="padding:5px 12px;border-radius:5px;font-size:12px;color:#94a3b8;text-decoration:none;border:1px solid transparent">工作台</a>
+    <a href="/models" style="padding:5px 12px;border-radius:5px;font-size:12px;color:#94a3b8;text-decoration:none;border:1px solid transparent">模型部署</a>
+    <a href="/cluster" style="padding:5px 12px;border-radius:5px;font-size:12px;color:#94a3b8;text-decoration:none;border:1px solid transparent">集群作业</a>
+    <a href="/benchmark" style="padding:5px 12px;border-radius:5px;font-size:12px;color:#94a3b8;text-decoration:none;border:1px solid transparent">推理压测</a>
+    <a href="/model-chain" style="padding:5px 12px;border-radius:5px;font-size:12px;color:#94a3b8;text-decoration:none;border:1px solid transparent">链路追踪</a>
+    <a href="/evaluation" style="padding:5px 12px;border-radius:5px;font-size:12px;color:#94a3b8;text-decoration:none;border:1px solid transparent">模型评估</a>
+    <a href="/monitoring" style="padding:5px 12px;border-radius:5px;font-size:12px;color:#94a3b8;text-decoration:none;border:1px solid transparent">节点监控</a>
+    <a href="/tidal" style="padding:5px 12px;border-radius:5px;font-size:12px;color:#94a3b8;text-decoration:none;border:1px solid transparent">潮汐编排</a>
+    <a href="/nodes" style="padding:5px 12px;border-radius:5px;font-size:12px;color:#38bdf8;text-decoration:none;border:1px solid #38bdf8;background:#0ea5e911">推理节点池</a>
+  </nav>
+</header>
+<div class="container">
+  <h1>推理节点池</h1>
+  <p class="subtitle">异构 vLLM 节点统一管理 · 在线状态监控 · 手动上下线 · 路由预览</p>
+
+  <div class="stats" id="stats"></div>
+
+  <div class="toolbar">
+    <button class="primary" onclick="showRegisterModal()">+ 注册节点</button>
+    <button onclick="loadNodes()">↻ 刷新</button>
+    <button onclick="togglePreview()">路由预览</button>
+    <button onclick="toggleDecisions()">决策审计</button>
+    <button onclick="toggleCompatMatrix()">算子矩阵</button>
+    <div class="spacer"></div>
+    <label class="auto-refresh">
+      <input type="checkbox" id="autoRefresh" checked> 自动刷新 (10s)
+    </label>
+  </div>
+
+  <div class="nodes-grid" id="nodesGrid">
+    <div class="empty"><div class="icon">🖥️</div>加载中...</div>
+  </div>
+
+  <!-- 路由预览 -->
+  <div class="preview-panel" id="previewPanel" style="display:none">
+    <h4>🔍 路由预览（干跑，不实际转发）</h4>
+    <div class="preview-row">
+      <input id="pvModel" placeholder="模型名 (如 qwen3-coder:30b)">
+      <select id="pvSLA">
+        <option value="default">default</option>
+        <option value="low-latency">low-latency</option>
+        <option value="throughput">throughput</option>
+      </select>
+      <label style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--muted)">
+        <input type="checkbox" id="pvFP8"> FP8
+      </label>
+      <button onclick="doPreview()" style="padding:7px 14px;border-radius:6px;border:1px solid #0ea5e9;background:#0ea5e922;color:var(--accent);cursor:pointer">预览</button>
+    </div>
+    <div class="preview-result" id="pvResult">输入模型名后点击预览，查看路由决策</div>
+  </div>
+
+  <!-- 决策审计 -->
+  <div class="decisions-panel" id="decisionsPanel" style="display:none">
+    <h4>📋 路由决策审计（最近 50 条）</h4>
+    <table class="dec-table">
+      <thead><tr><th>时间</th><th>选中节点</th><th>原因</th><th>候选</th><th>被过滤</th></tr></thead>
+      <tbody id="decBody"></tbody>
+    </table>
+  </div>
+
+  <!-- 算子兼容性矩阵 -->
+  <div class="decisions-panel" id="compatPanel" style="display:none">
+    <h4>🧩 硬件-算子兼容性矩阵</h4>
+    <p style="font-size:11px;color:var(--muted);margin:4px 0 10px">native=原生内核 · compat=兼容路径(降级) · —=不支持。数据来自网关联动校验，部署前可拦截不兼容组合。</p>
+    <div style="overflow-x:auto">
+      <table class="dec-table" id="compatTable">
+        <thead id="compatHead"></thead>
+        <tbody id="compatBody"></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<!-- 注册/编辑模态框 -->
+<div class="modal-overlay" id="registerModal">
+  <div class="modal">
+    <h3 id="modalTitle">注册推理节点</h3>
+    <label>节点 JSON 配置</label>
+    <textarea id="nodeJson"></textarea>
+    <div class="btn-row">
+      <button onclick="hideModal()">取消</button>
+      <button class="primary" onclick="submitNode()">注册</button>
+    </div>
+  </div>
+</div>
+
+<!-- 节点详情模态框 -->
+<div class="modal-overlay" id="detailModal">
+  <div class="modal">
+    <h3 id="detailTitle">节点详情</h3>
+    <div id="detailContent"></div>
+    <div class="btn-row">
+      <button onclick="hideDetail()">关闭</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+let nodesData = [];
+let refreshTimer = null;
+
+// ---- API ----
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  if (!r.ok) {
+    const e = await r.json().catch(() => ({error: r.statusText}));
+    throw new Error(e.error || r.statusText);
+  }
+  return r.json();
+}
+
+function toast(msg, type='success') {
+  const el = document.createElement('div');
+  el.className = `toast ${type}`;
+  el.textContent = msg;
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 3000);
+}
+
+// ---- 渲染 ----
+function renderStats(nodes) {
+  const ready = nodes.filter(n => n.status === 'ready').length;
+  const degraded = nodes.filter(n => n.status === 'degraded').length;
+  const down = nodes.filter(n => n.status === 'down' || n.status === 'draining').length;
+  const totalCap = nodes.reduce((s, n) => s + (n.capacity || 0), 0);
+  $('#stats').innerHTML = `
+    <div class="stat"><div class="num">${nodes.length}</div><div class="label">节点总数</div></div>
+    <div class="stat ready"><div class="num">${ready}</div><div class="label">在线</div></div>
+    <div class="stat degraded"><div class="num">${degraded}</div><div class="label">降级</div></div>
+    <div class="stat down"><div class="num">${down}</div><div class="label">离线</div></div>
+    <div class="stat"><div class="num">${totalCap.toFixed(1)}</div><div class="label">总容量 rps</div></div>
+  `;
+}
+
+function renderNodes(nodes) {
+  const grid = $('#nodesGrid');
+  if (!nodes.length) {
+    grid.innerHTML = '<div class="empty" style="grid-column:1/-1"><div class="icon">🖥️</div>暂无接入节点<br><small>点击「+ 注册节点」添加 vLLM 推理节点</small></div>';
+    return;
+  }
+  const maxCap = Math.max(...nodes.map(n => n.capacity || 0), 1);
+  grid.innerHTML = nodes.map(n => {
+    const isOffline = n.status === 'down' || n.status === 'draining';
+    const capPct = ((n.capacity || 0) / maxCap * 100).toFixed(0);
+    const capClass = capPct > 60 ? 'cap-high' : capPct > 30 ? 'cap-mid' : 'cap-low';
+    return `
+    <div class="node-card ${isOffline ? 'offline' : ''}">
+      <div class="node-header">
+        <div class="node-title">
+          <div class="status-dot ${n.status}"></div>
+          <h3>${n.id}</h3>
+        </div>
+        <span class="status-badge ${n.status}">${statusText(n.status)}</span>
+      </div>
+      <div class="node-info">
+        <div class="row">
+          <span class="badge badge-vendor">${n.vendor || '?'}</span>
+          ${n.capability?.arch ? `<span class="badge" style="background:#7c3aed22;color:#a78bfa">${n.capability.arch}</span>` : ''}
+          <span class="badge badge-level">L${n.capability?.computeLevel ?? '?'}</span>
+          <b>${n.model || '未知型号'}</b>
+        </div>
+        <div class="row">端点: <b>${n.endpoint}</b></div>
+        <div class="row">模型: <b>${n.servedModel}</b></div>
+        <div class="row">互联: ${n.capability?.interconnect || '-'} · 显存: ${n.capability?.memoryGB ? n.capability.memoryGB+'GB' : '-'} · 失败: ${n.failCount || 0}</div>
+        ${(n.capability?.dtypes || []).length ? `<div class="row">精度: ${(n.capability.dtypes||[]).map(d=>`<span class="badge" style="background:#22c55e18;color:#22c55e;font-size:9px">${d}</span>`).join(' ')}</div>` : ''}
+        ${(n.capability?.ops || []).length ? `<div class="row" style="font-size:10px;color:var(--muted)">算子: ${(n.capability.ops||[]).slice(0,4).join(', ')}${(n.capability.ops||[]).length>4?' +'+((n.capability.ops||[]).length-4):''}</div>` : ''}
+        ${n.lastProbe ? `<div class="row">最近探活: ${timeAgo(n.lastProbe)}</div>` : ''}
+      </div>
+      <div class="capacity-section">
+        <div class="capacity-header">
+          <span>标定容量</span>
+          <span><b>${(n.capacity||0).toFixed(2)}</b> rps</span>
+        </div>
+        <div class="capacity-bar"><div class="capacity-fill ${capClass}" style="width:${capPct}%"></div></div>
+      </div>
+      <div class="node-actions">
+        <button onclick="showDetail('${n.id}')">详情</button>
+        <button onclick="probeNode('${n.id}')">探活</button>
+        ${isOffline
+          ? `<button class="success" onclick="onlineNode('${n.id}')">上线</button>`
+          : `<button onclick="drainNode('${n.id}')">下线</button>`
+        }
+        <button class="danger" onclick="removeNode('${n.id}')">移除</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function statusText(s) {
+  return {ready:'在线', degraded:'降级', down:'离线', draining:'排水中'}[s] || s;
+}
+
+function timeAgo(iso) {
+  const d = Date.now() - new Date(iso).getTime();
+  if (d < 60000) return `${Math.floor(d/1000)}秒前`;
+  if (d < 3600000) return `${Math.floor(d/60000)}分钟前`;
+  return `${Math.floor(d/3600000)}小时前`;
+}
+
+// ---- 数据加载 ----
+async function loadNodes() {
+  try {
+    const data = await api('/api/inference-nodes');
+    nodesData = data.nodes || [];
+    renderStats(nodesData);
+    renderNodes(nodesData);
+  } catch(e) {
+    $('#nodesGrid').innerHTML = `<div class="empty" style="grid-column:1/-1"><div class="icon">⚠️</div>网关不可达<br><small>${e.message}</small></div>`;
+  }
+}
+
+// ---- 节点操作 ----
+async function probeNode(id) {
+  try {
+    const r = await api(`/api/inference-nodes/${id}/probe`, {method:'POST'});
+    toast(`节点 ${id}: ${r.healthy ? '✅ 健康' : '❌ 异常'} (${r.status})`);
+    loadNodes();
+  } catch(e) { toast(e.message, 'error'); }
+}
+
+async function drainNode(id) {
+  if (!confirm(`确认将节点 ${id} 下线？\n下线后不再接收新请求，但已有请求会继续处理。`)) return;
+  // 通过更新状态实现下线（设为 draining）
+  try {
+    const node = nodesData.find(n => n.id === id);
+    if (!node) return;
+    node.status = 'draining';
+    await api(`/api/inference-nodes/${id}`, {method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify(node)});
+    toast(`节点 ${id} 已下线`, 'success');
+    loadNodes();
+  } catch(e) { toast(e.message, 'error'); }
+}
+
+async function onlineNode(id) {
+  try {
+    const node = nodesData.find(n => n.id === id);
+    if (!node) return;
+    node.status = 'ready';
+    node.failCount = 0;
+    await api(`/api/inference-nodes/${id}`, {method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify(node)});
+    toast(`节点 ${id} 已上线`, 'success');
+    loadNodes();
+  } catch(e) { toast(e.message, 'error'); }
+}
+
+async function removeNode(id) {
+  if (!confirm(`确认从节点池移除 ${id}？\n移除后该节点不再参与路由，需重新注册才能恢复。`)) return;
+  try {
+    await api(`/api/inference-nodes/${id}`, {method:'DELETE'});
+    toast(`节点 ${id} 已移除`, 'success');
+    loadNodes();
+  } catch(e) { toast(e.message, 'error'); }
+}
+
+// ---- 注册模态框 ----
+function showRegisterModal() {
+  $('#modalTitle').textContent = '注册推理节点';
+  $('#nodeJson').value = JSON.stringify({
+    id: "node-new",
+    endpoint: "http://192.0.2.10:11434",
+    vendor: "nvidia",
+    model: "RTX PRO 6000",
+    servedModel: "qwen3-coder:30b",
+    capability: {fp8: true, fp16: true, bf16: true, computeLevel: 8, interconnect: "pcie"},
+    capacity: 2.97,
+    metadata: {vllmVersion: "0.32.0", deployment: "bare-metal"}
+  }, null, 2);
+  $('#registerModal').classList.add('show');
+}
+
+function hideModal() { $('#registerModal').classList.remove('show'); }
+
+async function submitNode() {
+  try {
+    const node = JSON.parse($('#nodeJson').value);
+    await api('/api/inference-nodes', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(node)});
+    toast('节点注册成功', 'success');
+    hideModal();
+    loadNodes();
+  } catch(e) { toast('注册失败: ' + e.message, 'error'); }
+}
+
+// ---- 节点详情 ----
+function showDetail(id) {
+  const n = nodesData.find(x => x.id === id);
+  if (!n) return;
+  $('#detailTitle').textContent = `节点详情: ${n.id}`;
+  $('#detailContent').innerHTML = `
+    <table style="width:100%;font-size:13px;line-height:2.2">
+      <tr><td style="color:var(--muted);width:120px">节点 ID</td><td><b>${n.id}</b></td></tr>
+      <tr><td style="color:var(--muted)">状态</td><td><span class="status-badge ${n.status}">${statusText(n.status)}</span></td></tr>
+      <tr><td style="color:var(--muted)">端点</td><td>${n.endpoint}</td></tr>
+      <tr><td style="color:var(--muted)">厂商</td><td>${n.vendor}</td></tr>
+      <tr><td style="color:var(--muted)">卡型号</td><td>${n.model || '-'}</td></tr>
+      <tr><td style="color:var(--muted)">服务模型</td><td><b>${n.servedModel}</b></td></tr>
+      <tr><td style="color:var(--muted)">FP8</td><td>${n.capability?.fp8 ? '✅ 支持' : '❌ 不支持'}</td></tr>
+      <tr><td style="color:var(--muted)">FP16/BF16</td><td>${n.capability?.fp16 ? '✅' : '❌'} / ${n.capability?.bf16 ? '✅' : '❌'}</td></tr>
+      <tr><td style="color:var(--muted)">算力等级</td><td>L${n.capability?.computeLevel ?? '?'}</td></tr>
+      <tr><td style="color:var(--muted)">互联</td><td>${n.capability?.interconnect || '-'}</td></tr>
+      <tr><td style="color:var(--muted)">标定容量</td><td><b>${(n.capacity||0).toFixed(2)} rps</b></td></tr>
+      <tr><td style="color:var(--muted)">失败计数</td><td>${n.failCount || 0}</td></tr>
+      <tr><td style="color:var(--muted)">最近探活</td><td>${n.lastProbe ? new Date(n.lastProbe).toLocaleString() : '未探活'}</td></tr>
+      ${n.metadata ? Object.entries(n.metadata).map(([k,v]) =>
+        `<tr><td style="color:var(--muted)">${k}</td><td>${v}</td></tr>`).join('') : ''}
+    </table>
+  `;
+  $('#detailModal').classList.add('show');
+}
+
+function hideDetail() { $('#detailModal').classList.remove('show'); }
+
+// ---- 路由预览 ----
+function togglePreview() {
+  const p = $('#previewPanel');
+  p.style.display = p.style.display === 'none' ? 'block' : 'none';
+}
+
+async function doPreview() {
+  const model = $('#pvModel').value.trim();
+  if (!model) return toast('请输入模型名', 'error');
+  try {
+    const body = {model, sla: $('#pvSLA').value, requireFP8: $('#pvFP8').checked};
+    const r = await api('/api/route/preview', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+    $('#pvResult').textContent = JSON.stringify(r, null, 2);
+  } catch(e) { $('#pvResult').textContent = '错误: ' + e.message; }
+}
+
+// ---- 决策审计 ----
+function toggleDecisions() {
+  const p = $('#decisionsPanel');
+  if (p.style.display !== 'none') { p.style.display = 'none'; return; }
+  p.style.display = 'block';
+  loadDecisions();
+}
+
+async function loadDecisions() {
+  try {
+    const data = await api('/api/route-decisions');
+    const decisions = (data.decisions || []).reverse().slice(0, 50);
+    $('#decBody').innerHTML = decisions.map(d => `
+      <tr>
+        <td>${d.decidedAt ? new Date(d.decidedAt).toLocaleTimeString() : '-'}</td>
+        <td><b>${d.selectedId || '-'}</b></td>
+        <td>${d.reason || '-'}</td>
+        <td>${(d.candidates||[]).join(', ') || '-'}</td>
+        <td>${Object.entries(d.filteredOut||{}).map(([k,v])=>`${k}:${v}`).join(', ') || '-'}</td>
+      </tr>
+    `).join('') || '<tr><td colspan="5" style="color:var(--muted)">暂无决策记录</td></tr>';
+  } catch(e) {
+    $('#decBody').innerHTML = `<tr><td colspan="5" style="color:#ef4444">加载失败: ${e.message}</td></tr>`;
+  }
+}
+
+// ---- 算子兼容性矩阵 ----
+function toggleCompatMatrix() {
+  const p = $('#compatPanel');
+  if (p.style.display !== 'none') { p.style.display = 'none'; return; }
+  p.style.display = 'block';
+  loadCompatMatrix();
+}
+
+async function loadCompatMatrix() {
+  try {
+    const data = await api('/api/compat/matrix');
+    const vendors = data.vendors || [];
+    if (!vendors.length) { $('#compatBody').innerHTML = '<tr><td colspan="4" style="color:var(--muted)">矩阵为空</td></tr>'; return; }
+    // 收集所有特性（按第一个厂商的顺序）
+    const feats = (vendors[0].entries || []).map(e => e.feature);
+    $('#compatHead').innerHTML = '<tr><th>厂商 / 架构</th>' + feats.map(f => `<th style="font-size:10px">${f}</th>`).join('') + '</tr>';
+    const levelBadge = (lvl) => {
+      if (lvl === 'native') return '<span style="color:#22c55e;font-weight:700">●</span>';
+      if (lvl === 'compat') return '<span style="color:#f59e0b;font-weight:700">◐</span>';
+      return '<span style="color:#475569">—</span>';
+    };
+    $('#compatBody').innerHTML = vendors.map(v => `
+      <tr>
+        <td><b>${v.vendor}</b> <span style="font-size:10px;color:var(--muted)">${v.arch || ''}</span></td>
+        ${feats.map(f => {
+          const e = (v.entries || []).find(x => x.feature === f);
+          const lvl = e ? e.level : 'none';
+          const title = e && e.note ? ` title="${e.note}"` : '';
+          return `<td${title} style="text-align:center">${levelBadge(lvl)}</td>`;
+        }).join('')}
+      </tr>
+    `).join('');
+  } catch(e) {
+    $('#compatBody').innerHTML = `<tr><td colspan="4" style="color:#ef4444">加载失败: ${e.message}</td></tr>`;
+  }
+}
+
+// ---- 自动刷新 ----
+function setupAutoRefresh() {
+  if (refreshTimer) clearInterval(refreshTimer);
+  if ($('#autoRefresh').checked) {
+    refreshTimer = setInterval(loadNodes, 10000);
+  }
+}
+$('#autoRefresh').addEventListener('change', setupAutoRefresh);
+
+// ---- 初始化 ----
+loadNodes();
+setupAutoRefresh();
+
+// 点击模态框外部关闭
+document.querySelectorAll('.modal-overlay').forEach(el => {
+  el.addEventListener('click', e => { if (e.target === el) el.classList.remove('show'); });
+});
+</script>
+</body>
+</html>

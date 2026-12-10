@@ -1,0 +1,1 @@
+[{"id": "node-nvidia-1", "endpoint": "http://192.0.2.10:11434", "vendor": "nvidia", "model": "RTX PRO 6000", "servedModel": "qwen3-coder:30b", "capability": {"fp8": true, "fp16": true, "bf16": true, "computeLevel": 8, "interconnect": "pcie"}, "capacity": 2.97, "metadata": {"vllmVersion": "0.32.0", "deployment": "bare-metal"}}]

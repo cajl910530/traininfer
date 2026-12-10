@@ -1,0 +1,68 @@
+{{- if .Values.kubeApiServer.enabled }}
+# kube-api-server：console 经 HTTP 调用的轻量 sidecar，用原生 client-go
+# 执行 K8s 操作（替代 shell 出 kubectl）。in-cluster 时经 ServiceAccount 访问集群。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "traininfer.fullname" . }}-kube-api-server
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "traininfer.kubeApiServer.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.kubeApiServer.replicas }}
+  selector:
+    matchLabels:
+      {{- include "traininfer.kubeApiServer.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "traininfer.kubeApiServer.selectorLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "traininfer.kubeApiServer.serviceAccountName" . }}
+      {{- include "traininfer.imagePullSecrets" . | nindent 6 }}
+      containers:
+        - name: kube-api-server
+          image: "{{ .Values.kubeApiServer.image.repository }}:{{ .Values.kubeApiServer.image.tag }}"
+          imagePullPolicy: {{ .Values.kubeApiServer.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.kubeApiServer.port }}
+              protocol: TCP
+          args:
+            - "--port"
+            - {{ .Values.kubeApiServer.port | quote }}
+          {{- with .Values.kubeApiServer.kubeconfig }}
+            # 设置 kubeconfig 时经 KUBECONFIG 指定文件；留空则用 in-cluster 配置。
+            - "--kubeconfig"
+            - {{ . | quote }}
+          {{- end }}
+          # 认证令牌（KUBE_API_TOKEN）；生产必须设置 authTokenSecret，否则无认证运行。
+          env:
+            {{- if .Values.kubeApiServer.authTokenSecret }}
+            - name: KUBE_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.kubeApiServer.authTokenSecret }}
+                  key: token
+            {{- end }}
+          {{- with .Values.kubeApiServer.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /api/kube/reachable
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 30
+            timeoutSeconds: 3
+            failureThreshold: 3
+{{- end }}

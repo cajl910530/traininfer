@@ -1,0 +1,73 @@
+# pre-commit 钩子（vllm 约定）。
+#
+# 安装：pip install pre-commit && pre-commit install
+# 全量运行：pre-commit run --all-files
+#
+# 版本策略：rev 固定为已发布 tag（非分支），升级时显式改 tag 并跑全量。
+# 生成代码（contracts/gen、operator/gen）与构建产物经 files/exclude
+# 排除，钩子不触碰。
+
+repos:
+  # ---- 通用文件卫生 ----
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]
+      - id: end-of-file-fixer
+      - id: check-added-large-files
+        args: [--maxkb=1000]
+      - id: check-merge-conflict
+      - id: check-yaml
+        args: [--allow-multiple-documents]
+      - id: check-toml
+      - id: check-json
+      - id: check-ast
+        # 仅检查受版本控制的 Python 源（排除生成代码）。
+
+  # ---- Python：ruff check + format ----
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.9.6
+    hooks:
+      - id: ruff
+        args: [--fix, --exit-non-zero-on-fix]
+      - id: ruff-format
+
+  # ---- Go：golangci-lint（本地钩子，包装 make lint-go）----
+  - repo: local
+    hooks:
+      - id: golangci-lint
+        name: golangci-lint (operator/)
+        language: system
+        # pre-commit 从仓库根运行；根 Makefile 的 lint-go 目标内部 cd operator
+        # （operator/ 无 Makefile，故不能用 make -C operator）。
+        entry: make lint-go
+        files: ^operator/.*\.go$
+        pass_filenames: false
+
+  # ---- CI / Shell 脚本静态检查 ----
+  - repo: https://github.com/rhysd/actionlint
+    rev: v1.7.7
+    hooks:
+      - id: actionlint
+
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: v0.10.0.1
+    hooks:
+      - id: shellcheck
+        # 仅检查脚本目录下的 .sh（GPU/kind 测试脚本等）。
+        files: ^scripts/.*\.sh$
+
+# 全局排除：生成代码、缓存、构建产物。
+exclude: |
+  (?x)^(
+      contracts/gen/.*|
+      operator/gen/.*|
+      .*/__pycache__/.*|
+      .*/\.pytest_cache/.*|
+      .*/\.ruff_cache/.*|
+      .*/\.mypy_cache/.*|
+      deploy/.*|
+      results/.*|
+      tmp/.*
+  )

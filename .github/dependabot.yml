@@ -1,0 +1,78 @@
+# Dependabot 配置：每周一检查三类生态系统的依赖更新。
+#
+# 约定：
+#   - k8s.io/* 与 sigs.k8s.io/* 归入一个 group（k8s-ecosystem），避免为
+#     同一次集群版本升级产生数十个独立 PR。
+#   - k8s.io/* 的 major 与 minor 更新默认忽略：k8s 客户端库跨 minor 版本
+#     可能引入行为变化（API 废弃、默认值变更、webhook 语义调整），
+#     需要与集群版本一起人工验证后再升级。patch 更新仍会提交。
+#   - 所有 PR 的提交前缀统一为 chore(deps)，便于在 CHANGELOG 中归类。
+
+version: 2
+
+updates:
+  # ---------------------------------------------------------------------------
+  # Go 模块（operator/ 为自包含模块，module traininfer.io/operator）
+  # ---------------------------------------------------------------------------
+  - package-ecosystem: "gomod"
+    directory: "/operator"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Asia/Shanghai"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+      include: "scope"
+    labels:
+      - "dependencies"
+      - "go"
+    groups:
+      k8s-ecosystem:
+        patterns:
+          - "k8s.io/*"
+          - "sigs.k8s.io/*"
+        update-types:
+          - "minor"
+          - "patch"
+    ignore:
+      # k8s 客户端库跨 minor 升级需与目标集群版本联合验证，不自动提 PR。
+      - dependency-name: "k8s.io/*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+
+  # ---------------------------------------------------------------------------
+  # Python 依赖（仓库根 pyproject.toml / requirements）
+  # ---------------------------------------------------------------------------
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Asia/Shanghai"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+      include: "scope"
+    labels:
+      - "dependencies"
+      - "python"
+
+  # ---------------------------------------------------------------------------
+  # GitHub Actions（.github/workflows/）
+  # ---------------------------------------------------------------------------
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Asia/Shanghai"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+      include: "scope"
+    labels:
+      - "dependencies"
+      - "ci"

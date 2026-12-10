@@ -1,0 +1,66 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: tidalpolicies.traininfer.io
+spec:
+  group: traininfer.io
+  names:
+    kind: TidalPolicy
+    listKind: TidalPolicyList
+    plural: tidalpolicies
+    singular: tidalpolicy
+    shortNames: [tpol]
+  scope: Namespaced
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              required: [inferenceServiceRef, silverQueueRef]
+              properties:
+                inferenceServiceRef: { type: string }
+                silverQueueRef: { type: string }
+                gpusPerReplica: { type: integer, minimum: 1, default: 1 }
+                residentReplicas: { type: integer, minimum: 0 }
+                # 水位两者同时提供（见 contracts/schemas/tidal_policy.schema.json）
+                lowWatermark:
+                  type: number
+                  format: double
+                  minimum: 0
+                  maximum: 1
+                  default: 0.30
+                highWatermark:
+                  type: number
+                  format: double
+                  minimum: 0
+                  maximum: 1
+                  default: 0.75
+                lowWindowSeconds: { type: integer, minimum: 60, default: 900 }
+                cooldownSeconds: { type: integer, minimum: 30, default: 600 }
+                restoreBudgetSeconds: { type: integer, minimum: 1, default: 15 }
+                minReadyReplicas: { type: integer, minimum: 1 }
+                manualFreeze: { type: boolean, default: false }
+                offlinePreemptEnabled: { type: boolean, default: true }
+                # 共享模式：exclusive(独占切换,默认) / shared(同卡切分共享)
+                sharingMode:
+                  type: string
+                  enum: [exclusive, shared]
+                  default: exclusive
+                slicePolicy:
+                  type: object
+                  required: [minInferenceFraction, minTrainingFraction, stepFraction]
+                  properties:
+                    minInferenceFraction: { type: number, format: double, minimum: 0, maximum: 1 }
+                    minTrainingFraction: { type: number, format: double, minimum: 0, maximum: 1 }
+                    stepFraction: { type: number, format: double, minimum: 0 }
+                    topologyAware: { type: boolean, default: false }
+            status:
+              type: object
+              x-kubernetes-preserve-unknown-fields: true

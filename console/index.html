@@ -1,0 +1,542 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>训推一体化 · 本地作业</title>
+<link rel="stylesheet" href="/static/console.css">
+</head>
+<body>
+<header class="topbar">
+  <span class="brand">训推一体化平台</span>
+  <nav>
+    <a href="/" class="active">工作台</a>
+    <a href="/models">模型部署</a>
+    <a href="/cluster">集群作业</a>
+    <a href="/benchmark">推理压测</a>
+    <a href="/model-chain">链路追踪</a>
+    <a href="/evaluation">模型评估</a>
+    <a href="/monitoring">节点监控</a>
+    <a href="/tidal">潮汐编排</a>
+  </nav>
+  <span class="env"></span>
+</header>
+
+<main>
+  <section class="workspace-intro" aria-labelledby="workspace-title">
+    <h1 id="workspace-title">训推工作台</h1>
+    <p>验证模型在哪种卡上跑得更好，比较训推布局，查看训练与推理的资源交接。</p>
+  </section>
+
+  <div class="workflow-grid">
+    <section class="workflow-card">
+      <h2>跨卡推理验证</h2>
+      <p>在不同设备池部署同一模型，用同一请求集比较延迟与达标吞吐。</p>
+      <div><a href="/models">部署模型</a><a href="/benchmark">查看压测</a></div>
+    </section>
+    <section class="workflow-card">
+      <h2>GRPO 训推对照</h2>
+      <p>提交集群 GRPO 作业并追踪运行与续训记录，也可以先在本机验证训推闭环。</p>
+      <div><a href="/cluster#grpo">打开集群 GRPO</a><a href="#reference-jobs">运行本地参考</a></div>
+    </section>
+    <section class="workflow-card">
+      <h2>潮汐调度</h2>
+      <p>查看训练准入门禁与暂停作业，预览负载变化会触发的决策。</p>
+      <div><a href="/cluster#tidal">查看潮汐准入</a></div>
+    </section>
+  </div>
+
+  <div class="page-head" id="reference-jobs">
+    <h2>本地参考作业</h2>
+    <p>使用内置小模型验证流程。生产训练从集群作业提交。</p>
+  </div>
+
+  <div class="layout">
+    <!-- 左侧：提交表单 + 作业列表 -->
+    <div>
+      <section class="card">
+        <h2>提交作业</h2>
+        <form id="form" novalidate>
+          <label>作业名称
+            <input name="name" required maxlength="80" placeholder="作业名称" autocomplete="off">
+          </label>
+          <div class="form-grid">
+            <label>运行步数
+              <input name="steps" type="number" min="1" max="200" step="1" value="5" required>
+            </label>
+            <label>执行设备
+              <select name="device">
+                <option value="cpu">CPU · 参考模型</option>
+                <option value="cuda">CUDA 同卡 · 参考模型</option>
+                <option value="cuda-split">CUDA 双卡对照 · 参考模型</option>
+              </select>
+            </label>
+          </div>
+          <label>运行类型
+            <select name="workload">
+              <option value="RL">RL 训推闭环</option>
+              <option value="OfflineTrain">离线训练</option>
+            </select>
+          </label>
+          <p class="hint">双卡对照仅用于 RL，需要两张可见 CUDA 设备。</p>
+          <div id="formNotice" role="alert" data-base-class=""></div>
+          <div class="btn-row">
+            <button type="submit" id="submitBtn">提交作业</button>
+            <button type="button" id="templateBtn" class="secondary">从模板创建</button>
+          </div>
+        </form>
+      </section>
+
+      <dialog id="templateDialog">
+        <h3>选择作业模板</h3>
+        <p class="muted small">选择模板后自动填充表单，可再修改后提交。</p>
+        <ul class="list" id="templateList"></ul>
+        <div class="btn-row">
+          <button type="button" id="templateClose" class="ghost">关闭</button>
+        </div>
+      </dialog>
+
+      <section class="card">
+        <div class="row">
+          <h2>作业列表</h2>
+          <span class="badge idle" id="jobCount">0</span>
+        </div>
+        <div id="jobsNotice" role="alert" data-base-class=""></div>
+        <ul class="list" id="jobList"></ul>
+        <div class="empty" id="jobEmpty" hidden>暂无作业，提交第一个作业试试。</div>
+      </section>
+    </div>
+
+    <!-- 右侧：作业详情 -->
+    <div>
+      <section class="card" id="detail">
+        <div id="detailEmpty" class="empty">选择左侧作业查看详情。</div>
+        <div id="detailBody" hidden>
+          <div class="row">
+            <h2 id="dName"></h2>
+            <span id="dBadge"></span>
+          </div>
+          <p class="muted small" id="dMeta"></p>
+          <div id="detailNotice" role="alert" data-base-class=""></div>
+
+          <div class="metrics" id="dMetrics"></div>
+
+          <div class="btn-row" id="dActions">
+            <button id="resumeBtn" class="secondary" hidden></button>
+            <button id="cancelBtn" class="danger" hidden>取消作业</button>
+            <a id="deployBtn" class="secondary" hidden
+               style="display:inline-block;text-decoration:none">部署此模型产物</a>
+          </div>
+
+          <section id="traceWrap" hidden>
+            <h3>GRPO 采样与打分</h3>
+            <p id="traceMeta" class="muted"></p>
+            <label>查看轮次 <select id="traceStep"></select></label>
+            <pre class="log" id="traceDetails"></pre>
+          </section>
+          <p id="traceEmpty" class="muted" hidden>这次作业没有候选明细。新提交的 RL 参考作业会记录每轮候选与得分。</p>
+          <h3>Worker 日志</h3>
+          <pre class="log" id="dLog">暂无日志</pre>
+
+          <details class="raw" id="phaseWrap" hidden>
+            <summary>阶段耗时明细（最近一步）</summary>
+            <pre class="code" id="phaseDetails"></pre>
+          </details>
+        </div>
+      </section>
+    </div>
+  </div>
+</main>
+
+<script src="/static/console.js"></script>
+<script>
+(() => {
+  "use strict";
+  const token = sessionStorage.getItem("console_token");
+  if (token) window.Console.setToken(token);
+  const { el, get, post, badge, isActive, fmtTime, fmtNum, fmtPct, esc, setNotice } = window.Console;
+
+  // 展示标签：把设备/运行类型的内部值翻成中文，便于阅读。
+  const DEVICE_LABEL = { cpu: "CPU", cuda: "CUDA 同卡", "cuda-split": "CUDA 双卡对照" };
+  const WORKLOAD_LABEL = { RL: "RL 训推闭环", OfflineTrain: "离线训练" };
+  // 阶段英文键 → 中文，用于解析日志中的 phase_ms / device_memory。
+  const PHASE_LABEL = {
+    rollout: "采样 (ROLLOUT)",
+    reward: "奖励 (REWARD)",
+    drain_sleep: "排空与休眠 (DRAIN)",
+    train: "训练 (TRAIN)",
+    sync: "权重同步 (SYNC)",
+    warmup_commit: "预热与发布 (WARMUP)",
+    checkpoint: "检查点 (CHECKPOINT)",
+  };
+
+  let selected = null;       // 当前选中的作业 id
+  let jobsCache = [];        // 最近一次列表快照（用于判断是否有活跃作业）
+  let activeCount = 0;       // 列表内处于进行中状态的作业数
+  let traceJob = null;
+  let traceRecords = [];
+  el("traceStep").addEventListener("change", renderTraceStep);
+
+  // 作业是否可续跑：已取消 / 已中断 / 失败 且 resumeStep 非空。
+  const canResume = job =>
+    ["已取消", "已中断", "失败"].includes(job.status) && job.resumeStep != null;
+
+  // 设备/运行类型展示值，未知时回退原值。
+  const devLabel = v => DEVICE_LABEL[v] || v || "—";
+  const workLabel = v => WORKLOAD_LABEL[v] || v || "—";
+
+  /* ---------- 提交作业 ---------- */
+  const form = el("form");
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const data = new FormData(form);
+    const name = (data.get("name") || "").trim();
+    const steps = Number(data.get("steps"));
+    const device = data.get("device");
+    const workload = data.get("workload");
+    // 本地校验（与后端一致），减少无效请求。
+    if (!name || !Number.isInteger(steps) || steps < 1 || steps > 200) {
+      setNotice("formNotice", "error", "请检查作业名称与步数（1–200）。");
+      return;
+    }
+    if (device === "cuda-split" && workload !== "RL") {
+      setNotice("formNotice", "error", "cuda-split 仅支持 RL 运行类型。");
+      return;
+    }
+    const btn = el("submitBtn");
+    btn.disabled = true;
+    setNotice("formNotice", "", "");
+    try {
+      const job = await post("/api/jobs", { name, steps, device, workload });
+      selected = job.id;
+      form.reset();
+      form.querySelector('[name="steps"]').value = "5";
+      setNotice("formNotice", "ok", "作业已提交：" + esc(job.name) + "。");
+      await refreshList();
+    } catch (err) {
+      setNotice("formNotice", "error", submitErrorText(err));
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  /* ---------- 作业列表 ---------- */
+  async function refreshList() {
+    try {
+      const result = await get("/api/jobs");
+      jobsCache = Array.isArray(result) ? result : result.items || [];
+    } catch (err) {
+      setNotice("jobsNotice", "error", listErrorText(err));
+      return;
+    }
+    setNotice("jobsNotice", "", "");
+    // 选中项消失时回退到第一条；否则保持当前选中。
+    if (!selected || !jobsCache.some(j => j.id === selected)) {
+      selected = jobsCache[0]?.id ?? null;
+    }
+    activeCount = jobsCache.filter(j => isActive(j.status)).length;
+    el("jobCount").textContent = String(jobsCache.length);
+    el("jobEmpty").hidden = jobsCache.length > 0;
+
+    const list = el("jobList");
+    list.replaceChildren();
+    for (const job of jobsCache) {
+      const li = document.createElement("li");
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "item";
+      item.setAttribute("aria-current", String(selected === job.id));
+      item.innerHTML =
+        '<span class="flex spread" style="width:100%">' +
+          '<span class="flex" style="min-width:0">' +
+            '<strong style="overflow-wrap:anywhere">' + esc(job.name) + "</strong>" +
+            "<span style='display:inline-block;width:12px'></span>" +
+            badge(job.status) +
+          "</span>" +
+          '<span class="meta">' +
+            esc(workLabel(job.workload)) + " · " + esc(devLabel(job.device)) +
+            " · " + esc(job.steps) + " 步 · " + esc(fmtTime(job.createdAt)) +
+          "</span>" +
+        "</span>";
+      item.addEventListener("click", () => selectJob(job.id));
+      li.appendChild(item);
+      list.appendChild(li);
+    }
+    if (selected) await refreshDetail(selected);
+  }
+
+  // 选中某作业：更新选中态并重渲染列表（同步高亮）+ 拉取详情。
+  function selectJob(id) {
+    if (id === selected) return;
+    selected = id;
+    setNotice("detailNotice", "", "");
+    refreshList();
+  }
+
+  /* ---------- 作业详情 ---------- */
+  async function refreshDetail(id) {
+    if (!id) return;
+    let job;
+    try {
+      job = await get("/api/jobs/" + id);
+    } catch (err) {
+      // 详情取不到（如作业被删）时给出提示，不中断轮询。
+      setNotice("detailNotice", "error", detailErrorText(err));
+      return;
+    }
+    if (selected !== id) return; // 期间用户切了作业
+    setNotice("detailNotice", "", "");
+    el("detailEmpty").hidden = true;
+    el("detailBody").hidden = false;
+
+    el("dName").textContent = job.name;
+    el("dBadge").innerHTML = badge(job.status);
+    el("dMeta").textContent =
+      "ID " + job.id + " · " + devLabel(job.device) + " · " + workLabel(job.workload) +
+      " · " + job.steps + " 步 · 创建于 " + fmtTime(job.createdAt);
+
+    renderMetrics(job);
+    renderActions(job);
+    renderLog(job);
+    renderPhases(job);
+    renderTrace(job);
+  }
+
+  function renderTrace(job) {
+    const step = el("traceStep");
+    const previous = traceJob === job.id ? step.value : "";
+    traceJob = job.id;
+    traceRecords = parseLog(job.log).filter(record => record.rollout_trace);
+    el("traceWrap").hidden = !traceRecords.length;
+    el("traceEmpty").hidden = job.workload !== "RL" || isActive(job.status) || traceRecords.length > 0;
+    if (!traceRecords.length) return;
+    step.replaceChildren(...traceRecords.map(record =>
+      new Option("第 " + record.step + " 轮", String(record.step))));
+    step.value = traceRecords.some(record => String(record.step) === previous)
+      ? previous : String(traceRecords.at(-1).step);
+    renderTraceStep();
+  }
+
+  function renderTraceStep() {
+    const record = traceRecords.find(item => String(item.step) === el("traceStep").value);
+    if (!record) return;
+    const trace = record.rollout_trace;
+    el("traceMeta").textContent =
+      trace.model + " · 随机初始化参考模型 · " + trace.engine_version +
+      " · 词表 " + trace.vocab_size + " · 隐藏维度 " + trace.hidden_size +
+      " · 采样 v" + record.rollout_version + " → 发布 v" + record.published_version +
+      "。奖励规则 " + trace.rule_version +
+      "：第 i 个输出 token 的目标为 (输入 token + i) % 词表大小，i 从 1 开始。得分为位置命中比例。";
+    const lines = [];
+    let group;
+    let rank = 0;
+    for (const candidate of trace.candidates) {
+      if (candidate.group !== group) {
+        group = candidate.group;
+        rank = 0;
+        const target = candidate.response.map((_, i) =>
+          (candidate.prompt + i + 1) % trace.vocab_size);
+        lines.push("", group + " · 输入 token " + candidate.prompt + " · 目标 [" + target.join(" ") + "]");
+      }
+      lines.push("  候选 " + (++rank) + " · [" + candidate.response.join(" ") +
+        "] · 得分 " + fmtPct(candidate.reward));
+    }
+    el("traceDetails").textContent = lines.join("\n").trim();
+  }
+
+  // 核心指标：已完成步数、设备、运行类型、状态、退出码。
+  function renderMetrics(job) {
+    const records = parseLog(job.log);
+    const last = records.filter(r => r.step != null).at(-1);
+    const completed = last && Number.isInteger(last.step) ? last.step : "—";
+    const metrics = [
+      ["已完成步数", completed],
+      ["设备", devLabel(job.device)],
+      ["运行类型", workLabel(job.workload)],
+      ["状态", job.status],
+      ["退出码", job.exitCode != null ? job.exitCode : "—"],
+    ];
+    el("dMetrics").replaceChildren();
+    for (const [k, v] of metrics) {
+      const m = document.createElement("div");
+      m.className = "metric";
+      m.innerHTML = '<div class="k">' + esc(k) + '</div><div class="v">' + esc(v) + "</div>";
+      el("dMetrics").appendChild(m);
+    }
+  }
+
+  // 操作按钮：可续跑 / 可取消 / 部署产物。
+  function renderActions(job) {
+    const resumeBtn = el("resumeBtn");
+    const cancelBtn = el("cancelBtn");
+    const deployBtn = el("deployBtn");
+    if (canResume(job)) {
+      resumeBtn.hidden = false;
+      resumeBtn.textContent = "从第 " + job.resumeStep + " 步续跑";
+    } else {
+      resumeBtn.hidden = true;
+    }
+    cancelBtn.hidden = !isActive(job.status); // 运行中/取消中/已提交 可取消
+    // 训练完成或失败且有检查点时，提示部署产物
+    if (job.status === "完成" || job.status === "失败") {
+      deployBtn.hidden = false;
+      deployBtn.href = "/models?trainingJob=" + encodeURIComponent(job.name);
+    } else {
+      deployBtn.hidden = true;
+    }
+  }
+
+  // Worker 日志（保留换行与中文）。仅当用户在底部附近时才自动滚动，
+  // 否则不打断用户回看历史。
+  function renderLog(job) {
+    const pre = el("dLog");
+    const nearBottom = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 80;
+    pre.textContent = job.log ? job.log : "暂无日志";
+    if (nearBottom) pre.scrollTop = pre.scrollHeight;
+  }
+
+  // 解析最近一步的阶段耗时（含 CUDA 显存），展示为明细文本。
+  function renderPhases(job) {
+    const wrap = el("phaseWrap");
+    const records = parseLog(job.log);
+    const last = records.filter(r => r.step != null && r.phase_ms).at(-1);
+    if (!last) { wrap.hidden = true; return; }
+    const phases = Object.entries(last.phase_ms);
+    if (!phases.length) { wrap.hidden = true; return; }
+    const memory = last.device_memory;
+    const rolloutMemory = last.rollout_device_memory;
+    const lines = [
+      "最近完成步骤 " + last.step + " · 阶段耗时" +
+      (memory ? "及显存" : "（此运行无 CUDA 显存数据）"),
+      ...phases.map(([phase, ms]) => {
+        let line = (PHASE_LABEL[phase] || phase) + " · " + fmtNum(ms, 2) + " ms";
+        for (const [device, sample] of [
+          [last.memory_sample_device, memory?.[phase]],
+          [last.rollout_memory_sample_device, rolloutMemory?.[phase]],
+        ]) {
+          if (!sample) continue;
+          line += "\n  " + (device || "GPU") + " · 已分配 " + fmtNum(sample.active_mib, 0) + " MiB / 保留 " + fmtNum(sample.reserved_mib, 0) + " MiB";
+          if (sample.peak_active_mib != null) line += " · 分配峰值 " + fmtNum(sample.peak_active_mib, 0) + " MiB";
+          if (sample.device_free_mib != null) line += " · 整卡剩余 " + fmtNum(sample.device_free_mib, 0) + " MiB";
+        }
+        return line;
+      }),
+    ];
+    if (last.wall_ms != null) lines.push("整步墙钟 " + fmtNum(last.wall_ms, 2) + " ms");
+    if (last.overhead_ratio != null) lines.push("切换开销占比 " + fmtPct(last.overhead_ratio));
+    wrap.hidden = false;
+    el("phaseDetails").textContent = lines.join("\n");
+  }
+
+  // 把 worker 日志按行解析成 JSON 对象数组（非 JSON 行跳过）。
+  function parseLog(log) {
+    if (!log) return [];
+    const out = [];
+    for (const line of log.split("\n")) {
+      const t = line.trim();
+      if (!t || t[0] !== "{") continue;
+      try { out.push(JSON.parse(t)); } catch (_) { /* 忽略非 JSON 行 */ }
+    }
+    return out;
+  }
+
+  /* ---------- 操作：取消 / 续跑 ---------- */
+  el("cancelBtn").addEventListener("click", async () => {
+    const job = jobsCache.find(j => j.id === selected);
+    if (!job) return;
+    if (!window.confirm("确定取消作业「" + job.name + "」吗？已完成的步骤不会回滚。")) return;
+    setNotice("detailNotice", "", "");
+    try {
+      await post("/api/jobs/" + selected + "/cancel");
+      setNotice("detailNotice", "ok", "取消请求已接受，正在停止 Worker。");
+      await refreshList();
+    } catch (err) {
+      setNotice("detailNotice", "error", detailErrorText(err));
+    }
+  });
+
+  el("resumeBtn").addEventListener("click", async () => {
+    setNotice("detailNotice", "", "");
+    try {
+      await post("/api/jobs/" + selected + "/resume");
+      setNotice("detailNotice", "ok", "续跑请求已接受。");
+      await refreshList();
+    } catch (err) {
+      setNotice("detailNotice", "error", detailErrorText(err));
+    }
+  });
+
+  /* ---------- 模板对话框 ---------- */
+  const templateDialog = el("templateDialog");
+  el("templateBtn").addEventListener("click", async () => {
+    templateDialog.showModal();
+    const list = el("templateList");
+    list.replaceChildren();
+    try {
+      const data = await get("/api/templates");
+      for (const tmpl of data.items || []) {
+        const li = document.createElement("li");
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "item";
+        btn.innerHTML = '<span class="flex spread" style="width:100%">' +
+          '<span class="flex" style="min-width:0">' +
+            '<strong>' + esc(tmpl.name) + '</strong>' +
+            '<span class="meta">' + esc(tmpl.description || "") +
+            (tmpl.builtin ? " · 内置" : "") + "</span>" +
+          "</span></span>";
+        btn.addEventListener("click", () => {
+          // 填充表单
+          get("/api/templates/" + encodeURIComponent(tmpl.name)).then(t => {
+            const body = t.body || {};
+            if (body.name) form.querySelector('[name="name"]').value = body.name;
+            if (body.steps) form.querySelector('[name="steps"]').value = body.steps;
+            if (body.device) form.querySelector('[name="device"]').value = body.device;
+            if (body.workload) form.querySelector('[name="workload"]').value = body.workload;
+            setNotice("formNotice", "info", "已填充模板「" + esc(t.name) + "」，请确认后提交。");
+            templateDialog.close();
+          });
+        });
+        li.appendChild(btn);
+        list.appendChild(li);
+      }
+    } catch (err) {
+      list.replaceChildren(Object.assign(document.createElement("li"),
+        { textContent: "加载模板失败：" + err.message, className: "muted" }));
+    }
+  });
+  el("templateClose").addEventListener("click", () => templateDialog.close());
+
+  /* ---------- 轮询：列表 + 详情 ---------- */
+  // 返回 true 表示存在活跃作业（快轮询 3s），否则降频（8s）。
+  // 单次 tick 同时刷新列表与选中详情，日志更新随详情刷新。
+  function tick() {
+    return (async () => {
+      await refreshList();
+      return activeCount > 0;
+    })();
+  }
+  window.Console.poll(tick, { interval: 3000, idleInterval: 8000 });
+
+  /* ---------- 错误文案：区分 503（未配置）/ 409（冲突）/ 其他 ---------- */
+  function submitErrorText(err) {
+    const msg = err && err.message ? err.message : "提交失败";
+    if (err && err.status === 409) return "已有运行中的本地作业，请等待其结束或取消后再提交。";
+    if (err && err.status === 503) return "环境未就绪：" + msg;
+    return msg;
+  }
+  function listErrorText(err) {
+    const msg = err && err.message ? err.message : "加载失败";
+    if (err && err.status === 503) return "环境未就绪：" + msg;
+    return "加载作业列表失败：" + msg;
+  }
+  function detailErrorText(err) {
+    const msg = err && err.message ? err.message : "操作失败";
+    if (err && err.status === 404) return "作业不存在，请刷新列表。";
+    if (err && err.status === 409) return "操作冲突：" + msg;
+    if (err && err.status === 503) return "环境未就绪：" + msg;
+    return msg;
+  }
+})();
+</script>
+</body>
+</html>

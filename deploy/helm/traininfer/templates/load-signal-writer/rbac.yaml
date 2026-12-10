@@ -1,0 +1,41 @@
+{{- if .Values.loadSignalWriter.enabled }}
+# load-signal-writer 经 client-go 工作（读网关 metrics、写目标 Deployment 注解）。
+# 最小权限（按需收敛）：
+#   - deployments   get/list/watch + update/patch（GET 目标 Deployment → 改 load-rps 注解 → UPDATE）
+# in-cluster：SA 经 ServiceAccount 授权。
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "traininfer.fullname" . }}-load-signal-writer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "traininfer.loadSignalWriter.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "traininfer.fullname" . }}-load-signal-writer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "traininfer.loadSignalWriter.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, watch, update, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "traininfer.fullname" . }}-load-signal-writer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "traininfer.loadSignalWriter.labels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "traininfer.loadSignalWriter.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "traininfer.fullname" . }}-load-signal-writer
+{{- end }}

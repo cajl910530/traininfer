@@ -1,0 +1,146 @@
+// 训推一体化平台作业控制协议。
+//
+// 控制指令经 gRPC 投递给 Python 作业协调器（worker），Ray 在作业内派发
+// rank 命令。跨语言代码（Python / Go）由本文件统一生成。
+//
+// 规范依据：
+//   - 训推一体化平台开发实施规格 v1.2 第 4 节
+//   - 训推一体化平台详细设计文档 v1.1 第 5.2 节
+syntax = "proto3";
+
+package traininfer.v1;
+
+option go_package = "traininfer.io/operator/gen/v1;v1";
+
+// 协议版本。协调器收到不认识的 protocol_version 时必须拒绝并上报
+// UNSUPPORTED_CAPABILITY。
+enum ProtocolVersion {
+  PROTOCOL_VERSION_UNSPECIFIED = 0;
+  PROTOCOL_V1 = 1;
+}
+
+// 作业阶段。与 CRD status.phase 对齐；RL Running 内部顺序为
+// ROLLOUT -> REWARD -> DRAIN_SLEEP -> TRAIN -> SYNC -> WARMUP_COMMIT -> ROLLOUT。
+// OfflineTrain 执行 TRAIN -> CHECKPOINT -> TRAIN。
+enum Phase {
+  PHASE_UNSPECIFIED = 0;
+  ROLLOUT = 1;
+  REWARD = 2;
+  DRAIN_SLEEP = 3;
+  TRAIN = 4;
+  SYNC = 5;
+  WARMUP_COMMIT = 6;
+  CHECKPOINT = 7;
+  DRAINING = 8;
+  RECOVERING = 9;
+}
+
+// 操作结果码。规格 4.2 错误及动作。
+enum Outcome {
+  OUTCOME_UNSPECIFIED = 0;
+  OK = 1;
+  INVALID_SPEC = 2;
+  UNSUPPORTED_CAPABILITY = 3;
+  STALE_EPOCH = 4;
+  WRONG_VERSION = 5;
+  GPU_OOM = 6;
+  SYNC_TIMEOUT = 7;
+  RANK_LOST = 8;
+  GPU_UNHEALTHY = 9;
+  CHECKPOINT_INCOMPLETE = 10;
+  BATCH_INCOMPLETE = 11;
+  TIMEOUT = 12;
+  INTERNAL = 13;
+}
+
+// PhaseCommand：协调器 -> rank worker 的阶段命令。
+// 去重键 = (job_uid, epoch, step, phase, op_id)。
+message PhaseCommand {
+  ProtocolVersion protocol_version = 1;
+  string job_uid = 2;
+  uint64 epoch = 3;
+  uint64 step = 4;
+  Phase phase = 5;
+  string op_id = 6;
+  // 预期回执成员（rank 列表）。
+  repeated int32 expected_ranks = 7;
+  // 截止时间（RFC3339 字符串，便于跨语言序列化）。
+  string deadline = 8;
+  // 本阶段输入的策略/权重版本。
+  uint64 input_version = 9;
+  // 本阶段产出的候选版本（TRAIN 之后为候选 weightVersion）。
+  uint64 candidate_version = 10;
+  // 同步计划摘要（SYNC 阶段必填），见 ShardPlan.plan_hash。
+  string plan_hash = 11;
+  // 批次引用：数据对象 URI 与校验摘要。大批次走数据通道，不经过控制面。
+  BatchRef batch_ref = 12;
+  // 阶段参数，按 phase 解释（rollout 采样配置、训练配置、检查点策略等）。
+  PhaseParams params = 13;
+}
+
+// 批次引用。清单提交后方可训练。
+message BatchRef {
+  string batch_id = 1;
+  string object_uri = 2;
+  // 数据对象 sha256 摘要（十六进制小写）。
+  string digest = 3;
+  int64 byte_size = 4;
+}
+
+// 阶段参数（按 phase 解释的宽松载荷）。
+message PhaseParams {
+  // ROLLOUT
+  uint64 seed = 1;
+  uint64 group_size = 2;
+  uint64 max_response_tokens = 3;
+  // TRAIN
+  uint64 update_epochs = 4;
+  double clip_coef = 5;
+  double normalize_eps = 6;
+  double kl_coef = 7;
+  uint64 ref_policy_version = 8;
+  // SYNC
+  int64 max_inflight_buckets = 9;
+  // CHECKPOINT
+  string checkpoint_uri = 10;
+  uint64 max_age_seconds = 11;
+  // 通用
+  map<string, string> extra = 12;
+}
+
+// PhaseAck：rank worker -> 协调器的阶段回执。
+// 仅在所需 GPU event 执行完成、通信已收尾、状态观测符合契约时发出。
+message PhaseAck {
+  ProtocolVersion protocol_version = 1;
+  string job_uid = 2;
+  uint64 epoch = 3;
+  uint64 step = 4;
+  Phase phase = 5;
+  string op_id = 6;
+  int32 rank = 7;
+  Outcome outcome = 8;
+  string error_message = 9;
+  // batch/version/plan 摘要
+  string batch_digest = 10;
+  uint64 reported_version = 11;
+  string plan_hash = 12;
+  // GPU 水位（MiB）。CPU 环境为 0。
+  uint64 device_mem_active_mib = 13;
+  uint64 device_mem_reserved_mib = 14;
+  // 阶段耗时（毫秒）。
+  uint64 duration_ms = 15;
+  // 附加计数（如有效 token 数、桶数、快照字节数）。
+  map<string, uint64> counters = 16;
+}
+
+// 心跳：worker 进程存活与本地活动状态上报。
+message Heartbeat {
+  string job_uid = 1;
+  uint64 epoch = 2;
+  int32 rank = 3;
+  // 本地活动进程摘要。
+  string active_process = 4;
+  // 设备所有权声明。
+  string device_owner = 5;
+  string timestamp = 6;
+}

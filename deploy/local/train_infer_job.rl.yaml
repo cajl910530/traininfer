@@ -1,0 +1,52 @@
+# 有效 RL 训推共置作业（CPU 参考引擎，本地 kind 验证用）。
+# 部署：kubectl apply -f deploy/crd/ -f deploy/local/train_infer_job.rl.yaml
+apiVersion: traininfer.io/v1
+kind: TrainInferJob
+metadata:
+  name: rl-reference
+  namespace: default
+  labels:
+    app.kubernetes.io/part-of: traininfer
+spec:
+  workloadKind: RL
+  queue: gold-queue
+  qosClass: Gold
+  modelRef:
+    name: reference-policy
+    # 占位 digest（sha256 十六进制）；实际部署时替换为受信模型镜像摘要。
+    digest: "0000000000000000000000000000000000000000000000000000000000000000"
+  engineMatrixRef:
+    name: matrix-cpu-ref
+    version: "1"
+  checkpointStoreRef: shared-nfs
+  trainer:
+    engine: reference-torch
+  rollout:
+    engine: reference-torch
+  reward:
+    type: rule
+    onInvalidSample: drop_group
+  resources:
+    nodes: 1
+    gpusPerNode: 1
+    gpuClass: cpu
+    cpu: "8"
+    memory: 32Gi
+  parallelism:
+    dp: 1
+    tp: 1
+    pp: 1
+  run:
+    maxSteps: 100
+    seed: 42
+    globalBatchSize: 32
+    rolloutGroupSize: 16
+    maxResponseTokens: 64
+  checkpoint:
+    everySteps: 10
+    maxAgeSeconds: 60
+    retention: 5
+  policy:
+    maxRetries: 3
+    defaultCommTimeoutSeconds: 30
+    defaultRoundTimeoutSeconds: 300

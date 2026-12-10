@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>推理调度台 · TrainInfer</title>
+<style>
+:root{--bg:#0f172a;--card:#1e293b;--border:#334155;--text:#f1f5f9;--muted:#94a3b8;--accent:#38bdf8;--green:#22c55e;--red:#ef4444;--yellow:#f59e0b}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,sans-serif;margin:0;height:100vh;overflow:hidden}
+.app{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:auto 1fr;height:100vh}
+@media(max-width:900px){.app{grid-template-columns:1fr;grid-template-rows:auto 1fr 1fr}}
+
+/* 顶栏 */
+.topbar{grid-column:1/-1;padding:12px 20px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:16px;background:var(--card)}
+.topbar h1{font-size:16px;margin:0;white-space:nowrap}
+.topbar .nav{display:flex;gap:4px}
+.topbar .nav a{padding:5px 12px;border-radius:5px;font-size:12px;color:var(--muted);text-decoration:none;border:1px solid transparent}
+.topbar .nav a.active{color:var(--accent);border-color:var(--accent);background:#0ea5e911}
+.topbar .nav a:hover{color:var(--text)}
+.topbar .spacer{flex:1}
+.topbar .status{font-size:11px;color:var(--muted);display:flex;align-items:center;gap:6px}
+.topbar .status .dot{width:7px;height:7px;border-radius:50%;background:var(--green)}
+
+/* 左：聊天 */
+.chat-col{display:flex;flex-direction:column;border-right:1px solid var(--border);overflow:hidden}
+.chat-config{padding:10px 16px;border-bottom:1px solid var(--border);display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:var(--card)}
+.chat-config select,.chat-config input{padding:5px 10px;border-radius:5px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:12px}
+.chat-config select{min-width:160px}
+.chat-config label{font-size:11px;color:var(--muted);display:flex;align-items:center;gap:3px}
+.chat-messages{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:10px}
+.msg{max-width:88%;padding:10px 14px;border-radius:10px;font-size:13px;line-height:1.7;white-space:pre-wrap;word-break:break-word;position:relative}
+.msg.user{align-self:flex-end;background:#0ea5e918;border:1px solid #0ea5e933}
+.msg.assistant{align-self:flex-start;background:#334155;border:1px solid var(--border)}
+.msg .meta{font-size:10px;color:var(--muted);margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.msg .meta .tag{padding:1px 6px;border-radius:3px;font-weight:600}
+.tag-node{background:#22c55e22;color:#22c55e}
+.tag-time{background:#38bdf822;color:#38bdf8}
+.tag-tokens{background:#a78bfa22;color:#a78bfa}
+.chat-input{padding:12px 16px;border-top:1px solid var(--border);display:flex;gap:8px;background:var(--card)}
+.chat-input textarea{flex:1;padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:13px;resize:none;height:42px;font-family:inherit;line-height:1.4}
+.chat-input button{padding:10px 16px;border-radius:8px;border:none;background:#0ea5e9;color:#fff;cursor:pointer;font-size:13px;font-weight:600}
+.chat-input button:disabled{background:#334155;color:#64748b;cursor:not-allowed}
+
+/* 右：流向 + 记录 */
+.right-col{display:flex;flex-direction:column;overflow:hidden}
+
+/* 流向图 */
+.flow-section{padding:10px 16px;border-bottom:1px solid var(--border);flex:0 0 auto;max-height:45%}
+.flow-section h3{margin:0 0 6px;font-size:12px;color:var(--muted)}
+.flow-diagram{display:flex;flex-direction:column;align-items:center;gap:0}
+.flow-row{display:flex;align-items:center;justify-content:center;gap:12px;width:100%}
+.fn{border-radius:8px;padding:8px 10px;font-size:11px;text-align:center;transition:all .3s;min-width:0}
+.fn .fl{font-weight:600;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fn .fs{font-size:9px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fn-client{background:#0ea5e918;border:1px solid #0ea5e955;padding:6px 16px}
+.fn-gw{background:#7c3aed18;border:1px solid #7c3aed55;padding:6px 14px}
+.fn-node{background:#334155;border:1px solid var(--border);flex:1;max-width:120px}
+.fn-node.hit{box-shadow:0 0 12px rgba(34,197,94,.5);border-color:var(--green)}
+.fn-node.miss{opacity:.4}
+.flow-arrow{color:var(--muted);font-size:14px;margin:4px 0;text-align:center}
+.flow-arrow.active{color:var(--accent)}
+.flow-arrow.resp{color:var(--green)}
+
+/* 请求记录 */
+.trace-section{flex:1;overflow:hidden;display:flex;flex-direction:column;min-height:0}
+.trace-header{padding:10px 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between}
+.trace-header h3{margin:0;font-size:13px;color:var(--muted)}
+.trace-header .stats{display:flex;gap:12px;font-size:11px;color:var(--muted)}
+.trace-header .stats b{color:var(--text)}
+.trace-list{flex:1;overflow-y:auto;padding:8px 12px;display:flex;flex-direction:column;gap:6px}
+.ti{background:var(--bg);border:1px solid var(--border);border-radius:7px;padding:10px 12px;cursor:pointer;transition:border-color .15s}
+.ti:hover{border-color:#475569}
+.ti.open{border-color:var(--accent)}
+.ti-row{display:flex;align-items:center;gap:8px;font-size:12px}
+.ti-dot{width:7px;height:7px;border-radius:50%;flex-shrink:0}
+.ti-dot.ok{background:var(--green)}.ti-dot.fail{background:var(--red)}.ti-dot.run{background:var(--yellow);animation:pulse .8s infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.3}}
+.ti-model{font-weight:600;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ti-node{font-size:10px;color:var(--accent);background:#0ea5e918;padding:1px 5px;border-radius:3px}
+.ti-ms{font-size:10px;color:var(--muted);min-width:50px;text-align:right}
+.ti-detail{display:none;margin-top:8px;padding-top:8px;border-top:1px solid var(--border);font-size:11px}
+.ti.open .ti-detail{display:block}
+.ti-detail .df{display:flex;gap:6px;margin-bottom:3px}
+.ti-detail .dk{color:var(--muted);min-width:60px}
+.ti-detail .dv{color:var(--text);word-break:break-all}
+.ti-detail .resp-box{background:var(--card);border-radius:5px;padding:8px;margin-top:6px;max-height:100px;overflow-y:auto;font-family:monospace;font-size:11px;color:var(--muted);white-space:pre-wrap}
+.empty{color:var(--muted);text-align:center;padding:30px;font-size:12px}
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- 顶栏 -->
+  <div class="topbar">
+    <h1>训推一体化平台</h1>
+    <div class="nav">
+      <a href="/">工作台</a>
+      <a href="/models">模型部署</a>
+      <a href="/cluster">集群作业</a>
+      <a href="/benchmark">推理压测</a>
+      <a href="/model-chain">链路追踪</a>
+      <a href="/evaluation">模型评估</a>
+      <a href="/monitoring">节点监控</a>
+      <a href="/tidal">潮汐编排</a>
+      <a href="/inference" class="active">推理调度台</a>
+      <a href="/nodes">推理节点池</a>
+      <a href="/trace">流向追踪</a>
+    </div>
+    <div class="spacer"></div>
+    <div class="status"><div class="dot" id="gwDot"></div><span id="gwStatus">网关连接中...</span></div>
+  </div>
+
+  <!-- 左：聊天 -->
+  <div class="chat-col">
+    <div class="chat-config">
+      <select id="modelSel"><option value="">加载模型...</option></select>
+      <label><input type="checkbox" id="streamChk" checked> 流式</label>
+      <label>SLA <select id="slaSel" style="padding:3px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:11px">
+        <option value="">默认</option><option value="low-latency">低延迟</option><option value="throughput">吞吐</option>
+      </select></label>
+      <label><input type="checkbox" id="fp8Chk"> FP8</label>
+      <label>精度 <select id="dtypeSel" style="padding:3px 6px;border-radius:4px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:11px">
+        <option value="">不限</option><option value="fp8">FP8</option><option value="bf16">BF16</option><option value="fp16">FP16</option><option value="w8a8">W8A8</option><option value="int4">INT4</option>
+      </select></label>
+      <div style="flex:1"></div>
+      <button onclick="clearChat()" style="padding:4px 10px;border-radius:4px;border:1px solid var(--border);background:transparent;color:var(--muted);cursor:pointer;font-size:11px">清空</button>
+    </div>
+    <div class="chat-messages" id="msgs">
+      <div class="msg assistant">👋 选择模型，发送消息。右侧会实时显示请求流向和路由决策。</div>
+    </div>
+    <div class="chat-input">
+      <textarea id="inputBox" placeholder="输入消息… Enter 发送 / Shift+Enter 换行"></textarea>
+      <button id="sendBtn" onclick="send()">发送</button>
+    </div>
+  </div>
+
+  <!-- 右：流向 + 记录 -->
+  <div class="right-col">
+    <div class="flow-section">
+      <h3>🔀 请求流向（<span id="nodeCount">0</span> 节点）</h3>
+      <div class="flow-diagram">
+        <div class="fn fn-client"><div class="fl">👤 客户端</div></div>
+        <div class="flow-arrow" id="arrow1">↓</div>
+        <div class="fn fn-gw"><div class="fl">🔀 推理网关</div><div class="fs">加权路由 · 探活 · Failover</div></div>
+        <div class="flow-arrow" id="arrow2">↓</div>
+        <div class="flow-row" id="nodeRow"></div>
+      </div>
+    </div>
+    <div class="trace-section">
+      <div class="trace-header">
+        <h3>📋 请求记录</h3>
+        <div class="stats">
+          <span>总 <b id="stT">0</b></span>
+          <span>✓ <b id="stOk" style="color:var(--green)">0</b></span>
+          <span>✗ <b id="stFail" style="color:var(--red)">0</b></span>
+          <span>avg <b id="stAvg">-</b></span>
+        </div>
+      </div>
+      <div class="trace-list" id="traceList">
+        <div class="empty">发送请求后这里显示完整链路</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const $=s=>document.querySelector(s);
+let nodes=[], traces=[], stats={t:0,ok:0,fail:0,times:[]};
+
+// 从 sessionStorage 恢复
+try{
+  const saved=sessionStorage.getItem('ti_traces');
+  if(saved){traces=JSON.parse(saved);stats={t:traces.length,ok:traces.filter(t=>t.status==='ok').length,fail:traces.filter(t=>t.status==='fail').length,times:traces.filter(t=>t.status==='ok').map(t=>t.ms)};}
+  const msgs=sessionStorage.getItem('ti_msgs');
+  if(msgs) document.querySelector('#msgs').innerHTML=msgs;
+}catch(e){}
+
+// ---- 初始化 ----
+async function init(){
+  try{
+    const r=await fetch('/api/inference-nodes');
+    if(r.ok){$('#gwDot').style.background='var(--green)';$('#gwStatus').textContent='网关在线';}
+    else throw new Error();
+  }catch(e){$('#gwDot').style.background='var(--red)';$('#gwStatus').textContent='网关离线';}
+  loadNodes(); loadModels();
+}
+
+async function loadNodes(){
+  try{
+    const r=await fetch('/api/inference-nodes');
+    const d=await r.json(); nodes=d.nodes||[];
+    $('#nodeCount').textContent=nodes.length;
+    renderFlowNodes();
+  }catch(e){}
+}
+
+async function loadModels(){
+  try{
+    const r=await fetch('/v1/models');
+    const d=await r.json();
+    const models=(d.data||[]).map(m=>m.id);
+    $('#modelSel').innerHTML=models.length?models.map(m=>`<option value="${m}">${m}</option>`).join(''):'<option value="">无模型</option>';
+  }catch(e){$('#modelSel').innerHTML='<option value="">网关不可达</option>';}
+}
+
+// ---- 动态渲染节点 ----
+function renderFlowNodes(){
+  const container=$('#nodeRow');
+  container.innerHTML='';
+  if(!nodes.length){container.innerHTML='<div style="color:var(--muted);font-size:11px;padding:12px">暂无注册节点</div>';return;}
+  nodes.forEach((nd,i)=>{
+    const el=document.createElement('div');
+    el.className='fn fn-node';
+    el.id='fn-node-'+i;
+    el.innerHTML=`<div class="fl">${nd.id.replace('node-','')}</div><div class="fs">${nd.servedModel}</div>`;
+    if(nd.status!=='ready') el.classList.add('miss');
+    container.appendChild(el);
+  });
+}
+
+function highlightNode(nodeIdx, success){
+  document.querySelectorAll('.fn-node').forEach(el=>el.classList.remove('hit'));
+  const a2=$('#arrow2');
+  a2.classList.add('active');
+  setTimeout(()=>{
+    a2.classList.remove('active');
+    a2.classList.add('resp');
+    const el=$('#fn-node-'+nodeIdx);
+    if(el) el.classList.add('hit');
+    setTimeout(()=>{
+      a2.classList.remove('resp');
+      if(el) el.classList.remove('hit');
+    },1000);
+  },400);
+}
+
+// ---- 聊天 ----
+function addMsg(role,content,metaHtml){
+  const d=document.createElement('div');d.className=`msg ${role}`;d.textContent=content;
+  if(metaHtml){const m=document.createElement('div');m.className='meta';m.innerHTML=metaHtml;d.appendChild(m);}
+  $('#msgs').appendChild(d);$('#msgs').scrollTop=$('#msgs').scrollHeight;return d;
+}
+function clearChat(){$('#msgs').innerHTML='<div class="msg assistant">👋 已清空。</div>';traces=[];stats={t:0,ok:0,fail:0,times:[]};updStats();renderTraces();saveTraces();saveMsgs();}
+function saveMsgs(){try{sessionStorage.setItem('ti_msgs',$('#msgs').innerHTML);}catch(e){}}
+
+async function send(){
+  const input=$('#inputBox'), text=input.value.trim();
+  if(!text)return;
+  const model=$('#modelSel').value;
+  if(!model||model==='无模型'||model==='网关不可达'){addMsg('assistant','⚠️ 请选择一个有效模型');return;}
+  input.value='';$('#sendBtn').disabled=true;
+  addMsg('user',text);
+
+  try{
+    const isStream=$('#streamChk').checked;
+    const body={model,messages:[{role:'user',content:text}],stream:false,max_tokens:512};
+    const headers={'Content-Type':'application/json'};
+    const slaVal=$('#slaSel').value;
+    const dtypeVal=$('#dtypeSel').value;
+    if(slaVal) headers['X-TrainInfer-SLA']=slaVal;
+    if($('#fp8Chk').checked) headers['X-TrainInfer-Require-FP8']='true';
+    if(dtypeVal) headers['X-TrainInfer-Require-Dtype']=dtypeVal;
+
+    const t0=performance.now();
+    const reqId=Math.random().toString(36).slice(2,10);
+
+    // 路由预览（非阻塞）
+    let predNode='?',predReason='';
+    try{
+      const pr=await fetch('/api/route/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model,sla:slaVal,requireDtype:dtypeVal})});
+      const pd=await pr.json();
+      predNode=pd.decision?.selectedId||'?';predReason=pd.decision?.reason||'';
+    }catch(e){}
+    const nodeIdx=nodes.findIndex(n=>n.id===predNode);
+
+    // 发送请求
+    body.stream = isStream; // use the checkbox value now
+    const resp=await fetch('/v1/chat/completions',{method:'POST',headers,body:JSON.stringify(body)});
+    if(!resp.ok){
+      const errText=await resp.text();
+      throw new Error(`HTTP ${resp.status}: ${errText.slice(0,200)}`);
+    }
+    const nodeName=resp.headers.get('X-TrainInfer-Node')||'?';
+    const ms=Math.round(performance.now()-t0);
+    if(nodeIdx>=0) highlightNode(nodeIdx,true);
+
+    if(isStream && resp.headers.get('content-type')?.includes('text/event-stream')){
+      // 流式：逐token显示
+      const msgDiv=addMsg('assistant','');
+      const textNode=document.createTextNode('');
+      msgDiv.insertBefore(textNode, msgDiv.firstChild);
+      const reader=resp.body.getReader(),dec=new TextDecoder();
+      let full='',tokens=0;
+      while(true){
+        const{done,value}=await reader.read();
+        if(done)break;
+        const chunk=dec.decode(value,{stream:true});
+        for(const line of chunk.split('\n')){
+          if(!line.startsWith('data: ')||line.includes('[DONE]'))continue;
+          try{
+            const j=JSON.parse(line.slice(6));
+            const d=j.choices?.[0]?.delta?.content;
+            if(d){full+=d;textNode.textContent=full;}
+            if(j.usage?.completion_tokens)tokens=j.usage.completion_tokens;
+          }catch(e){}
+        }
+        $('#msgs').scrollTop=$('#msgs').scrollHeight;
+      }
+      const finalMs=Math.round(performance.now()-t0);
+      const m=document.createElement('div');m.className='meta';
+      m.innerHTML=`<span class="tag tag-node">${nodeName}</span><span class="tag tag-time">${finalMs}ms</span>${tokens?`<span class="tag tag-tokens">${tokens} tokens</span>`:''}`;
+      msgDiv.appendChild(m);
+      addTrace({reqId,model,node:nodeName,reason:predReason,ms:finalMs,status:'ok',time:new Date().toLocaleTimeString(),tokens:tokens?`${tokens} tokens`:'',resp:full.slice(0,400)});
+    }else{
+      // 非流式
+      const data=await resp.json();
+      const content=data.choices?.[0]?.message?.content||JSON.stringify(data);
+      const u=data.usage;
+      addMsg('assistant',content,`<span class="tag tag-node">${nodeName}</span><span class="tag tag-time">${ms}ms</span>${u?`<span class="tag tag-tokens">${u.completion_tokens} tokens</span>`:''}`);
+      addTrace({reqId,model,node:nodeName,reason:predReason,ms,status:'ok',time:new Date().toLocaleTimeString(),tokens:u?`${u.prompt_tokens}p+${u.completion_tokens}c`:'',resp:content.slice(0,400)});
+    }
+  }catch(e){
+    addMsg('assistant',`❌ ${e.message}`);
+  }
+  $('#sendBtn').disabled=false;
+  saveMsgs();
+}
+
+// ---- 追踪记录 ----
+function saveTraces(){try{sessionStorage.setItem('ti_traces',JSON.stringify(traces.slice(0,50)));}catch(e){}}
+function addTrace(t){
+  traces.unshift(t);if(traces.length>100)traces.length=100;
+  stats.t++;if(t.status==='ok'){stats.ok++;stats.times.push(t.ms);}else stats.fail++;
+  updStats();renderTraces();saveTraces();
+}
+function updStats(){
+  $('#stT').textContent=stats.t;$('#stOk').textContent=stats.ok;$('#stFail').textContent=stats.fail;
+  $('#stAvg').textContent=stats.times.length?Math.round(stats.times.reduce((a,b)=>a+b,0)/stats.times.length)+'ms':'-';
+}
+function renderTraces(){
+  const el=$('#traceList');
+  if(!traces.length){el.innerHTML='<div class="empty">发送请求后这里显示完整链路</div>';return;}
+  el.innerHTML=traces.map((t,i)=>`
+    <div class="ti ${t.open?'open':''}" onclick="traces[${i}].open=!traces[${i}].open;renderTraces()">
+      <div class="ti-row">
+        <div class="ti-dot ${t.status==='ok'?'ok':t.status==='fail'?'fail':'run'}"></div>
+        <span class="ti-model">${t.model}</span>
+        <span class="ti-node">${t.node||'?'}</span>
+        <span class="ti-ms">${t.ms}ms${t.ttft?` (ft ${t.ttft})`:''}</span>
+      </div>
+      <div class="ti-detail">
+        <div class="df"><span class="dk">节点</span><span class="dv">${t.node} (${nodes.find(n=>n.id===t.node)?.endpoint||''})</span></div>
+        <div class="df"><span class="dk">路由</span><span class="dv">${t.reason||'-'}</span></div>
+        ${t.tokens?`<div class="df"><span class="dk">Tokens</span><span class="dv">${t.tokens}</span></div>`:''}
+        ${t.ttft?`<div class="df"><span class="dk">首Token</span><span class="dv">${t.ttft}ms</span></div>`:''}
+        <div class="df"><span class="dk">时间</span><span class="dv">${t.time}</span></div>
+        ${t.resp?`<div class="resp-box">${esc(t.resp)}</div>`:''}
+        ${t.err?`<div class="resp-box" style="color:var(--red)">${esc(t.err)}</div>`:''}
+      </div>
+    </div>`).join('');
+}
+function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+
+// ---- 事件 ----
+$('#inputBox').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send();}});
+window.addEventListener('resize',()=>{});
+init();renderTraces();updStats();setInterval(loadNodes,10000);
+</script>
+</body>
+</html>

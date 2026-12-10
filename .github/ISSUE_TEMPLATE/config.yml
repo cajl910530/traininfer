@@ -1,0 +1,22 @@
+# Issue 模板配置：禁用空白 Issue，引导到对应表单。
+blank_issues_enabled: false
+
+contact_links:
+  - name: 💬  Discussions（使用讨论 / 方案交流）
+    url: https://github.com/cajl910530/<REPO>/discussions
+    about: >-
+      开放性问题、设计方案讨论、经验分享请走 Discussions。
+      注意：Discussions 需要在仓库 Settings → General → Features 中手动启用；
+      若链接尚未生效，说明该功能还未开启，可先开一个普通 Issue。
+
+  - name: 🔒  安全漏洞报告（请勿开公开 Issue）
+    url: https://github.com/cajl910530/<REPO>/security/advisories/new
+    about: >-
+      安全漏洞请通过 GitHub Security Advisory 私有提交，不要开公开 Issue。
+      流程与处理预期见 SECURITY.md。仓库名最终确定前，此链接中的 <REPO> 为占位符。
+
+  - name: 📖  文档（规格与设计）
+    url: https://github.com/cajl910530/<REPO>/tree/main/docs
+    about: >-
+      权威规格见 docs/SPEC-IMPLEMENTATION-v1.2.md 与 docs/DESIGN-DETAIL-v1.1.md。
+      实现与规格冲突时以规格为准。

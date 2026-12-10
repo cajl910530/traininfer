@@ -1,0 +1,19 @@
+# 仓库根构建上下文（-f <dir>/Dockerfile .）使用。
+.git
+.gitignore
+.github
+__pycache__
+*.pyc
+.pytest_cache
+tmp/
+ops/
+docs/
+*.md
+tests/
+operator/__pycache__
+worker/__pycache__
+worker/checkpoint/__pycache__
+worker/reward/__pycache__
+worker/rollout/__pycache__
+worker/sync/__pycache__
+worker/train/__pycache__

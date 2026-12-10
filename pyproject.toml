@@ -1,0 +1,136 @@
+# 训推一体化平台（train-infer-platform）Python 配置唯一入口。
+#
+# 约定与 vLLM / Ray 一致：所有 Python 工具配置（ruff / pytest / mypy /
+# coverage）集中在本文件，不另建 ruff.toml 等分散配置。
+#
+# 依赖说明（按源码实际 import 扫描得出，勿凭印象添加）：
+#   - console/ 为纯标准库（http.server + urllib），零第三方依赖。
+#   - worker/、scripts/ 硬依赖 torch、pyyaml、grpcio、protobuf。
+#   - tests/ 额外用 jsonschema、kubernetes、numpy。
+# torch 走 CPU 索引安装（见 CI），CUDA/verl 等重型依赖放可选 extras。
+#
+# 仓库尚未 pip install -e（以 sys.path + conftest.py 方式运行），
+# 故 [tool.hatch.build.targets.wheel] 仅用于满足 `pip install -e .`，
+# 不发布 wheel。
+
+[project]
+name = "traininfer"
+version = "0.1.0"
+description = "训推一体化平台：Kubernetes 上的潮汐调度训练 + vLLM 推理闭环（Go operator + Python worker/console）"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+# 运行时硬依赖：worker/（torch、pyyaml、grpcio、protobuf）与
+# tests/（jsonschema、kubernetes、numpy）实际 import 的全部第三方包。
+# console/ 与 contracts/codegen/ 为纯标准库。
+dependencies = [
+    "torch>=2.2",
+    "pyyaml>=6.0",
+    "grpcio>=1.60",
+    "protobuf>=4.25",
+    "jsonschema>=4.21",
+    "kubernetes>=29.0",
+    "numpy>=1.26",
+]
+
+[project.optional-dependencies]
+# 开发工具：测试 + 静态检查（make lint / pre-commit / CI lint job 使用）。
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.4",
+    "mypy>=1.10",
+    "coverage>=7.4",
+]
+# GPU/CUDA 训练与推理运行时：torch 由 CI 以 CPU 索引单独安装，
+# 本 extra 供真实 GPU 环境 `pip install ".[gpu]"` 使用。
+gpu = [
+    "torch>=2.2",
+    "vllm>=0.4",
+    "verl>=0.5",
+]
+
+[tool.hatch.build.targets.wheel]
+# 仅满足 `pip install -e ".[dev]"`（CI 与 install-lint 使用）；
+# 不发布 wheel，运行时经 sys.path 直接导入 console/ worker/ scripts/。
+include = ["worker", "console", "scripts"]
+
+[tool.ruff]
+line-length = 88
+target-version = "py311"
+src = ["."]
+# 生成代码（protobuf 桩、go:generate 产物）与缓存/构建目录一律排除。
+exclude = [
+    ".git",
+    ".ruff_cache",
+    ".pytest_cache",
+    ".mypy_cache",
+    "__pycache__",
+    "build",
+    "dist",
+    "tmp",
+    "results",
+    "contracts/gen",
+    "operator/gen",
+    "deploy",
+]
+
+[tool.ruff.lint]
+# 渐进式规则集（存量代码库，避免首日数百条噪音）：
+#   E9/F63/F7/F82/F401/F841 — 语法/未定义名/未用导入/未用变量等真实缺陷；
+#   B  — bugbear（常见 bug 模式）；
+#   I  — import 排序（isort）。
+# 后续可逐步收紧到 E、W、UP、SIM、ISC、C4（vLLM/Ray 风格），
+# 每收紧一档应一次性修复或按文件豁免，不长期挂 noqa。
+select = ["E9", "F63", "F7", "F82", "F401", "F841", "B", "I"]
+
+[tool.ruff.lint.per-file-ignores]
+"__init__.py" = ["F401"]  # 包级重导出（worker/__init__.py 等）允许未用导入。
+"tests/**" = ["B011"]     # 测试中 assert False 属常规写法。
+# B905（zip 缺 strict=）：console/server.py 的 Prometheus 导出与
+# scripts/gpu/ 基准脚本中 zip 语义上就是同长序列，且 Python 3.10+
+# 才支持 strict=；存量代码不满足该要求，先整体豁免，后续收紧时再补。
+"console/server.py" = ["B905"]
+"scripts/**" = ["B905"]
+
+[tool.ruff.format]
+docstring-code-format = true
+
+[tool.pytest.ini_options]
+# 注意：根 conftest.py 已注册 `kind` marker 并把仓库根与 contracts/gen/py
+# 插入 sys.path；此处不重复 sys.path 注入（pythonpath 会覆盖 conftest 的
+# 插入顺序），仅保留测试发现与 marker 严格模式。
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "--strict-markers"
+markers = [
+    "kind: 真集群 kind 控制面闭环（tidal-controller 2→5 扩缩容）；无 docker/kind 时自动 SKIP。用 `pytest -m kind` 运行。",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["worker", "console", "scripts"]
+omit = [
+    "*/tests/*",
+    "*/__pycache__/*",
+    "contracts/gen/*",
+    "operator/gen/*",
+]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+exclude_lines = [
+    "pragma: no cover",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
+    "if TYPE_CHECKING:",
+]
+
+[tool.mypy]
+# 宽松基线：存量代码类型标注很少（console/server.py 约 3650 行无返回标注），
+# 先保证可运行、不阻塞；mypy 为 opt-in（make lint 不强制，后续逐目录收紧）。
+python_version = "3.11"
+ignore_missing_imports = true
+check_untyped_defs = false
+warn_unused_ignores = false
+no_implicit_optional = true

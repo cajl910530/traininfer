@@ -1,0 +1,448 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>请求流向追踪 · TrainInfer</title>
+<style>
+:root{--bg:#0f172a;--card:#1e293b;--border:#334155;--text:#f1f5f9;--muted:#94a3b8;--accent:#38bdf8;--green:#22c55e;--red:#ef4444;--yellow:#f59e0b}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,sans-serif;margin:0}
+.container{max-width:1400px;margin:0 auto;padding:20px}
+h1{font-size:20px;margin:0 0 4px}
+.subtitle{color:var(--muted);font-size:12px;margin-bottom:16px}
+
+.layout{display:grid;grid-template-columns:1fr 380px;gap:16px}
+@media(max-width:1000px){.layout{grid-template-columns:1fr}}
+
+/* 左侧：流程图 */
+.flow-panel{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:20px;min-height:500px}
+.flow-canvas{position:relative;width:100%;height:420px}
+.flow-node{position:absolute;border-radius:10px;padding:10px 14px;font-size:12px;text-align:center;transition:all .3s}
+.flow-node .label{font-weight:600;margin-bottom:2px}
+.flow-node .sub{font-size:10px;color:var(--muted)}
+.flow-client{left:50%;top:10px;transform:translateX(-50%);background:#0ea5e922;border:1px solid #0ea5e9;width:160px}
+.flow-gateway{left:50%;top:120px;transform:translateX(-50%);background:#7c3aed22;border:1px solid #7c3aed;width:200px}
+.flow-vllm{top:260px;width:170px}
+.flow-vllm.n1{left:10%}
+.flow-vllm.n2{right:10%}
+.flow-vllm.active{box-shadow:0 0 20px rgba(34,197,94,.4);border-color:var(--green)}
+.flow-vllm.inactive{opacity:.4}
+
+/* 动画粒子 */
+.particle{position:absolute;width:8px;height:8px;border-radius:50%;pointer-events:none;z-index:10}
+.particle.request{background:var(--accent);box-shadow:0 0 8px var(--accent)}
+.particle.response{background:var(--green);box-shadow:0 0 8px var(--green)}
+.particle.fail{background:var(--red);box-shadow:0 0 8px var(--red)}
+
+/* SVG 连线 */
+.flow-svg{position:absolute;inset:0;pointer-events:none}
+.flow-line{stroke:var(--border);stroke-width:2;fill:none;transition:stroke .3s}
+.flow-line.active{stroke:var(--accent);stroke-width:2.5}
+.flow-line.response-active{stroke:var(--green);stroke-width:2.5}
+
+/* 右侧：请求日志 */
+.log-panel{display:flex;flex-direction:column;gap:12px;max-height:calc(100vh - 120px)}
+.log-header{display:flex;align-items:center;justify-content:space-between}
+.log-header h3{margin:0;font-size:14px}
+.log-header .controls{display:flex;gap:6px}
+.log-header button{padding:4px 10px;border-radius:5px;border:1px solid var(--border);background:var(--card);color:var(--muted);cursor:pointer;font-size:11px}
+.log-header button:hover{border-color:var(--accent);color:var(--accent)}
+
+.trace-list{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:8px;max-height:calc(100vh - 200px)}
+.trace-item{background:var(--card);border:1px solid var(--border);border-radius:8px;padding:12px;cursor:pointer;transition:border-color .2s}
+.trace-item:hover{border-color:#475569}
+.trace-item.expanded{border-color:var(--accent)}
+.trace-top{display:flex;align-items:center;gap:8px;font-size:12px}
+.trace-status{width:8px;height:8px;border-radius:50%;flex-shrink:0}
+.trace-status.ok{background:var(--green)}
+.trace-status.fail{background:var(--red)}
+.trace-status.pending{background:var(--yellow);animation:pulse 1s infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.4}}
+.trace-model{font-weight:600;flex:1}
+.trace-node{font-size:11px;color:var(--accent);background:#0ea5e922;padding:1px 6px;border-radius:3px}
+.trace-time{font-size:11px;color:var(--muted)}
+.trace-detail{display:none;margin-top:10px;padding-top:10px;border-top:1px solid var(--border);font-size:11px}
+.trace-item.expanded .trace-detail{display:block}
+.trace-detail .field{display:flex;gap:8px;margin-bottom:4px}
+.trace-detail .field .key{color:var(--muted);min-width:70px}
+.trace-detail .field .val{color:var(--text);word-break:break-all}
+.trace-detail .response-preview{background:var(--bg);border-radius:5px;padding:8px;margin-top:6px;max-height:120px;overflow-y:auto;font-family:monospace;font-size:11px;color:var(--muted);white-space:pre-wrap}
+
+/* 统计条 */
+.stats-bar{display:flex;gap:16px;margin-bottom:16px;flex-wrap:wrap}
+.stat-chip{background:var(--card);border:1px solid var(--border);border-radius:6px;padding:8px 14px;font-size:12px;display:flex;align-items:center;gap:6px}
+.stat-chip .num{font-weight:700;font-size:16px}
+.stat-chip .lbl{color:var(--muted)}
+
+/* 空状态 */
+.empty-state{text-align:center;padding:40px;color:var(--muted);font-size:13px}
+</style>
+</head>
+<body>
+<header class="topbar" style="background:#1e293b;padding:10px 20px;display:flex;align-items:center;gap:16px;border-bottom:1px solid #334155">
+  <span class="brand" style="font-size:15px;font-weight:700;color:#f1f5f9">训推一体化平台</span>
+  <nav style="display:flex;gap:8px;align-items:center">
+    <a href="/" style="padding:5px 12px;border-radius:5px;font-size:12px;color:#94a3b8;text-decoration:none;border:1px solid transparent">工作台</a>
+    <a href="/models" style="padding:5px 12px;border-radius:5px;font-size:12px;color:#94a3b8;text-decoration:none;border:1px solid transparent">模型部署</a>
+    <a href="/cluster" style="padding:5px 12px;border-radius:5px;font-size:12px;color:#94a3b8;text-decoration:none;border:1px solid transparent">集群作业</a>
+    <a href="/benchmark" style="padding:5px 12px;border-radius:5px;font-size:12px;color:#94a3b8;text-decoration:none;border:1px solid transparent">推理压测</a>
+    <a href="/model-chain" style="padding:5px 12px;border-radius:5px;font-size:12px;color:#94a3b8;text-decoration:none;border:1px solid transparent">链路追踪</a>
+    <a href="/evaluation" style="padding:5px 12px;border-radius:5px;font-size:12px;color:#94a3b8;text-decoration:none;border:1px solid transparent">模型评估</a>
+    <a href="/monitoring" style="padding:5px 12px;border-radius:5px;font-size:12px;color:#94a3b8;text-decoration:none;border:1px solid transparent">节点监控</a>
+    <a href="/tidal" style="padding:5px 12px;border-radius:5px;font-size:12px;color:#94a3b8;text-decoration:none;border:1px solid transparent">潮汐编排</a>
+    <a href="/inference" style="padding:5px 12px;border-radius:5px;font-size:12px;color:#94a3b8;text-decoration:none;border:1px solid transparent">推理调度台</a>
+    <a href="/nodes" style="padding:5px 12px;border-radius:5px;font-size:12px;color:#94a3b8;text-decoration:none;border:1px solid transparent">推理节点池</a>
+    <a href="/trace" style="padding:5px 12px;border-radius:5px;font-size:12px;color:#38bdf8;text-decoration:none;border:1px solid #38bdf8;background:#0ea5e911">流向追踪</a>
+  </nav>
+</header>
+<div class="container">
+  <h1>请求流向追踪</h1>
+  <p class="subtitle">实时可视化：每个推理请求从入口 → 网关路由 → vLLM 节点 → 返回的完整路径</p>
+
+  <div class="stats-bar" id="statsBar">
+    <div class="stat-chip"><span class="num" id="stTotal">0</span><span class="lbl">总请求</span></div>
+    <div class="stat-chip"><span class="num" id="stOk" style="color:var(--green)">0</span><span class="lbl">成功</span></div>
+    <div class="stat-chip"><span class="num" id="stFail" style="color:var(--red)">0</span><span class="lbl">失败</span></div>
+    <div class="stat-chip"><span class="num" id="stAvg" style="color:var(--accent)">-</span><span class="lbl">平均耗时</span></div>
+  </div>
+
+  <div class="layout">
+    <!-- 左：流向图 -->
+    <div class="flow-panel">
+      <div class="flow-canvas" id="flowCanvas">
+        <svg class="flow-svg" id="flowSvg">
+          <path class="flow-line" id="line1" d=""/>
+          <path class="flow-line" id="line2" d=""/>
+        </svg>
+        <div class="flow-node flow-client">
+          <div class="label">👤 客户端</div>
+          <div class="sub">业务方请求</div>
+        </div>
+        <div class="flow-node flow-gateway">
+          <div class="label">🔀 推理网关</div>
+          <div class="sub">路由决策 · 负载均衡 · failover</div>
+        </div>
+        <div class="flow-node flow-vllm n1" id="vllmNode1">
+          <div class="label" id="vllmName1">vLLM 节点 1</div>
+          <div class="sub" id="vllmSub1">-</div>
+        </div>
+        <div class="flow-node flow-vllm n2" id="vllmNode2">
+          <div class="label" id="vllmName2">vLLM 节点 2</div>
+          <div class="sub" id="vllmSub2">-</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 右：请求日志 -->
+    <div class="log-panel">
+      <div class="log-header">
+        <h3>📋 请求记录</h3>
+        <div class="controls">
+          <button onclick="clearTraces()">清空</button>
+          <button onclick="toggleAutoScroll()" id="autoScrollBtn">自动滚动 ✓</button>
+        </div>
+      </div>
+      <div class="trace-list" id="traceList">
+        <div class="empty-state">发送推理请求后，这里会实时显示每个请求的流向和结果</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const GATEWAY = 'http://127.0.0.1:8091';
+
+let traces = [];
+let stats = {total: 0, ok: 0, fail: 0, times: []};
+let autoScroll = true;
+let nodes = [];
+
+// ---- 初始化：加载节点信息 ----
+async function loadNodes() {
+  try {
+    const r = await fetch(`${GATEWAY}/api/inference-nodes`);
+    const data = await r.json();
+    nodes = data.nodes || [];
+    renderFlowNodes();
+  } catch(e) {}
+}
+
+function renderFlowNodes() {
+  const n1 = $('#vllmNode1'), n2 = $('#vllmNode2');
+  if (nodes[0]) {
+    $('#vllmName1').textContent = nodes[0].id;
+    $('#vllmSub1').textContent = `${nodes[0].servedModel} · ${nodes[0].status}`;
+    n1.classList.toggle('inactive', nodes[0].status !== 'ready');
+  }
+  if (nodes[1]) {
+    $('#vllmName2').textContent = nodes[1].id;
+    $('#vllmSub2').textContent = `${nodes[1].servedModel} · ${nodes[1].status}`;
+    n2.classList.toggle('inactive', nodes[1].status !== 'ready');
+  }
+  drawLines();
+}
+
+function drawLines() {
+  const canvas = $('#flowCanvas');
+  const rect = canvas.getBoundingClientRect();
+  // 客户端 → 网关
+  const line1 = $('#line1');
+  line1.setAttribute('d', `M ${rect.width/2} 55 L ${rect.width/2} 120`);
+  // 网关 → 节点1
+  const line2 = $('#line2');
+  const n1 = $('#vllmNode1');
+  const n1Rect = n1.getBoundingClientRect();
+  const canvasRect = canvas.getBoundingClientRect();
+  const x1 = n1Rect.left - canvasRect.left + n1Rect.width/2;
+  const y1 = n1Rect.top - canvasRect.top;
+  line2.setAttribute('d', `M ${rect.width/2} 165 C ${rect.width/2} 200, ${x1} 220, ${x1} ${y1}`);
+}
+
+// ---- 动画：请求粒子 ----
+function animateRequest(nodeIndex) {
+  const canvas = $('#flowCanvas');
+  const rect = canvas.getBoundingClientRect();
+
+  // 粒子1: 客户端 → 网关
+  spawnParticle(rect.width/2, 50, rect.width/2, 120, 'request', 600);
+
+  setTimeout(() => {
+    // 粒子2: 网关 → 节点
+    const nodeEl = nodeIndex === 0 ? $('#vllmNode1') : $('#vllmNode2');
+    const nodeRect = nodeEl.getBoundingClientRect();
+    const canvasRect = canvas.getBoundingClientRect();
+    const tx = nodeRect.left - canvasRect.left + nodeRect.width/2;
+    const ty = nodeRect.top - canvasRect.top;
+    spawnParticle(rect.width/2, 165, tx, ty, 'request', 500);
+
+    // 高亮节点
+    nodeEl.classList.add('active');
+    setTimeout(() => nodeEl.classList.remove('active'), 1500);
+
+    setTimeout(() => {
+      // 粒子3: 节点 → 客户端 (响应)
+      spawnParticle(tx, ty, rect.width/2, 50, 'response', 500);
+    }, 300);
+  }, 600);
+}
+
+function spawnParticle(x1, y1, x2, y2, type, duration) {
+  const canvas = $('#flowCanvas');
+  const p = document.createElement('div');
+  p.className = `particle ${type}`;
+  p.style.left = x1 + 'px';
+  p.style.top = y1 + 'px';
+  canvas.appendChild(p);
+
+  const start = performance.now();
+  function move(now) {
+    const t = Math.min((now - start) / duration, 1);
+    const ease = t < 0.5 ? 2*t*t : -1+(4-2*t)*t;
+    p.style.left = (x1 + (x2-x1)*ease) + 'px';
+    p.style.top = (y1 + (y2-y1)*ease) + 'px';
+    p.style.opacity = 1 - t*0.3;
+    if (t < 1) requestAnimationFrame(move);
+    else p.remove();
+  }
+  requestAnimationFrame(move);
+}
+
+// ---- 追踪记录 ----
+function addTrace(trace) {
+  traces.unshift(trace);
+  if (traces.length > 200) traces = traces.slice(0, 200);
+
+  stats.total++;
+  if (trace.status === 'ok') { stats.ok++; stats.times.push(trace.duration); }
+  else stats.fail++;
+  updateStats();
+  renderTraces();
+
+  if (autoScroll) {
+    $('#traceList').scrollTop = 0;
+  }
+}
+
+function updateStats() {
+  $('#stTotal').textContent = stats.total;
+  $('#stOk').textContent = stats.ok;
+  $('#stFail').textContent = stats.fail;
+  const avg = stats.times.length ? (stats.times.reduce((a,b)=>a+b,0)/stats.times.length).toFixed(0) + 'ms' : '-';
+  $('#stAvg').textContent = avg;
+}
+
+function renderTraces() {
+  const list = $('#traceList');
+  if (!traces.length) {
+    list.innerHTML = '<div class="empty-state">发送推理请求后，这里会实时显示每个请求的流向和结果</div>';
+    return;
+  }
+  list.innerHTML = traces.map((t, i) => `
+    <div class="trace-item ${t.expanded ? 'expanded' : ''}" onclick="toggleTrace(${i})">
+      <div class="trace-top">
+        <div class="trace-status ${t.status}"></div>
+        <span class="trace-model">${t.model}</span>
+        <span class="trace-node">${t.node || '?'}</span>
+        <span class="trace-time">${t.duration}ms</span>
+      </div>
+      <div class="trace-detail">
+        <div class="field"><span class="key">请求 ID</span><span class="val">${t.requestId || '-'}</span></div>
+        <div class="field"><span class="key">路由原因</span><span class="val">${t.reason || '-'}</span></div>
+        <div class="field"><span class="key">节点端点</span><span class="val">${t.endpoint || '-'}</span></div>
+        <div class="field"><span class="key">Tokens</span><span class="val">${t.tokens || '-'}</span></div>
+        <div class="field"><span class="key">时间</span><span class="val">${t.time}</span></div>
+        ${t.response ? `<div class="response-preview">${escapeHtml(t.response)}</div>` : ''}
+        ${t.error ? `<div class="response-preview" style="color:var(--red)">${escapeHtml(t.error)}</div>` : ''}
+      </div>
+    </div>
+  `).join('');
+}
+
+function toggleTrace(i) {
+  traces[i].expanded = !traces[i].expanded;
+  renderTraces();
+}
+
+function clearTraces() {
+  traces = [];
+  stats = {total:0, ok:0, fail:0, times:[]};
+  updateStats();
+  renderTraces();
+}
+
+function toggleAutoScroll() {
+  autoScroll = !autoScroll;
+  $('#autoScrollBtn').textContent = autoScroll ? '自动滚动 ✓' : '自动滚动 ✗';
+}
+
+function escapeHtml(s) {
+  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+// ---- 拦截 fetch 追踪请求 ----
+const originalFetch = window.fetch;
+window.fetch = async function(...args) {
+  const url = typeof args[0] === 'string' ? args[0] : args[0]?.url || '';
+
+  // 只追踪发往网关的推理请求
+  if (!url.includes('/v1/chat/completions') || !url.includes(GATEWAY.split('//')[1] || '8091')) {
+    return originalFetch.apply(this, args);
+  }
+
+  const reqBody = args[1]?.body ? JSON.parse(args[1].body) : {};
+  const model = reqBody.model || '?';
+  const isStream = reqBody.stream || false;
+  const startTime = performance.now();
+  const requestId = Math.random().toString(36).slice(2, 10);
+
+  // 先路由预览确定会去哪个节点
+  let predictedNode = '?', predictedReason = '';
+  try {
+    const pr = await originalFetch(`${GATEWAY}/api/route/preview`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({model, sla: args[1]?.headers?.['X-TrainInfer-SLA'] || ''})
+    });
+    const prData = await pr.json();
+    predictedNode = prData.decision?.selectedId || '?';
+    predictedReason = prData.decision?.reason || '';
+  } catch(e) {}
+
+  // 找到节点索引用于动画
+  const nodeIdx = nodes.findIndex(n => n.id === predictedNode);
+  animateRequest(nodeIdx >= 0 ? nodeIdx : 0);
+
+  // 实际请求
+  const t0 = performance.now();
+  let response, responseText = '', tokenInfo = '';
+
+  try {
+    response = await originalFetch.apply(this, args);
+    const nodeName = response.headers.get('X-TrainInfer-Node') || predictedNode;
+
+    if (isStream) {
+      // 流式：clone 读取内容
+      const cloned = response.clone();
+      const reader = cloned.body.getReader();
+      const decoder = new TextDecoder();
+      let fullText = '';
+      let completionTokens = 0;
+
+      // 重新构造 response（因为 body 已被读取）
+      const { readable, writable } = new TransformStream();
+      response.body = readable;
+      const writer = writable.getWriter();
+
+      (async () => {
+        while (true) {
+          const {done, value} = await reader.read();
+          if (done) break;
+          writer.write(value);
+          const chunk = decoder.decode(value, {stream: true});
+          const lines = chunk.split('\n');
+          for (const line of lines) {
+            if (line.startsWith('data: ') && !line.includes('[DONE]')) {
+              try {
+                const j = JSON.parse(line.slice(6));
+                const delta = j.choices?.[0]?.delta?.content;
+                if (delta) fullText += delta;
+                if (j.usage?.completion_tokens) completionTokens = j.usage.completion_tokens;
+              } catch(e) {}
+            }
+          }
+        }
+        writer.close();
+        const duration = Math.round(performance.now() - t0);
+        addTrace({
+          requestId, model, node: nodeName, reason: predictedReason,
+          endpoint: nodes.find(n=>n.id===nodeName)?.endpoint || '',
+          duration, status: 'ok', time: new Date().toLocaleTimeString(),
+          tokens: completionTokens ? `${completionTokens} completion` : fullText.slice(0, 50) + '...',
+          response: fullText.slice(0, 500)
+        });
+      })();
+
+      const duration = Math.round(performance.now() - t0);
+      addTrace({
+        requestId, model, node: nodeName, reason: predictedReason,
+        endpoint: nodes.find(n=>n.id===nodeName)?.endpoint || '',
+        duration, status: 'ok', time: new Date().toLocaleTimeString(),
+        tokens: 'streaming...', response: '(流式响应)'
+      });
+    } else {
+      const cloned = response.clone();
+      const data = await cloned.json();
+      const duration = Math.round(performance.now() - t0);
+      const content = data.choices?.[0]?.message?.content || '';
+      const usage = data.usage;
+      addTrace({
+        requestId, model, node: nodeName, reason: predictedReason,
+        endpoint: nodes.find(n=>n.id===nodeName)?.endpoint || '',
+        duration, status: 'ok', time: new Date().toLocaleTimeString(),
+        tokens: usage ? `${usage.prompt_tokens}p + ${usage.completion_tokens}c = ${usage.total_tokens}` : '',
+        response: content.slice(0, 500)
+      });
+    }
+  } catch(e) {
+    const duration = Math.round(performance.now() - t0);
+    addTrace({
+      requestId, model, node: predictedNode, reason: predictedReason,
+      endpoint: '', duration, status: 'fail', time: new Date().toLocaleTimeString(),
+      error: e.message
+    });
+    throw e;
+  }
+
+  return response;
+};
+
+// ---- 初始化 ----
+loadNodes();
+setInterval(loadNodes, 10000);
+window.addEventListener('resize', drawLines);
+setTimeout(drawLines, 100);
+</script>
+</body>
+</html>
