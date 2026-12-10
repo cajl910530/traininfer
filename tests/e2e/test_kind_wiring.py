@@ -107,6 +107,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -576,6 +577,64 @@ def _generate_gateway_traffic(n, local_port):
     return ok, errors
 
 
+def _generate_gateway_traffic_sustained(
+    local_port, duration_s, rate_per_s=8, stop=None
+):
+    """POST /v1/chat/completions continuously for ``duration_s`` seconds.
+
+    Unlike the one-shot burst, this keeps the gateway counter RISING for the
+    whole window, which is what the writer-driven assertion needs. The writer
+    recomputes RPS every WRITER_INTERVAL_S and *overwrites* the annotation, so a
+    single tight burst leaves a transient peak (observed: rps 15.0 at 17:43:08,
+    back to 0 two seconds later at 17:43:10). A poller sampling every
+    POLL_INTERVAL_S can therefore miss the peak entirely and read 0 forever —
+    a race, not a product defect. Sustained load removes the race: every
+    sampling window sees fresh traffic, so the annotation is non-zero whenever
+    it is read.
+
+    ``stop`` is an optional threading.Event; when set, the loop ends early so the
+    caller can retire the generator the moment its assertion resolves.
+
+    Returns the total number of delivered requests (see _generate_gateway_traffic
+    for what counts as delivered)."""
+    url = f"http://127.0.0.1:{local_port}/v1/chat/completions"
+    body = json.dumps(
+        {
+            "model": "wiring",
+            "stream": False,
+            "messages": [{"role": "user", "content": "wiring-signal-chain-probe"}],
+        }
+    ).encode("utf-8")
+    ok = 0
+    errors = []
+    interval = 1.0 / max(rate_per_s, 1)
+    deadline = time.time() + duration_s
+    while time.time() < deadline:
+        if stop is not None and stop.is_set():
+            break
+        req = urllib.request.Request(
+            url, data=body, method="POST", headers={"Content-Type": "application/json"}
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                resp.read()
+                ok += 1
+        except urllib.error.HTTPError as exc:
+            # The gateway answered => the counter moved (see _generate_gateway_traffic).
+            try:
+                exc.read()
+            except Exception:
+                pass
+            _record_error(errors, f"HTTPError {exc.code} {exc.reason}")
+            ok += 1
+        except (urllib.error.URLError, OSError) as exc:
+            _record_error(errors, f"{type(exc).__name__}: {exc}")
+        # Pace the loop so the request rate is roughly constant rather than
+        # saturating the connection (which would spike one window and idle the next).
+        time.sleep(max(0.0, interval))
+    return ok, errors
+
+
 def _record_error(errors, msg, limit=5):
     """Append ``msg`` to ``errors`` unless an identical entry is already there."""
     if len(errors) < limit and msg not in errors:
@@ -625,16 +684,24 @@ def _wait_for(fn, desc, timeout_s):
     """Poll fn() until truthy or timeout; return last value. Raises AssertionError."""
     deadline = time.time() + timeout_s
     last = None
+    seen = []
     while time.time() < deadline:
         try:
             last = fn()
         except AssertionError as exc:
             last = f"ERR: {exc}"
+        # Record a bounded trace of raw observations. Without it a timeout says
+        # only "last=None", which cannot distinguish "never written" from
+        # "written but transiently zero/overwritten" — two different failures
+        # with the same message.
+        if len(seen) < 8:
+            seen.append(last)
         if last:
             return last
         time.sleep(POLL_INTERVAL_S)
     raise AssertionError(
-        f"timed out after {timeout_s}s waiting for {desc}; last={last!r}\n"
+        f"timed out after {timeout_s}s waiting for {desc}; "
+        f"last={last!r} observations={seen!r}\n"
         f"{_component_logs_detail()}"
     )
 
@@ -865,6 +932,9 @@ def test_kind_wiring(kind_available):
         GATEWAY_SVC, GATEWAY_SVC_PORT, local_port=TRAFFIC_LOCAL_PORT
     )
     try:
+        # Warm-up burst: proves the tunnel/upstream path works before we rely on
+        # it, and its own failure is reported with cluster evidence rather than
+        # as an unexplained "0/N delivered".
         sent, burst_err = _generate_gateway_traffic(TRAFFIC_BURST_N, TRAFFIC_LOCAL_PORT)
         if sent == 0:
             # Self-diagnosing failure: a bare "0/N delivered" hides whether the
@@ -872,6 +942,30 @@ def test_kind_wiring(kind_available):
             # Dump the evidence so the next run is conclusive instead of another
             # guess.
             raise AssertionError(_traffic_failure_detail(burst_err))
+
+        # Keep traffic flowing WHILE the annotation is polled. The writer
+        # recomputes RPS on its own interval and overwrites the annotation, so a
+        # one-shot burst yields a transient peak that a slower poller can miss
+        # indefinitely (observed in CI: peak 15.0 then 0 two seconds later).
+        # Sustained load makes every sampled window non-zero, removing that race.
+        traffic_stop = threading.Event()
+        traffic_ok = [0]
+        traffic_err = []
+
+        def _traffic_loop():
+            try:
+                ok, errs = _generate_gateway_traffic_sustained(
+                    TRAFFIC_LOCAL_PORT, ANNOTATION_TIMEOUT_S, stop=traffic_stop
+                )
+                traffic_ok[0] = ok
+                traffic_err.extend(errs)
+            except Exception as exc:  # pragma: no cover - diagnostic only
+                traffic_err.append(f"{type(exc).__name__}: {exc}")
+            finally:
+                traffic_stop.set()
+
+        traffic_thread = threading.Thread(target=_traffic_loop, daemon=True)
+        traffic_thread.start()
 
         # The WRITER must write a non-zero annotation (poll, generous window).
         # This is the producer→consumer link: real /metrics over the network →
@@ -886,11 +980,18 @@ def test_kind_wiring(kind_available):
                 return rps
             return None
 
-        writer_rps = _wait_for(
-            writer_annotated,
-            f"load-signal-writer to publish non-zero {LOAD_RPS_ANNOTATION} on {DEPLOY_NAME}",
-            ANNOTATION_TIMEOUT_S,
-        )
+        try:
+            writer_rps = _wait_for(
+                writer_annotated,
+                f"load-signal-writer to publish non-zero {LOAD_RPS_ANNOTATION} on {DEPLOY_NAME}",
+                ANNOTATION_TIMEOUT_S,
+            )
+        finally:
+            # Stop the sustained generator as soon as the assertion resolves, so a
+            # passing run does not leave traffic hammering the cluster through the
+            # remaining scale-down/freeze/leader-failover phases.
+            traffic_stop.set()
+            traffic_thread.join(timeout=15)
         assert writer_rps, (
             f"load-signal-writer never wrote a non-zero {LOAD_RPS_ANNOTATION} within "
             f"{ANNOTATION_TIMEOUT_S}s (last raw={_get_annotation(LOAD_RPS_ANNOTATION)!r}). "
