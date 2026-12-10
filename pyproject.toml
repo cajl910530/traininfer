@@ -43,12 +43,16 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# 开发工具：测试 + 静态检查（make lint / pre-commit / CI lint job 使用）。
+# 开发工具：测试 + 静态检查 + 代码生成（make lint / pre-commit /
+# make codegen / CI 的 lint 与 codegen 步骤使用）。
 dev = [
     "pytest>=8.0",
     "ruff>=0.4",
     "mypy>=1.10",
     "coverage>=7.4",
+    # contracts/codegen/gen_python.py 通过 `python -m grpc_tools.protoc`
+    # 生成 protobuf 桩，故 grpcio-tools 是构建期必需依赖。
+    "grpcio-tools>=1.60",
 ]
 # GPU/CUDA 训练与推理运行时：torch 由 CI 以 CPU 索引单独安装，
 # 本 extra 供真实 GPU 环境 `pip install ".[gpu]"` 使用。
@@ -68,6 +72,10 @@ line-length = 88
 target-version = "py311"
 src = ["."]
 # 生成代码（protobuf 桩、go:generate 产物）与缓存/构建目录一律排除。
+# 注意：必须显式排除 *.md —— ruff ≥0.14 默认会格式化文档中的 Python
+# 代码块（docstring-code-format），docs/ 里的示例片段缩进风格与 ruff
+# 不一致会让 `ruff format --check` 在 CI 上失败（本地旧版 ruff 不检查，
+# 故此前未暴露）。文档示例不参与格式化，由 markdownlint 管风格。
 exclude = [
     ".git",
     ".ruff_cache",
@@ -81,6 +89,7 @@ exclude = [
     "contracts/gen",
     "operator/gen",
     "deploy",
+    "*.md",
 ]
 
 [tool.ruff.lint]

@@ -380,13 +380,11 @@ func (r *Reconciler) scaleDeployment(ctx context.Context, dep *apps.Deployment, 
 	// 防溢出：dec.Replicas 为 int 增量，先用 int64 计算目标并钳制到 int32
 	// 边界，再转 int32，避免 current+delta 溢出（K8s replicas 上限即 int32）。
 	// 正常决策（|delta| 为个位数副本数）不受影响。
-	target64 := int64(current) + int64(dec.Replicas)
-	if target64 > math.MaxInt32 {
-		target64 = math.MaxInt32
-	} else if target64 < math.MinInt32 {
-		target64 = math.MinInt32
-	}
-	target := int32(target64)
+	//
+	// 转换本身由 clampInt64ToInt32 保证安全：该函数在返回前已把值钳进
+	// [math.MinInt32, math.MaxInt32]，gosec 无法跨函数证明这一点，故在
+	// 钳制函数内部标注 nolint，而不是在每个调用点重复标注。
+	target := clampInt64ToInt32(int64(current) + int64(dec.Replicas))
 
 	// 幂等性检查：scale-up 时若当前 spec.replicas 已满足负载需求，跳过。
 	if dec.Action == ActionScaleUp && rpsPerReplica > 0 {
@@ -511,4 +509,21 @@ func int32Value(p *int32) int32 {
 		return 0
 	}
 	return *p
+}
+
+// clampInt64ToInt32 把 int64 钳制到 int32 边界后再转换，避免溢出回绕。
+// 用于副本数一类的增量计算：current + delta 可能超出 int32 表示范围，
+// 直接转换会得到符号翻转的错误值（进而把扩容变成缩容）。钳制后取边界值，
+// 对正常决策（增量远小于边界）无任何影响。
+func clampInt64ToInt32(v int64) int32 {
+	if v > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	if v < math.MinInt32 {
+		return math.MinInt32
+	}
+	// 上面的两个分支已保证 v 落在 [MinInt32, MaxInt32] 内，转换不会溢出。
+	// gosec 的 G115 是单点数据流分析，看不到跨语句的钳制不变式，故在此
+	// 唯一收敛点标注；调用方无需重复标注。
+	return int32(v) //nolint:gosec // G115: v 已在上方钳制到 int32 范围内
 }

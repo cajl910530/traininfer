@@ -53,13 +53,21 @@ jobs:
           go-version-file: operator/go.mod
           cache-dependency-path: operator/go.sum
 
-      # SHA 固定（lws/volcano 约定），注释为对应版本 tag。
+      # 不用 golangci-lint-action：它会依据 working-directory 自动追加
+      # --path-prefix=<dir>，与 Go 模块位于 operator/ 子目录叠加后，
+      # 报出的路径变成 operator/operator/...，使 .golangci.yml 中形如
+      # `operator/gen` 的 exclusions 匹配不上（生成代码被误检），
+      # 并且 gosec 的 G115 等按路径豁免的规则也会失效。
+      # 这里改为显式安装 + 在模块目录内运行，与 `make lint-go` 完全一致，
+      # 保证本地与 CI 同一套路径语义。
+      - name: Install golangci-lint
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh \
+            | sh -s -- -b "$(go env GOPATH)/bin" v2.1.6
+
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@9fae48acfc02a90574d7c304a1758ef9895495fa # v7.0.1
-        with:
-          version: v2.1.6
-          working-directory: operator
-          args: --timeout 10m
+        working-directory: operator
+        run: "$(go env GOPATH)/bin/golangci-lint run --timeout 10m"
 
   python-tests:
     name: Python tests (CPU)
@@ -192,9 +200,14 @@ jobs:
       - name: Install kind
         run: |
           set -euo pipefail
-          KIND_VERSION=v0.20.0
-          curl -fsSL "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64" -o /usr/local/bin/kind
-          chmod +x /usr/local/bin/kind
+          KIND_VERSION=v0.24.0
+          # 装到 $RUNNER_TEMP 而非 /usr/local/bin：托管 runner 上后者
+          # 不可写，chmod 会以 "Operation not permitted" 失败。
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64" \
+            -o "$RUNNER_TEMP/bin/kind"
+          chmod +x "$RUNNER_TEMP/bin/kind"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           kind version
 
       - name: Skip if no cluster tooling
