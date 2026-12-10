@@ -501,12 +501,16 @@ def _generate_gateway_traffic(n, local_port):
     """POST /v1/chat/completions `n` times against the port-forwarded gateway.
     This is the ONLY gateway handler that increments
     traininfer_gateway_requests_total, so it produces a real, non-zero RPS
-    for the load-signal-writer to observe. The upstream (nginx) 404s on the
-    POST, but the counter is incremented *before* the proxy (see gateway main),
-    and the pod is Running so the endpoint serves.
+    for the load-signal-writer to observe.
 
-    Returns (ok_count, errors) where ``errors`` keeps the distinct failure
-    reasons seen, so a zero-delivery run can be diagnosed instead of silently
+    A request counts as delivered whenever the **gateway answered**, regardless
+    of status: the handler bumps the counter before proxying, so the mock
+    upstream's 404 — or a 502 when the upstream connection fails — still yields
+    genuine load signal. Only a connection-level failure (tunnel down, refused,
+    reset, timeout) is a miss, since then the gateway never saw the request.
+
+    Returns (ok_count, errors) where ``errors`` keeps the distinct HTTP statuses
+    and connection failures seen, so a run can be diagnosed instead of silently
     retried away."""
     url = f"http://127.0.0.1:{local_port}/v1/chat/completions"
     body = json.dumps(
@@ -529,11 +533,21 @@ def _generate_gateway_traffic(n, local_port):
                 resp.read()
                 ok += 1
         except urllib.error.HTTPError as exc:
-            # The gateway answered with an HTTP status. That still increments
-            # the counter server-side, but record it for diagnosis.
+            # The gateway *answered*, which is exactly what produces the signal:
+            # its handler bumps traininfer_gateway_requests_total before proxying,
+            # so any HTTP status here (404 from the mock upstream, or 502 when the
+            # upstream connection fails) still counts as delivered traffic.
+            # Treating these as misses made the burst report 0/N while the real
+            # signal chain was in fact working.
+            try:
+                exc.read()
+            except Exception:
+                pass
             _record_error(errors, f"HTTPError {exc.code} {exc.reason}")
+            ok += 1
         except (urllib.error.URLError, OSError) as exc:
-            # Connection-level failure (tunnel down, refused, reset, timeout).
+            # Connection-level failure (tunnel down, refused, reset, timeout):
+            # the gateway never saw the request, so this is a genuine miss.
             _record_error(errors, f"{type(exc).__name__}: {exc}")
     return ok, errors
 
