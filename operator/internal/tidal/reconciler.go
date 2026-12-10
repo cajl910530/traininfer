@@ -361,7 +361,22 @@ func (r *Reconciler) persistState(dec *Decision) {
 func (r *Reconciler) execute(ctx context.Context, dep *apps.Deployment, dec *Decision, rps, rpsPerReplica float64) error {
 	switch dec.Action {
 	case ActionScaleUp, ActionScaleDown:
-		return r.scaleDeployment(ctx, dep, dec, rps, rpsPerReplica)
+		if err := r.scaleDeployment(ctx, dep, dec, rps, rpsPerReplica); err != nil {
+			return err
+		}
+		// 过载扩容同样要冻结 Silver 准入。Evaluate 的 handleOverload 在**所有**
+		// 过载分支上置 FreezeSilver=true（含冷却期内仅预热的分支），语义是
+		// 「高水位 → 冻结让渡，把容量留给在线推理」。但此前本函数只在
+		// ActionFreeze 分支消费该标志，scale-up 路径把它直接丢弃：决策日志里
+		// 明明写着 freezeSilver=true，ConfigMap 却从未被写入，门禁形同虚设。
+		// 这是真实缺陷（kind e2e 实测复现：controller 决策 scale-up 且
+		// freezeSilver=true，但 traininfer-tidal-admission 始终不存在）。
+		// 必须在 scaleDeployment 成功之后才写门禁——扩容失败时冻结会让容量
+		// 既没扩上去、又回不去训练侧，是最坏组合。
+		if dec.FreezeSilver {
+			return r.setFreezeGate(ctx, true)
+		}
+		return nil
 	case ActionFreeze:
 		if dec.FreezeSilver {
 			return r.setFreezeGate(ctx, true)
