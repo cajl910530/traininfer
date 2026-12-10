@@ -449,3 +449,137 @@ func TestExecuteScaleUpWithoutFreezeGate(t *testing.T) {
 		t.Error("freeze gate must NOT be created when FreezeSilver is false")
 	}
 }
+
+// TestPolicyOverridesControllerDefaults 回归：策略 ConfigMap 的水位/窗口/冷却
+// 必须真正生效。
+//
+// readPolicy 解析了 highWM / lowWM / lowWindowSec / cooldownSec，但此前只有
+// rpsPerReplica 与 minReady 被消费，其余四项解析后直接丢弃——实际生效的永远
+// 是 main.go 里 tidal.New(...) 的硬编码默认值。于是策略里的低水位窗口静默失效：
+// 把 lowWindowSec 调小毫无作用，缩容仍要求采样覆盖 LowWindow*9/10（默认
+// 15m*0.9=13.5m），任何短观测都被判 "low watermark but window incomplete"。
+//
+// 本测试直接断言覆盖后的字段值，不依赖时序，因此稳定。
+func TestPolicyOverridesControllerDefaults(t *testing.T) {
+	r, client := newTestReconciler(t, map[string]string{
+		"rpsPerReplica": "10",
+		"minReady":      "1",
+		"highWM":        "0.60",
+		"lowWM":         "0.20",
+		"lowWindowSec":  "30",
+		"cooldownSec":   "5",
+	})
+
+	policy, err := r.readPolicy(context.Background())
+	if err != nil {
+		t.Fatalf("readPolicy: %v", err)
+	}
+	// 确认解析层拿到了值（否则后面的覆盖无从谈起）。
+	if policy.HighWM != 0.60 || policy.LowWM != 0.20 {
+		t.Fatalf("policy watermarks not parsed: high=%v low=%v", policy.HighWM, policy.LowWM)
+	}
+	if policy.LowWindowSec != 30 || policy.CooldownSec != 5 {
+		t.Fatalf("policy window/cooldown not parsed: lowWindowSec=%v cooldownSec=%v",
+			policy.LowWindowSec, policy.CooldownSec)
+	}
+
+	// 施加覆盖：走 reconcileDeployment 的真实路径（而非直接调 helper），
+	// 否则测试只验证 helper 自身，接错线也发现不了。
+	dep := newTestDeployment("tidal-svc", 2, 2, "1")
+	if _, err := client.AppsV1().Deployments(testNamespace).Create(
+		context.Background(), dep, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.reconcileDeployment(context.Background(), dep, policy, time.Now()); err != nil {
+		t.Fatalf("reconcileDeployment: %v", err)
+	}
+
+	if r.controller.HighWM != 0.60 {
+		t.Errorf("HighWM not applied: got %v want 0.60", r.controller.HighWM)
+	}
+	if r.controller.LowWM != 0.20 {
+		t.Errorf("LowWM not applied: got %v want 0.20", r.controller.LowWM)
+	}
+	if r.controller.LowWindow != 30*time.Second {
+		t.Errorf("LowWindow not applied: got %v want 30s", r.controller.LowWindow)
+	}
+	if r.controller.Cooldown != 5*time.Second {
+		t.Errorf("Cooldown not applied: got %v want 5s", r.controller.Cooldown)
+	}
+
+	// 未配置的项不得被清零值（留空 = 沿用构造默认）。
+	_ = client
+	r2, _ := newTestReconciler(t, map[string]string{"rpsPerReplica": "10"})
+	p2, err := r2.readPolicy(context.Background())
+	if err != nil {
+		t.Fatalf("readPolicy (empty): %v", err)
+	}
+	applyPolicyToController(r2.controller, p2)
+	if r2.controller.LowWindow != 15*time.Minute {
+		t.Errorf("unconfigured LowWindow must keep default: got %v want 15m",
+			r2.controller.LowWindow)
+	}
+}
+
+// TestReconcileScaleDownUsesPolicyWindow 回归：策略里的 lowWindowSec 必须真正
+// 决定缩容窗口，短窗口下缩容要能在秒级完成。
+//
+// 这是 kind e2e 缩容断言超时的直接根因。windowComplete 要求
+//
+//	span >= LowWindow * 9/10
+//
+// 而 LowWindow 此前恒为构造默认 15m（策略值被解析后丢弃），即需要 13.5 分钟
+// 的采样跨度；120 秒的 e2e 窗口内永远不满足，控制器只能正确地判
+// "low watermark but window incomplete: hold"。
+//
+// 已有的 TestReconcileScaleDown 不设置 lowWindowSec，靠注入 16 分钟跨度的采样
+// 去满足 15m 默认窗口——它验证的是默认值路径，恰好绕开了本缺陷。本测试用
+// 策略给出的 20s 窗口 + 秒级采样，既覆盖 applyPolicyToController 的接线，也
+// 复现 e2e 的真实时间尺度。
+func TestReconcileScaleDownUsesPolicyWindow(t *testing.T) {
+	// 与 kind e2e 的 policy 一致：rpsPerReplica=10, 3 replicas → readyCap=30。
+	// 低负载 rps=1 < lowWM(0.30)*30=9 → 低水位。
+	// minReady=1, resident=0 → spare = 3-1-0 = 2 > 0。
+	policy := map[string]string{
+		"rpsPerReplica": "10",
+		"minReady":      "1",
+		"highWM":        "0.75",
+		"lowWM":         "0.30",
+		"lowWindowSec":  "20",
+		"cooldownSec":   "1",
+	}
+	r, client := newTestReconciler(t, policy)
+
+	dep := newTestDeployment("infer-svc", 3, 3, "1")
+	if _, err := client.AppsV1().Deployments(testNamespace).Create(
+		context.Background(), dep, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 注入覆盖 20s 窗口的采样（span 需 >= 0.9*20s = 18s）。用 10 个每 2 秒
+	// 的采样（跨度 18s），正是 e2e 里 writer 的采样节奏（WRITER_INTERVAL_S=2）。
+	now := time.Now()
+	for i := 9; i >= 0; i-- {
+		r.history.Append("infer-svc",
+			LoadSample{At: now.Add(-time.Duration(i) * 2 * time.Second), EquivRPS: 1})
+	}
+
+	if err := r.reconcile(context.Background()); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	got, err := client.AppsV1().Deployments(testNamespace).Get(
+		context.Background(), "infer-svc", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Spec.Replicas == nil {
+		t.Fatal("spec.replicas is nil")
+	}
+	// 策略窗口已生效 → 3 缩到 2。若 lowWindowSec 仍被丢弃（LowWindow=15m），
+	// 这里会停在 3，因为 18s 的跨度远不满足 13.5m。
+	if *got.Spec.Replicas != 2 {
+		t.Errorf("expected replicas 2 after policy-window scale-down, got %d "+
+			"(lowWindowSec likely not applied to LowWindow)", *got.Spec.Replicas)
+	}
+}
