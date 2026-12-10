@@ -23,8 +23,9 @@ What it does, when kind/docker/kubectl are available:
      cleanup step owns teardown, so the test stays read-with-respect to other
      cluster tooling).
   2. ``helm template`` the chart with ``tidalController`` + ``gateway`` +
-     ``loadSignalWriter`` enabled (writer ``interval=2s`` so the loop is
-     observable, ``targetDeployment=wiring-infer`` so the annotation lands on
+     ``loadSignalWriter`` enabled (writer ``interval=2`` — a plain integer,
+     since the flag is ``flag.Int`` — so the loop is observable,
+     ``targetDeployment=wiring-infer`` so the annotation lands on
      the mock), pointing at the locally built ``:ci`` images, then
      ``kubectl apply -f``.
   3. Wait for the tidal-controller, gateway, AND load-signal-writer pods to be
@@ -72,7 +73,7 @@ Exact cluster command sequence (for audit):
       --set tidalController.enabled=true \\
       --set gateway.enabled=true --set gateway.upstream=http://wiring-infer:80 \\
       --set loadSignalWriter.enabled=true \\
-      --set loadSignalWriter.interval=2s \\
+      --set loadSignalWriter.interval=2 \\
       --set loadSignalWriter.targetDeployment=wiring-infer \\
       --set loadSignalWriter.gatewayMetricsURL=http://traininfer-gateway:8090/metrics \\
       --set ...:ci images ...                                       (render)
@@ -85,10 +86,10 @@ Exact cluster command sequence (for audit):
   kubectl port-forward svc/traininfer-gateway <localport>:8090 -n <ns> &
   for i in 1..N:  POST http://127.0.0.1:<localport>/v1/chat/completions   (burst)
   kubectl get deploy wiring-infer -n <ns> \\
-      -o jsonpath='{.metadata.annotations.traininfer.io/load-rps}'   (poll, writer-written)
+      -o jsonpath='{.metadata.annotations.traininfer\\.io/load-rps}'   (poll, writer-written)
   kubectl get deploy wiring-infer -n <ns> -o jsonpath='{.spec.replicas}'   (poll 2->>=3)
   kubectl get cm traininfer-tidal-admission -n <ns> -o json          (poll status=frozen)
-  kubectl get deploy wiring-infer -n <ns> -o jsonpath='{.metadata.annotations.traininfer.io/last-action}'
+  kubectl get deploy wiring-infer -n <ns> -o jsonpath='{.metadata.annotations.traininfer\\.io/last-action}'
   kubectl annotate deploy wiring-infer -n <ns> --overwrite \\
       traininfer.io/load-rps=1                                       (scale-down)
   kubectl get deploy wiring-infer -n <ns> -o jsonpath='{.spec.replicas}'   (poll decrease)
@@ -310,6 +311,29 @@ def _get_ready_replicas():
 
 
 def _get_annotation(key):
+    r"""Read one annotation off the target Deployment.
+
+    The key MUST be escaped: annotation keys contain "." and "/" (e.g.
+    "traininfer.io/load-rps"). jsonpath reads a field as a dotted path, so an
+    unescaped ``.metadata.annotations.traininfer.io/load-rps`` is parsed as
+    nested fields (annotations -> traininfer -> io/load-rps) and kubectl
+    *silently* returns an empty string (exit 0) even when the annotation is
+    present — which made a correctly-written annotation look like "last=None".
+
+    Bracket-quoted form ``["key"]`` is NOT the fix: kubectl rejects it outright
+    with `invalid array index`. The working form escapes the dots, verified
+    against a live cluster (annotation "42.5" -> prints "42.5"; absent key ->
+    prints "", rc 0):
+
+        jsonpath={.metadata.annotations.traininfer\.io/load-rps}
+
+    The replacement is a *single* backslash + dot (``r"\."``). A double
+    backslash is silently accepted by kubectl (rc 0) but does NOT match the key,
+    so it would reproduce the original empty-string bug; verified on a live
+    cluster. ``_kubectl`` passes argv as a list (no shell), so the backslash
+    reaches kubectl intact.
+    """
+    escaped = key.replace(".", r"\.")
     p = _kubectl(
         [
             "get",
@@ -318,7 +342,7 @@ def _get_annotation(key):
             "-n",
             NAMESPACE,
             "-o",
-            f"jsonpath={{.metadata.annotations.{key}}}",
+            f"jsonpath={{.metadata.annotations.{escaped}}}",
         ],
         timeout=60,
     )
