@@ -145,6 +145,22 @@ WRITER_INTERVAL_S = 2
 TRAFFIC_BURST_N = 30  # POSTs issued back-to-back
 TRAFFIC_LOCAL_PORT = 18090  # local port for `kubectl port-forward` of the gateway svc
 
+# Sustained request rate for the load window, in requests/second.
+#
+# This MUST clear the controller's high watermark, not merely be non-zero.
+# The controller scales up only when
+#     latestRPS > HighWM * RPSPerReplica * ReadyReplicas
+# with the reconciler defaults HighWM=0.75, RPSPerReplica=10 (the documented
+# "压测标定值" fallback in reconciler.go) and ReadyReplicas=2, i.e. a threshold
+# of 15.0 RPS. Driving 8 req/s therefore produced a perfectly healthy chain
+# that correctly decided "steady"/hold — the writer published ~7.5, the
+# controller read ~7.5, and neither side was broken; the load was simply below
+# the bar (observed in CI: 12 consecutive holds at rps≈7.5).
+#
+# 30 req/s sits comfortably above 15.0 while staying far below anything that
+# would stress a kind node or the port-forward tunnel.
+TRAFFIC_SUSTAINED_RATE = float(os.environ.get("TRAININFER_WIRING_TRAFFIC_RATE", "30"))
+
 # Polling budgets (kept generous for cold CI runners but bounded). The
 # writer-driven scale-up is now a real multi-hop loop (traffic → gateway
 # counter → writer fetch (2s) → annotation → controller reconcile), so its
@@ -961,6 +977,7 @@ def test_kind_wiring(kind_available):
                 ok, errs = _generate_gateway_traffic_sustained(
                     TRAFFIC_LOCAL_PORT,
                     ANNOTATION_TIMEOUT_S + SCALE_TIMEOUT_S,
+                    rate_per_s=TRAFFIC_SUSTAINED_RATE,
                     stop=traffic_stop,
                 )
                 traffic_ok[0] = ok
