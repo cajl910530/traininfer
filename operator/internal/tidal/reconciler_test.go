@@ -3,6 +3,7 @@ package tidal
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -581,5 +582,103 @@ func TestReconcileScaleDownUsesPolicyWindow(t *testing.T) {
 	if *got.Spec.Replicas != 2 {
 		t.Errorf("expected replicas 2 after policy-window scale-down, got %d "+
 			"(lowWindowSec likely not applied to LowWindow)", *got.Spec.Replicas)
+	}
+}
+
+// TestPolicyValidationRejectsBadWatermarks 回归：非法水位不得进入 controller。
+//
+// applyPolicyToController 让策略水位第一次真正生效，于是两类此前「解析后丢弃、
+// 无害」的配置变成了「真的生效、有害」：
+//
+//   - 倒置 lowWM >= highWM：Evaluate 的 overloaded / underloaded 可能同时成立，
+//     同一输入给出互相矛盾的决策（扩缩振荡）。
+//   - 越界 highWM=5.0：latestRPS > 5*readyCap 恒假 → 永不扩容，容量静默卡死。
+//
+// tidal-decision 一直拒绝这两种输入，reconciler 这条路径此前没有。本测试锁定
+// 「非法即整份不覆盖、保留构造默认」的行为。
+func TestPolicyValidationRejectsBadWatermarks(t *testing.T) {
+	cases := []struct {
+		name   string
+		policy Policy
+	}{
+		{"inverted low>high", Policy{HighWM: 0.20, LowWM: 0.90}},
+		{"equal watermarks", Policy{HighWM: 0.75, LowWM: 0.75}},
+		{"high out of range", Policy{HighWM: 5.0, LowWM: 0.30}},
+		{"low out of range", Policy{HighWM: 0.75, LowWM: 1.5}},
+		{"negative low", Policy{HighWM: 0.75, LowWM: -0.1}},
+		{"negative lowWindow", Policy{HighWM: 0.75, LowWM: 0.30, LowWindowSec: -5}},
+		{"negative cooldown", Policy{HighWM: 0.75, LowWM: 0.30, CooldownSec: -5}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _ := newTestReconciler(t, nil)
+			beforeHigh, beforeLow := r.controller.HighWM, r.controller.LowWM
+			beforeWin, beforeCool := r.controller.LowWindow, r.controller.Cooldown
+
+			applyPolicyToController(r.controller, &tc.policy)
+
+			// 非法输入 → 四个字段全部保持构造默认（不得部分生效）。
+			if r.controller.HighWM != beforeHigh {
+				t.Errorf("HighWM must stay default on invalid policy: got %v want %v",
+					r.controller.HighWM, beforeHigh)
+			}
+			if r.controller.LowWM != beforeLow {
+				t.Errorf("LowWM must stay default on invalid policy: got %v want %v",
+					r.controller.LowWM, beforeLow)
+			}
+			if r.controller.LowWindow != beforeWin {
+				t.Errorf("LowWindow must stay default on invalid policy: got %v want %v",
+					r.controller.LowWindow, beforeWin)
+			}
+			if r.controller.Cooldown != beforeCool {
+				t.Errorf("Cooldown must stay default on invalid policy: got %v want %v",
+					r.controller.Cooldown, beforeCool)
+			}
+		})
+	}
+
+	// 正向对照：合法策略必须仍然生效（否则上面的断言可能只是「全都不覆盖」）。
+	t.Run("valid policy still applies", func(t *testing.T) {
+		r, _ := newTestReconciler(t, nil)
+		p := &Policy{HighWM: 0.60, LowWM: 0.20, LowWindowSec: 30, CooldownSec: 5}
+		applyPolicyToController(r.controller, p)
+		if r.controller.HighWM != 0.60 || r.controller.LowWM != 0.20 {
+			t.Errorf("valid watermarks not applied: high=%v low=%v",
+				r.controller.HighWM, r.controller.LowWM)
+		}
+		if r.controller.LowWindow != 30*time.Second || r.controller.Cooldown != 5*time.Second {
+			t.Errorf("valid window/cooldown not applied: lowWindow=%v cooldown=%v",
+				r.controller.LowWindow, r.controller.Cooldown)
+		}
+	})
+}
+
+// TestReadPolicyReportsParseErrors 回归：ConfigMap 里的非法数值必须报错，
+// 而不是静默变成 0 再回退默认。
+//
+// 此前 ParseFloat/Atoi 的 error 被丢弃："highWM": "abc" 得到 0，经
+// 「<=0 视为未配置」回退到默认，运维改了配置却毫无反应且没有任何日志。
+func TestReadPolicyReportsParseErrors(t *testing.T) {
+	r, _ := newTestReconciler(t, map[string]string{
+		"rpsPerReplica": "10",
+		"highWM":        "abc", // 非法
+		"lowWM":         "0.30",
+	})
+	_, err := r.readPolicy(context.Background())
+	if err == nil {
+		t.Fatal("expected error for unparseable highWM, got nil")
+	}
+	if !strings.Contains(err.Error(), "highWM=abc") {
+		t.Errorf("error should name the offending key=value, got: %v", err)
+	}
+
+	// 合法配置不得报错（避免把正常路径也变成错误）。
+	r2, _ := newTestReconciler(t, map[string]string{
+		"rpsPerReplica": "10", "minReady": "1",
+		"highWM": "0.75", "lowWM": "0.30",
+		"lowWindowSec": "20", "cooldownSec": "1",
+	})
+	if _, err := r2.readPolicy(context.Background()); err != nil {
+		t.Errorf("valid policy must not error: %v", err)
 	}
 }
