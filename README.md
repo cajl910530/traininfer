@@ -6,7 +6,6 @@
 [![Go](https://img.shields.io/badge/go-1.21+-00ADD8)](operator/go.mod)
 [![CI](https://github.com/cajl910530/traininfer/actions/workflows/ci.yml/badge.svg)](https://github.com/cajl910530/traininfer/actions/workflows/ci.yml)
 
-> 仓库名 `traininfer` 为占位符；正式发布时以实际仓库名为准（徽章与链接需同步更新）。
 
 ## 是什么
 

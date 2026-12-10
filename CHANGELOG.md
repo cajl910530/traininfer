@@ -116,4 +116,4 @@
   PR 的 `release-note` 中明确标注 `BREAKING CHANGE`。
 - v1.0 之后，`SECURITY.md` 的支持版本表将列出各受支持分支与安全更新窗口。
 
-[Unreleased]: https://github.com/cajl910530/<REPO>/commits/main
+[Unreleased]: https://github.com/cajl910530/traininfer/commits/main

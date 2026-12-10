@@ -63,8 +63,8 @@
 ## 快速上手
 
 ```bash
-git clone https://github.com/cajl910530/<REPO>.git
-cd <REPO>
+git clone https://github.com/cajl910530/traininfer.git
+cd traininfer
 
 # 查看所有可用目标
 make help

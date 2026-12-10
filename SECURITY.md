@@ -22,12 +22,11 @@
 请通过 GitHub 的私有漏洞报告通道（Security Advisory）提交：
 
 ```
-https://github.com/cajl910530/<REPO>/security/advisories/new
+https://github.com/cajl910530/traininfer/security/advisories/new
 ```
 
-> 注：仓库名尚未最终确定，上面的 `<REPO>` 为占位符；实际链接会在仓库公开发布时
-> 在本文档与 GitHub 仓库的 Security 标签页中给出确定形式。在链接确定之前，
-> 也可以通过 GitHub 私信联系维护者 `@cajl910530`。
+> 如果无法使用 GitHub Security Advisory，也可以通过 GitHub 私信联系维护者
+> `@cajl910530`。
 
 请在报告中尽量包含：
 

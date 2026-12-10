@@ -49,7 +49,7 @@ body:
     attributes:
       label: CI 链接
       description: 粘贴失败的 GitHub Actions run / job 链接（至少一个失败、一个通过的对照更好）。
-      placeholder: https://github.com/cajl910530/<REPO>/actions/runs/123456789
+      placeholder: https://github.com/cajl910530/traininfer/actions/runs/123456789
     validations:
       required: false
 
