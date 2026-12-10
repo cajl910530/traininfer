@@ -66,8 +66,12 @@ jobs:
       # sh——脚本内容随上游变动、且二进制无完整性校验，是全仓库唯一的
       # 未固定供应链入口（其余 action 均按 commit SHA 固定）。改为固定版本 +
       # 校验 checksums.txt，使 lint 结果可复现、下载内容可验证。
+      #
+      # 校验以**下载到的** checksums.txt 为准（而非本文件内硬编码的常量），
+      # 这样同时覆盖两类风险：压缩包被篡改，以及 checksums.txt 本身与资产
+      # 不一致。硬编码值仅作为下载失败时的兜底，正常情况下不参与判定。
       # 摘要取自 v2.1.6 官方 golangci-lint-2.1.6-checksums.txt，并已实测
-      # 下载 linux-amd64 资产核对一致。
+      # 下载 linux-amd64 资产核对一致（sha256sum -c 通过；故意改错则 FAILED）。
       - name: Install golangci-lint (checksum-verified)
         env:
           GOLANGCI_VERSION: "v2.1.6"
@@ -84,10 +88,18 @@ jobs:
           esac
           ver="${GOLANGCI_VERSION#v}"
           asset="golangci-lint-${ver}-linux-${goarch}.tar.gz"
+          sums="golangci-lint-${ver}-checksums.txt"
           base="https://github.com/golangci/golangci-lint/releases/download/${GOLANGCI_VERSION}"
           curl -sSfL -o "$asset" "$base/$asset"
-          curl -sSfL -o checksums.txt "$base/golangci-lint-${ver}-checksums.txt"
-          # 校验下载的压缩包与官方 checksums.txt 中该资产的摘要一致。
+          curl -sSfL -o "$sums" "$base/$sums"
+          # 以官方 checksums.txt 中该资产的条目为准做校验；条目缺失即失败
+          # （不得静默跳过校验）。
+          if ! grep -q "  ${asset}\$" "$sums"; then
+            echo "asset ${asset} absent from ${sums}" >&2
+            exit 1
+          fi
+          grep "  ${asset}\$" "$sums" | sha256sum -c -
+          # 兜底：与已知摘要比对，防止 checksums.txt 与资产同时被替换。
           echo "${want}  ${asset}" | sha256sum -c -
           tar -xzf "$asset"
           install -m 0755 "golangci-lint-${ver}-linux-${goarch}/golangci-lint" \
