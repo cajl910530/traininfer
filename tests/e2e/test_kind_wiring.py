@@ -503,7 +503,11 @@ def _generate_gateway_traffic(n, local_port):
     traininfer_gateway_requests_total, so it produces a real, non-zero RPS
     for the load-signal-writer to observe. The upstream (nginx) 404s on the
     POST, but the counter is incremented *before* the proxy (see gateway main),
-    and the pod is Running so the endpoint serves."""
+    and the pod is Running so the endpoint serves.
+
+    Returns (ok_count, errors) where ``errors`` keeps the distinct failure
+    reasons seen, so a zero-delivery run can be diagnosed instead of silently
+    retried away."""
     url = f"http://127.0.0.1:{local_port}/v1/chat/completions"
     body = json.dumps(
         {
@@ -513,6 +517,7 @@ def _generate_gateway_traffic(n, local_port):
         }
     ).encode("utf-8")
     ok = 0
+    errors = []
     for _ in range(n):
         req = urllib.request.Request(
             url, data=body, method="POST", headers={"Content-Type": "application/json"}
@@ -523,12 +528,59 @@ def _generate_gateway_traffic(n, local_port):
                 # the counter increments server-side before the proxy.
                 resp.read()
                 ok += 1
-        except (urllib.error.URLError, urllib.error.HTTPError, OSError):
-            # A 404/502 still means the gateway served the request (counter
-            # incremented). Only a connection failure (port-forward dropped)
-            # is a miss.
-            continue
-    return ok
+        except urllib.error.HTTPError as exc:
+            # The gateway answered with an HTTP status. That still increments
+            # the counter server-side, but record it for diagnosis.
+            _record_error(errors, f"HTTPError {exc.code} {exc.reason}")
+        except (urllib.error.URLError, OSError) as exc:
+            # Connection-level failure (tunnel down, refused, reset, timeout).
+            _record_error(errors, f"{type(exc).__name__}: {exc}")
+    return ok, errors
+
+
+def _record_error(errors, msg, limit=5):
+    """Append ``msg`` to ``errors`` unless an identical entry is already there."""
+    if len(errors) < limit and msg not in errors:
+        errors.append(msg)
+
+
+def _traffic_failure_detail(errors):
+    """Build the assertion message for a zero-delivery traffic burst, including
+    live cluster evidence (Service endpoints + gateway pod state)."""
+    lines = ["gateway traffic burst delivered 0 requests; errors seen:"]
+    if errors:
+        lines.extend(f"  - {e}" for e in errors)
+    else:
+        lines.append("  - (none)")
+    lines.append("--- cluster evidence ---")
+    for label, cmd in (
+        (
+            "endpoints",
+            ["kubectl", "get", "endpoints", GATEWAY_SVC, "-n", NAMESPACE, "-o", "wide"],
+        ),
+        (
+            "pods",
+            [
+                "kubectl",
+                "get",
+                "pods",
+                "-n",
+                NAMESPACE,
+                "-l",
+                "app.kubernetes.io/component=gateway",
+                "-o",
+                "wide",
+            ],
+        ),
+        ("svc", ["kubectl", "get", "svc", GATEWAY_SVC, "-n", NAMESPACE, "-o", "yaml"]),
+    ):
+        try:
+            p = _run(cmd, timeout=30)
+            body = (p.stdout or "").strip() or (p.stderr or "").strip()
+            lines.append(f"[{label}] rc={p.returncode}\n{body}")
+        except Exception as exc:  # pragma: no cover - diagnostic only
+            lines.append(f"[{label}] diagnostic failed: {exc}")
+    return "\n".join(lines)
 
 
 def _wait_for(fn, desc, timeout_s):
@@ -706,12 +758,13 @@ def test_kind_wiring(kind_available):
         GATEWAY_SVC, GATEWAY_SVC_PORT, local_port=TRAFFIC_LOCAL_PORT
     )
     try:
-        sent = _generate_gateway_traffic(TRAFFIC_BURST_N, TRAFFIC_LOCAL_PORT)
-        assert sent > 0, (
-            f"gateway traffic burst failed (0/{TRAFFIC_BURST_N} delivered); "
-            f"port-forward to svc/{GATEWAY_SVC}:{GATEWAY_SVC_PORT} not reachable. "
-            f"Cannot prove the real signal chain without real traffic."
-        )
+        sent, burst_err = _generate_gateway_traffic(TRAFFIC_BURST_N, TRAFFIC_LOCAL_PORT)
+        if sent == 0:
+            # Self-diagnosing failure: a bare "0/N delivered" hides whether the
+            # tunnel, the Service endpoints, or the gateway itself is at fault.
+            # Dump the evidence so the next run is conclusive instead of another
+            # guess.
+            raise AssertionError(_traffic_failure_detail(burst_err))
 
         # The WRITER must write a non-zero annotation (poll, generous window).
         # This is the producer→consumer link: real /metrics over the network →
