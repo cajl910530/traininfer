@@ -139,6 +139,23 @@ DEFAULT_GATEWAY_DEPLOY = "traininfer-inference-gateway"
 # Writer loop cadence: the helm chart must be told to poll every 2s so the
 # real writer→annotation→scale loop is observable within the poll window.
 WRITER_INTERVAL_S = 2
+
+# Controller reconcile cadence, in seconds.
+#
+# This MUST be short enough for the low-watermark window to complete inside the
+# scale-down budget. The controller's `windowComplete` gate requires the sampled
+# window to span >= LowWindow*9/10, and it appends exactly ONE sample per
+# reconcile — so the number of reconciles needed is roughly
+#     ceil(LowWindow*0.9 / controller_interval).
+# With the chart default interval=10s and LowWindow=20s that is 2 samples, but
+# any scheduling jitter or a missed reconcile pushes it past the budget, and CI
+# showed 11 consecutive "low watermark but window incomplete: hold" decisions
+# over 2 minutes at interval=10s.
+#
+# 2s matches WRITER_INTERVAL_S, so the controller samples at the same rate the
+# writer publishes: the window fills as fast as the signal arrives, which is the
+# fastest the real loop can possibly go.
+CONTROLLER_INTERVAL_S = 2
 # Traffic burst that drives the REAL gateway counter: N POSTs to
 # /v1/chat/completions in a short window (only that handler increments the
 # traininfer_gateway_requests_total counter). A tight burst => large RPS.
@@ -878,6 +895,10 @@ def test_kind_wiring(kind_available):
             "tidalController.enabled=true",
             "--set",
             "tidalController.dryRun=false",
+            "--set",
+            # Shorten the reconcile interval so the low-watermark window can
+            # complete within SCALE_TIMEOUT_S (see CONTROLLER_INTERVAL_S).
+            f"tidalController.interval={CONTROLLER_INTERVAL_S}",
             "--set",
             "tidalController.image.repository=traininfer/tidal-controller",
             "--set",
