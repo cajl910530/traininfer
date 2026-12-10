@@ -29,6 +29,14 @@ spec:
         - name: tidal-controller
           image: "{{ .Values.tidalController.image.repository }}:{{ .Values.tidalController.image.tag }}"
           imagePullPolicy: {{ .Values.tidalController.image.pullPolicy }}
+          # 必须显式指定 command：operator 镜像由同一 Dockerfile 编译全部 5 个
+          # 二进制，ENTRYPOINT 固定为 /bin/tidal-decision（潮汐决策器，一次性任务）。
+          # 缺本行时容器会以 tidal-decision 为入口启动，而下方 args 是
+          # tidal-controller 的参数（--interval/--leader-election/...），
+          # tidal-decision 的 flag 集里没有它们，Go flag 包遇未知 flag 即退出非零
+          # → CrashLoopBackOff → Pod 永不 Ready。gateway / load-signal-writer
+          # 两个模板同样以 command 选择各自二进制，此处保持一致。
+          command: ["/bin/tidal-controller"]
           args:
             - "--namespace"
             - {{ .Release.Namespace | quote }}

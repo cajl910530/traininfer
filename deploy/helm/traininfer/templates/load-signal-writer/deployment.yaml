@@ -39,7 +39,10 @@ spec:
             - "--namespace"
             - {{ .Release.Namespace | quote }}
             - "--interval"
-            - "{{ .Values.loadSignalWriter.interval }}s"
+            # 不追加 "s" 后缀：load-signal-writer 的 --interval 是 flag.Int（纯秒数），
+            # 传 "2s" 会让 Go 的 strconv.Atoi 失败、进程以非零退出 → CrashLoopBackOff。
+            # 对比 tidal-controller 的 --interval 是 flag.Duration，那边才需要单位后缀。
+            - {{ .Values.loadSignalWriter.interval | quote }}
             {{- if .Values.loadSignalWriter.dryRun }}
             - "--dry-run"
             {{- end }}

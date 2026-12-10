@@ -191,7 +191,9 @@ loadSignalWriter:
   gatewayMetricsURL: "http://traininfer-gateway:8090/metrics"
   # 目标 Deployment 名（load-signal-writer --deployment），RPS 注解写到它上面。
   targetDeployment: "traininfer-gateway"
-  # 采样间隔（秒），经 --interval 传入（如 10 → 10s）。
+  # 采样间隔，经 --interval 传入。**纯数字秒数**（如 10 → 10 秒），不要写 "10s"：
+  # load-signal-writer 的 --interval 是 flag.Int，带单位后缀会让进程启动即失败。
+  # （tidal-controller.interval 是 flag.Duration，那边才接受 "10s" 形式。）
   interval: 10
   # 干跑模式：只记录 RPS，不实际写注解。
   dryRun: false
