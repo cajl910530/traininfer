@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -227,6 +228,17 @@ func (r *Reconciler) reconcileAt(ctx context.Context, now time.Time) error {
 }
 
 // readPolicy 从 ConfigMap 读取潮汐策略；不存在时返回零值（用 controller 默认）。
+//
+// 数值解析失败不再静默吞掉：此前 ParseFloat/Atoi 的 error 被直接丢弃，
+// "highWM": "abc" 会得到 0，再经 applyPolicyToController 的「<=0 视为未配置」
+// 回退到默认值——错误配置被完全掩盖，运维改了 ConfigMap 却毫无反应且无任何
+// 日志。这里改为记录 ERROR 并返回错误：调用方（reconcileAt）已按
+// "policy read error (using controller defaults)" 处理，即整体退回构造默认，
+// 行为与之前一致，但错误终于可见。
+//
+// 注意：返回 error 时 p 仍被返回，调用方会照常使用；但 reconcileAt 只在
+// err != nil 时打日志、仍继续用该 policy。为避免「半套生效」，此处让
+// applyPolicyToController 的 valid() 承担最终防线（非法水位一律不覆盖）。
 func (r *Reconciler) readPolicy(ctx context.Context) (*Policy, error) {
 	cm, err := r.client.CoreV1().ConfigMaps(r.namespace).Get(ctx, PolicyConfigMapName, metav1.GetOptions{})
 	if err != nil {
@@ -236,23 +248,40 @@ func (r *Reconciler) readPolicy(ctx context.Context) (*Policy, error) {
 		return nil, err
 	}
 	p := &Policy{}
-	if v, ok := cm.Data["rpsPerReplica"]; ok {
-		p.RPSPerReplica, _ = strconv.ParseFloat(v, 64)
+	var bad []string
+	parseF := func(key string, dst *float64) {
+		v, ok := cm.Data[key]
+		if !ok {
+			return
+		}
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil {
+			bad = append(bad, key+"="+v)
+			return
+		}
+		*dst = f
 	}
-	if v, ok := cm.Data["minReady"]; ok {
-		p.MinReady, _ = strconv.Atoi(v)
+	parseI := func(key string, dst *int) {
+		v, ok := cm.Data[key]
+		if !ok {
+			return
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			bad = append(bad, key+"="+v)
+			return
+		}
+		*dst = n
 	}
-	if v, ok := cm.Data["highWM"]; ok {
-		p.HighWM, _ = strconv.ParseFloat(v, 64)
-	}
-	if v, ok := cm.Data["lowWM"]; ok {
-		p.LowWM, _ = strconv.ParseFloat(v, 64)
-	}
-	if v, ok := cm.Data["lowWindowSec"]; ok {
-		p.LowWindowSec, _ = strconv.Atoi(v)
-	}
-	if v, ok := cm.Data["cooldownSec"]; ok {
-		p.CooldownSec, _ = strconv.Atoi(v)
+	parseF("rpsPerReplica", &p.RPSPerReplica)
+	parseI("minReady", &p.MinReady)
+	parseF("highWM", &p.HighWM)
+	parseF("lowWM", &p.LowWM)
+	parseI("lowWindowSec", &p.LowWindowSec)
+	parseI("cooldownSec", &p.CooldownSec)
+	if len(bad) > 0 {
+		return p, fmt.Errorf("invalid policy values in %s: %s", PolicyConfigMapName,
+			strings.Join(bad, ", "))
 	}
 	return p, nil
 }
@@ -271,8 +300,26 @@ func (r *Reconciler) readPolicy(ctx context.Context) (*Policy, error) {
 // 即可让策略变更即时生效。仅在策略显式给出正值时覆盖：留空/为 0 表示「不覆盖，
 // 沿用构造时的默认」，避免把未配置的项误清零值（0 水位会让 Evaluate 失去
 // fail-safe 语义）。
+//
+// 合法性校验（validate）：覆盖前必须拒绝非法水位。tidal-decision 一直校验
+// lowWM < highWM 且水位落在 [0,1)，但 reconciler 这条路径此前没有——而本函数
+// 让策略值第一次真正进入 controller，于是非法配置从「解析后丢弃、无害」变成
+// 「真的生效、有害」：
+//
+//   - 倒置（lowWM >= highWM）：Evaluate 的 overloaded 与 underloaded 判定可能
+//     同时成立，同一份输入给出互相矛盾的决策（反复扩缩振荡）。
+//   - 越界（如 highWM=5.0）：latestRPS > 5*readyCap 恒假 → 永不扩容，容量静默
+//     卡死在现有副本数。
+//   - 解析失败被静默吞掉：readPolicy 用 ParseFloat 且丢弃 error，"abc" 会得到
+//     0，再经「<=0 视为未配置」回退到默认——恰好掩盖了错误配置。
+//
+// 校验失败时**整份策略都不覆盖**（保留构造默认），而不是部分生效：半套参数
+// （新高水位 + 旧低水位）比全用默认值更难排查。
 func applyPolicyToController(c *Controller, policy *Policy) {
 	if policy == nil || c == nil {
+		return
+	}
+	if !policy.valid() {
 		return
 	}
 	if policy.HighWM > 0 {
@@ -287,6 +334,35 @@ func applyPolicyToController(c *Controller, policy *Policy) {
 	if policy.CooldownSec > 0 {
 		c.Cooldown = time.Duration(policy.CooldownSec) * time.Second
 	}
+}
+
+// valid 判断水位是否可用于覆盖 controller。零值视为「未配置」而合法
+// （由调用方跳过覆盖）；一旦两个水位都给出，就必须满足
+// 0 < lowWM < highWM < 1，与 tidal-decision 的校验口径一致。
+//
+// 只校验水位而不校验窗口/冷却：后两者的 <=0 已由调用方解释为「未配置」，
+// 而负值在 time.Duration 下会得到负的窗口，使 windowComplete 恒真
+// （span >= 负数），等于绕过冷启动保护——故此处一并拒绝负值。
+func (p *Policy) valid() bool {
+	if p == nil {
+		return false
+	}
+	if p.LowWindowSec < 0 || p.CooldownSec < 0 {
+		return false
+	}
+	// 两者皆未配置：无可校验，交给默认值。
+	if p.HighWM <= 0 && p.LowWM <= 0 {
+		return true
+	}
+	// 只配置了一个水位：无法判定相对次序，要求其在 (0,1) 内。
+	if p.HighWM <= 0 || p.LowWM <= 0 {
+		wm := p.HighWM
+		if p.LowWM > 0 {
+			wm = p.LowWM
+		}
+		return wm > 0 && wm < 1
+	}
+	return p.LowWM > 0 && p.LowWM < p.HighWM && p.HighWM < 1
 }
 
 // reconcileDeployment 对单个 Deployment 执行一次潮汐决策与执行。
