@@ -908,6 +908,32 @@ def test_kind_wiring(kind_available):
     _kubectl(["apply", "-f", "-"], input_text=tmpl.stdout)
 
     # 4. Policy ConfigMap (drives rpsPerReplica / minReady / watermarks).
+    #
+    # lowWindowSec MUST be a real (positive) number, not "0".
+    #
+    # The controller scales down only when the sampled window covers
+    #     span >= LowWindow * 9/10
+    # (tidal.go windowComplete). With LowWindow left at its 15m default that is
+    # 13.5 minutes of samples — unreachable inside SCALE_TIMEOUT_S=120s, so the
+    # controller correctly logged "low watermark but window incomplete: hold"
+    # and scale-down never fired (observed in CI).
+    #
+    # "0" does NOT disable that gate: applyPolicyToController treats <=0 as
+    # "not configured" and keeps the constructor default, so a "0" here was
+    # silently dead. (It was dead before too — the field was parsed but never
+    # consumed at all until the applyPolicyToController fix — which is exactly
+    # why this value never mattered until scale-down started being asserted.)
+    #
+    # 20s is far below 13.5m yet still a real window: the writer samples every
+    # WRITER_INTERVAL_S=2s, so ~10 samples accumulate within it.
+    #
+    # Note this also makes the scale-down leg deterministic: the test drives it
+    # with the manual LOW_RPS annotation *after* stopping the traffic generator
+    # (step 8), so the recent window contains only low-load samples and the
+    # mean drops under lowWM*readyCap. Leaving the sustained load running here
+    # would be wrong: with 3+ ready replicas the threshold falls to
+    # 0.30*10*3=9.0 RPS while the generator still drives ~30 RPS, i.e. still
+    # "overloaded", so no amount of window tuning would scale down.
     policy = {
         "apiVersion": "v1",
         "kind": "ConfigMap",
@@ -917,7 +943,7 @@ def test_kind_wiring(kind_available):
             "minReady": "1",
             "highWM": "0.75",
             "lowWM": "0.30",
-            "lowWindowSec": "0",
+            "lowWindowSec": "20",
             "cooldownSec": "1",
         },
     }
