@@ -40,6 +40,9 @@ dependencies = [
     "jsonschema>=4.21",
     "kubernetes>=29.0",
     "numpy>=1.26",
+    # zoneinfo 在 Windows 上没有系统 tz 数据库；console 的多个模块在导入期
+    # 就会 ZoneInfo("Asia/Shanghai")，缺这个包会直接 ImportError。
+    "tzdata>=2024.1",
 ]
 
 [project.optional-dependencies]
