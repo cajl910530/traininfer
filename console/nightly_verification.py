@@ -252,6 +252,9 @@ class NightlyVerification:
         """Check if text workload was released before video start.
 
         基于 event_store 真实事件判定；无事件时返回 NOT_CONFIGURED。
+
+        Issue #8 fix: 事件必须在夜间窗口内（上海时间 20:00-08:00），
+        白天事件不能作为夜间释放证据。
         """
         events = self._query_pool_events(pool_id, night_date)
         release_events = [
@@ -267,7 +270,38 @@ class NightlyVerification:
                 "evidence": "无文本释放事件记录",
                 "expectedTime": "before 23:00",
             }
-        latest = max(release_events, key=lambda e: e.get("at", ""))
+
+        # Issue #8 fix: 过滤夜间窗口内的事件（上海时间 20:00-08:00）
+        # 事件时间 at 是 UTC ISO 格式，需要转换到上海时间判断
+        night_events = []
+        for event in release_events:
+            event_time_str = event.get("at", "")
+            if not event_time_str:
+                continue
+            try:
+                # 解析 UTC 时间
+                event_time_utc = datetime.fromisoformat(event_time_str.replace("Z", "+00:00"))
+                # 转换到上海时间
+                event_time_shanghai = event_time_utc.astimezone(self.tz)
+                # 检查是否在上海时间 20:00-08:00 之间（跨夜窗口）
+                hour = event_time_shanghai.hour
+                # 夜间窗口：20:00-23:59 或 00:00-07:59
+                if hour >= 20 or hour < 8:
+                    night_events.append(event)
+            except Exception:
+                # 时间解析失败，跳过该事件
+                continue
+
+        if not night_events:
+            return {
+                "checkName": "text_release",
+                "passed": False,
+                "status": "NOT_NIGHT_WINDOW",
+                "evidence": "释放事件不在夜间窗口内（上海时间 20:00-08:00）",
+                "expectedTime": "before 23:00",
+            }
+
+        latest = max(night_events, key=lambda e: e.get("at", ""))
         return {
             "checkName": "text_release",
             "passed": True,
@@ -411,8 +445,38 @@ class NightlyVerification:
                 "evidence": f"检测到 {len(valid_events) - len(unique_events)} 个重复的释放事件，拒绝验证",
                 "expectedTime": "before 08:00",
             }
-        
-        latest = max(unique_events, key=lambda e: e.get("at", ""))
+
+        # Issue #8 fix: 过滤夜间窗口内的事件（上海时间 20:00-08:00）
+        # 事件时间 at 是 UTC ISO 格式，需要转换到上海时间判断
+        night_events = []
+        for event in unique_events:
+            event_time_str = event.get("at", "")
+            if not event_time_str:
+                continue
+            try:
+                # 解析 UTC 时间
+                event_time_utc = datetime.fromisoformat(event_time_str.replace("Z", "+00:00"))
+                # 转换到上海时间
+                event_time_shanghai = event_time_utc.astimezone(self.tz)
+                # 检查是否在上海时间 20:00-08:00 之间（跨夜窗口）
+                hour = event_time_shanghai.hour
+                # 夜间窗口：20:00-23:59 或 00:00-07:59
+                if hour >= 20 or hour < 8:
+                    night_events.append(event)
+            except Exception:
+                # 时间解析失败，跳过该事件
+                continue
+
+        if not night_events:
+            return {
+                "checkName": "video_release",
+                "passed": False,
+                "status": "NOT_NIGHT_WINDOW",
+                "evidence": "视频释放事件不在夜间窗口内（上海时间 20:00-08:00）",
+                "expectedTime": "before 08:00",
+            }
+
+        latest = max(night_events, key=lambda e: e.get("at", ""))
         return {
             "checkName": "video_release",
             "passed": True,
@@ -618,6 +682,8 @@ class NightlyVerification:
 
         基于 device_sampler 数据库中的真实采样记录计算；
         无采样数据时 cardHours 为 None（UNKNOWN），不伪造数值。
+
+        Issue #9 fix: 只计算属于指定资源池的设备采样，其他池的采样不能计入。
         """
         db_file = self.db_path.parent / "device_sampler.db"
         if not db_file.exists():
@@ -635,13 +701,15 @@ class NightlyVerification:
         try:
             with sqlite3.connect(db_file) as conn:
                 conn.row_factory = sqlite3.Row
-                # 按设备统计采样时长（每 5 秒一个采样点）
+                # Issue #9 fix: 按资源池过滤设备采样
+                # device_samples 表的 extra 字段包含 poolId
                 cursor = conn.execute(
                     """SELECT device_uuid, COUNT(*) as sample_cnt
                        FROM device_samples
                        WHERE sample_at >= ? AND sample_at <= ?
+                       AND json_extract(extra, '$.poolId') = ?
                        GROUP BY device_uuid""",
-                    (start_time, end_time),
+                    (start_time, end_time, pool_id),
                 )
                 rows = [dict(r) for r in cursor.fetchall()]
 
@@ -650,11 +718,11 @@ class NightlyVerification:
                     "poolId": pool_id,
                     "startTime": start_time,
                     "endTime": end_time,
-                    "cardHours": None,  # UNKNOWN：无采样
+                    "cardHours": None,  # UNKNOWN：无该池的采样
                     "status": "UNKNOWN",
                     "deviceCount": 0,
                     "breakdown": [],
-                    "evidence": "时段内无设备采样记录",
+                    "evidence": f"时段内无资源池 {pool_id} 的设备采样记录",
                 }
 
             # 每设备卡时 = 采样数 * 采样间隔(5s) / 3600

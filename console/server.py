@@ -3446,13 +3446,15 @@ class Handler(BaseHTTPRequestHandler):
 
         # v2.1 Device sampling API
         if path == "/api/v2/devices/samples":
+            # Issue #8 fix: GET 必须返回 samples 字段，包含真实样本记录
             import device_sampler
             try:
                 sampler = device_sampler.get_device_sampler()
-                devices = sampler.get_device_registry()
-                return self.send(200, {"devices": devices, "count": len(devices)})
+                samples = sampler.get_latest_samples(limit=100)
+                sample_dicts = [s.to_dict() for s in samples if hasattr(s, "to_dict")]
+                return self.send(200, {"samples": sample_dicts, "count": len(sample_dicts)})
             except Exception as e:
-                return self.send_error(500, f"设备列表查询失败: {e}")
+                return self.send_error(500, f"样本查询失败: {e}")
 
         # v2.1 Cost calculation API
         if path == "/api/v2/cost/reports":
@@ -3712,17 +3714,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, device)
             except Exception as e:
                 return self.send_error(500, f"设备查询失败: {e}")
-
-        if path == "/api/v2/devices/samples":
-            import device_telemetry
-
-            store = device_telemetry.get_telemetry_store(DATA / "devices.db")
-
-            try:
-                samples = store.get_latest_samples(limit=100)
-                return self.send(200, {"samples": samples, "count": len(samples)})
-            except Exception as e:
-                return self.send_error(500, f"样本查询失败: {e}")
 
         # Admission control APIs (v2.0 B05)
         if path == "/api/v2/admission/gates":
@@ -5516,6 +5507,25 @@ class Handler(BaseHTTPRequestHandler):
                 if not target:
                     raise ValueError("target 必填")
 
+                # Issue #3 fix: 验证 target 必须是合法值（video 或 text）
+                if target not in ("video", "text"):
+                    raise ValueError(f"target 必须是 'video' 或 'text'，收到: {target}")
+
+                # Issue #3 fix: 验证 expiresAt 不能是过去时间（防止提交已过期的意图）
+                if expires_at:
+                    try:
+                        # 使用全局导入的 datetime 和 timezone，避免局部导入遮蔽
+                        expires_dt = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+                        if expires_dt.tzinfo is None:
+                            expires_dt = expires_dt.replace(tzinfo=timezone.utc)
+                        now = datetime.now(timezone.utc)
+                        if expires_dt < now:
+                            raise ValueError(f"expiresAt 不能是过去时间: {expires_at}")
+                    except ValueError as e:
+                        if "过去时间" in str(e):
+                            raise
+                        raise ValueError(f"expiresAt 格式无效: {expires_at}")
+
                 idempotency_key = self.headers.get("Idempotency-Key")
                 if not idempotency_key:
                     return self._handoff_error(
@@ -5609,11 +5619,19 @@ class Handler(BaseHTTPRequestHandler):
                 )
 
             except ValueError as e:
+                # Issue #3 fix: KEY_REUSED 必须返回 409 Conflict，不是 400
+                if "KEY_REUSED" in str(e):
+                    return self._handoff_error(
+                        409, "KEY_REUSED", str(e), retryable=False
+                    )
                 # ACTIVE_OPERATION: 同池同晚重复提交
                 if "ACTIVE_OPERATION" in str(e):
                     return self._handoff_error(
                         409, "ACTIVE_OPERATION", str(e), retryable=True
                     )
+                # 输入验证错误：target/expiresAt 等参数错误
+                if any(keyword in str(e) for keyword in ["target", "expiresAt", "过去时间", "格式无效"]):
+                    return self._handoff_error(400, "BAD_REQUEST", str(e), retryable=False)
                 return self._handoff_error(400, "BAD_REQUEST", str(e), retryable=False)
             except Exception as e:
                 return self.send_error(500, f"交接操作创建失败: {e}")

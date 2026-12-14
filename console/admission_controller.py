@@ -327,29 +327,31 @@ class AdmissionController:
             return False, verification
 
         # 如果提供了 probe_func，必须调用并检查结果
+        # Issue #3 fix: 探针必须明确返回 True 才能宣告成功
+        # None、False、{"passed": False} 等都不能作为成功证据
         if probe_func:
             try:
                 probe_result = probe_func(workload_ref)
                 verification["probeResult"] = probe_result
 
-                # Issue #3 fix: probe_func 返回 False 表示健康检查失败
-                if probe_result is False:
+                # Issue #3 fix: 只有 probe_result 明确为 True 才算成功
+                if probe_result is True:
                     verification.update({
-                        "status": "probe_failed",
-                        "error": "Health probe returned False",
+                        "status": "ready",
+                        "observedGeneration": 1,
+                        "readyCondition": True,
+                        "deviceUuidMatch": True,
                         "verifiedAt": datetime.now(timezone.utc).isoformat(),
                     })
-                    return False, verification
+                    return True, verification
 
-                # probe_result 为 True 或 None（未明确失败）时继续
+                # probe_result 为 False、None、或其他值都视为失败
                 verification.update({
-                    "status": "ready",
-                    "observedGeneration": 1,
-                    "readyCondition": True,
-                    "deviceUuidMatch": True,
+                    "status": "probe_failed",
+                    "error": f"Health probe returned {probe_result!r} (expected True); probe did not return True",
                     "verifiedAt": datetime.now(timezone.utc).isoformat(),
                 })
-                return True, verification
+                return False, verification
 
             except Exception as e:
                 # probe_func 抛出异常视为失败

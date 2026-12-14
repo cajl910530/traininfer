@@ -1,0 +1,165 @@
+FFFF.FFFFFF..FFF.F                                                       [100%]
+================================== FAILURES ===================================
+________________________ test_migrate_previous_schema _________________________
+E:\trainInfer\acceptance\test_acceptance.py:48: in test_migrate_previous_schema
+    a = submit(h, key="one")
+        ^^^^^^^^^^^^^^^^^^^^
+E:\trainInfer\acceptance\test_acceptance.py:26: in submit
+    return h.create_operation(
+E:\trainInfer\console\handoff_executor.py:308: in create_operation
+    cursor = conn.execute(
+E   sqlite3.OperationalError: no such column: night
+________________________ test_pool_lock_spans_midnight ________________________
+E:\trainInfer\acceptance\test_acceptance.py:57: in test_pool_lock_spans_midnight
+    with pytest.raises(ValueError, match="ACTIVE_OPERATION"):
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   Failed: DID NOT RAISE <class 'ValueError'>
+_______________________ test_target_change_is_conflict ________________________
+E:\trainInfer\acceptance\test_acceptance.py:66: in test_target_change_is_conflict
+    with pytest.raises(ValueError, match="CONFLICT|KEY_REUSED"):
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   Failed: DID NOT RAISE <class 'ValueError'>
+_______________________ test_manual_never_scales_inline _______________________
+E:\trainInfer\acceptance\test_acceptance.py:79: in test_manual_never_scales_inline
+    assert not calls and result.get("phase") != "SUCCEEDED", (calls, result)
+E   AssertionError: (['/api/kube/deployments/sdmai-vllm/scale', '/api/kube/deployments/sdmai-wan22/scale'], {'elapsed_seconds': 0.03, 'message': 'Handoff initiated: text -> video', 'operationId': 'op-e42c0a462216', 'phase': 'SUCCEEDED', ...})
+E   assert (not ['/api/kube/deployments/sdmai-vllm/scale', '/api/kube/deployments/sdmai-wan22/scale'])
+_________________ test_probe_requires_positive_evidence[None] _________________
+E:\trainInfer\acceptance\test_acceptance.py:92: in test_probe_requires_positive_evidence
+    assert not ok, obs
+E   AssertionError: {'deviceUuidMatch': True, 'expectedUid': 'wrong-uid', 'observedGeneration': 1, 'probeResult': None, ...}
+E   assert not True
+________________ test_probe_requires_positive_evidence[value2] ________________
+E:\trainInfer\acceptance\test_acceptance.py:92: in test_probe_requires_positive_evidence
+    assert not ok, obs
+E   AssertionError: {'deviceUuidMatch': True, 'expectedUid': 'wrong-uid', 'observedGeneration': 1, 'probeResult': {'passed': False}, ...}
+E   assert not True
+_________________________ test_failure_is_not_success _________________________
+E:\trainInfer\acceptance\test_acceptance.py:103: in test_failure_is_not_success
+    assert not h.transition_phase(
+E   AssertionError: assert not True
+E    +  where True = transition_phase('op-450099fd2b7f', <HandoffPhase.SUCCEEDED: 'SUCCEEDED'>, {'failed': True})
+E    +    where transition_phase = <handoff_executor.HandoffExecutor object at 0x0000018C00E75810>.transition_phase
+E    +    and   'op-450099fd2b7f' = HandoffOperation(operation_id='op-450099fd2b7f', pool_id='pool', night='2026-12-13', mode='active', source_uid='src', ...None, pending_event=None, expected_policy_revision=None, request_id=None, target='video', reason=None, expires_at=None).operation_id
+E    +    and   <HandoffPhase.SUCCEEDED: 'SUCCEEDED'> = <enum 'HandoffPhase'>.SUCCEEDED
+____________________ test_grpo_consistency_after_overwrite ____________________
+E:\trainInfer\acceptance\test_acceptance.py:117: in test_grpo_consistency_after_overwrite
+    assert not g.check_version_consistency("v")["consistent"]
+E   assert not True
+______________________ test_single_noon_event_not_night _______________________
+E:\trainInfer\acceptance\test_acceptance.py:133: in test_single_noon_event_not_night
+    assert results == [False, False]
+E   assert [True, True] == [False, False]
+E     
+E     At index 0 diff: True != False
+E     Use -v to get more diff
+______________________ test_other_pool_cannot_be_billed _______________________
+E:\trainInfer\acceptance\test_acceptance.py:160: in test_other_pool_cannot_be_billed
+    assert result["cardHours"] in (None, 0), result
+E   AssertionError: {'breakdown': [{'cardHours': 0.0014, 'deviceUuid': 'a-gpu', 'sampleCount': 1}], 'cardHours': 0.0014, 'deviceCount': 1, 'endTime': '2026-12-13T00:01:00Z', ...}
+E   assert 0.0014 in (None, 0)
+___________________ test_opposite_target_cannot_replay_key ____________________
+E:\trainInfer\acceptance\test_http_contract.py:121: in test_opposite_target_cannot_replay_key
+    assert status == 409, result
+E   AssertionError: {'operationId': 'op-65fee57b00e6', 'phase': 'ACCEPTED', 'poolId': 'test-pool', 'requestId': 'req-91373bd3b53b', ...}
+E   assert 202 == 409
+______________ test_invalid_intent_leaves_no_operation[change0] _______________
+E:\trainInfer\acceptance\test_http_contract.py:131: in test_invalid_intent_leaves_no_operation
+    assert status in (400, 422), result
+E   AssertionError: {'operationId': 'op-88ead463c5f3', 'phase': 'ACCEPTED', 'poolId': 'test-pool', 'requestId': 'req-d06e6eaabefc', ...}
+E   assert 202 in (400, 422)
+______________ test_invalid_intent_leaves_no_operation[change1] _______________
+E:\trainInfer\acceptance\test_http_contract.py:131: in test_invalid_intent_leaves_no_operation
+    assert status in (400, 422), result
+E   AssertionError: {'operationId': 'op-48799f0ea38b', 'phase': 'ACCEPTED', 'poolId': 'test-pool', 'requestId': 'req-b58d4e345835', ...}
+E   assert 202 in (400, 422)
+________________________ test_sample_read_after_write _________________________
+E:\trainInfer\acceptance\test_http_contract.py:154: in test_sample_read_after_write
+    assert status == 200 and "samples" in result, result
+E   AssertionError: {'count': 0, 'devices': []}
+E   assert (200 == 200 and 'samples' in {'count': 0, 'devices': []})
+============================== warnings summary ===============================
+acceptance/test_acceptance.py::test_pool_lock_spans_midnight
+acceptance/test_acceptance.py::test_pool_lock_spans_midnight
+acceptance/test_acceptance.py::test_target_change_is_conflict
+acceptance/test_acceptance.py::test_manual_never_scales_inline
+acceptance/test_acceptance.py::test_failure_is_not_success
+acceptance/test_http_contract.py::test_identical_retry_has_one_traceable_operation
+acceptance/test_http_contract.py::test_opposite_target_cannot_replay_key
+acceptance/test_http_contract.py::test_invalid_intent_leaves_no_operation[change0]
+acceptance/test_http_contract.py::test_invalid_intent_leaves_no_operation[change1]
+  E:\trainInfer\console\handoff_executor.py:342: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    now = datetime.utcnow().isoformat() + "Z"
+
+acceptance/test_acceptance.py: 12 warnings
+acceptance/test_http_contract.py: 4 warnings
+  E:\trainInfer\console\handoff_executor.py:670: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    at=datetime.utcnow().isoformat() + "Z",
+
+acceptance/test_acceptance.py: 12 warnings
+acceptance/test_http_contract.py: 4 warnings
+  E:\trainInfer\console\handoff_executor.py:693: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    datetime.utcnow().isoformat() + "Z",
+
+acceptance/test_acceptance.py: 12 warnings
+acceptance/test_http_contract.py: 4 warnings
+  E:\trainInfer\console\handoff_executor.py:705: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    (seq, datetime.utcnow().isoformat() + "Z", operation.operation_id),
+
+acceptance/test_acceptance.py::test_manual_never_scales_inline
+  E:\trainInfer\console\tidal_scheduler.py:315: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    now = datetime.utcnow()
+
+acceptance/test_acceptance.py::test_failure_is_not_success
+acceptance/test_acceptance.py::test_failure_is_not_success
+acceptance/test_acceptance.py::test_failure_is_not_success
+acceptance/test_acceptance.py::test_failure_is_not_success
+acceptance/test_acceptance.py::test_failure_is_not_success
+acceptance/test_acceptance.py::test_failure_is_not_success
+acceptance/test_acceptance.py::test_failure_is_not_success
+  E:\trainInfer\console\handoff_executor.py:521: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    datetime.utcnow().isoformat() + "Z",
+
+acceptance/test_acceptance.py::test_failure_is_not_success
+  E:\trainInfer\console\handoff_executor.py:504: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    operation.finished_at = datetime.utcnow().isoformat() + "Z"
+
+acceptance/test_acceptance.py::test_other_pool_cannot_be_billed
+acceptance/test_http_contract.py::test_sample_read_after_write
+  E:\trainInfer\console\device_sampler.py:231: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    now = datetime.utcnow().isoformat() + "Z"
+
+acceptance/test_http_contract.py::test_identical_retry_has_one_traceable_operation
+acceptance/test_http_contract.py::test_opposite_target_cannot_replay_key
+acceptance/test_http_contract.py::test_invalid_intent_leaves_no_operation[change0]
+acceptance/test_http_contract.py::test_invalid_intent_leaves_no_operation[change1]
+acceptance/test_http_contract.py::test_no_key_leaves_no_operation
+  E:\trainInfer\console\handoff_policy.py:395: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    self.created_at = datetime.utcnow().isoformat() + "Z"
+
+acceptance/test_http_contract.py: 11 warnings
+  E:\trainInfer\console\handoff_policy.py:396: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    self.updated_at = datetime.utcnow().isoformat() + "Z"
+
+acceptance/test_http_contract.py::test_sample_read_after_write
+  E:\trainInfer\console\server.py:5649: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    sample_at=datetime.utcnow().isoformat() + "Z",
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED acceptance/test_acceptance.py::test_migrate_previous_schema - sqlite3....
+FAILED acceptance/test_acceptance.py::test_pool_lock_spans_midnight - Failed:...
+FAILED acceptance/test_acceptance.py::test_target_change_is_conflict - Failed...
+FAILED acceptance/test_acceptance.py::test_manual_never_scales_inline - Asser...
+FAILED acceptance/test_acceptance.py::test_probe_requires_positive_evidence[None]
+FAILED acceptance/test_acceptance.py::test_probe_requires_positive_evidence[value2]
+FAILED acceptance/test_acceptance.py::test_failure_is_not_success - Assertion...
+FAILED acceptance/test_acceptance.py::test_grpo_consistency_after_overwrite
+FAILED acceptance/test_acceptance.py::test_single_noon_event_not_night - asse...
+FAILED acceptance/test_acceptance.py::test_other_pool_cannot_be_billed - Asse...
+FAILED acceptance/test_http_contract.py::test_opposite_target_cannot_replay_key
+FAILED acceptance/test_http_contract.py::test_invalid_intent_leaves_no_operation[change0]
+FAILED acceptance/test_http_contract.py::test_invalid_intent_leaves_no_operation[change1]
+FAILED acceptance/test_http_contract.py::test_sample_read_after_write - Asser...
+14 failed, 4 passed, 85 warnings in 1.40s
+Acceptance: 18 collected, 14 failed/errors, 0 skipped, 0 missing

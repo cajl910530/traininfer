@@ -290,6 +290,9 @@ def trigger_manual_handoff(target: str = "video", pool_id: str = "default") -> D
     Issue 12 fix: 统一交接入口——旧手动交接现在通过 HandoffExecutor 创建
     可追踪的操作记录，而非直接调用 K8s scale API。
 
+    控制台只提交意图（创建操作记录），实际执行由独立的执行器负责。
+    不直接修改 Deployment 副本数，确保状态与持久化一致。
+
     Args:
         target: "video" or "text"
         pool_id: 资源池 ID（用于创建 HandoffOperation）
@@ -305,9 +308,9 @@ def trigger_manual_handoff(target: str = "video", pool_id: str = "default") -> D
 
     if target not in ["video", "text"]:
         _log(f"[HANDOFF] ERROR: Invalid target '{target}'")
-        return {"error": "target must be 'video' or 'text'"}
+        return {"error": "target must be 'video' or 'text'", "code": "INVALID_TARGET"}
 
-    # Issue 12: 尝试通过统一 HandoffExecutor 创建操作
+    # Issue 12: 通过统一 HandoffExecutor 创建操作（只提交意图，不执行）
     try:
         from handoff_executor import HandoffExecutor
         executor = HandoffExecutor()
@@ -319,7 +322,7 @@ def trigger_manual_handoff(target: str = "video", pool_id: str = "default") -> D
         target_deployment = "sdmai-wan22" if target == "video" else "sdmai-vllm"
         source_deployment = "sdmai-vllm" if source == "text" else "sdmai-wan22"
 
-        # 创建交接操作（PREFLIGHT 状态）
+        # 创建交接操作（PREFLIGHT 状态）——只记录意图，不执行
         operation = executor.create_operation(
             pool_id=pool_id,
             night=tonight,
@@ -333,80 +336,38 @@ def trigger_manual_handoff(target: str = "video", pool_id: str = "default") -> D
         )
 
         _log(f"[HANDOFF] Created operation {operation.operation_id} via executor")
+        _log(f"[HANDOFF] Operation submitted, awaiting executor processing")
 
-        # 执行实际 K8s 操作（scaling）
-        scale_path_source = f"/api/kube/deployments/{source_deployment}/scale"
-        _log(f"[HANDOFF] Step 1/2: Stopping source '{source}' ({source_deployment})")
-        stop_result = _k8s_patch(scale_path_source, {"replicas": 0})
-
-        if "error" in stop_result:
-            from handoff_executor import HandoffPhase, HandoffOutcome
-            executor.transition_phase(
-                operation.operation_id,
-                HandoffPhase.FAILED,
-                evidence={"error": stop_result["error"]},
-                outcome=HandoffOutcome.FAILED,
-                error=f"Failed to stop source: {stop_result['error']}",
-            )
-            return {"error": f"Failed to stop {source}: {stop_result['error']}", "operationId": operation.operation_id}
-
-        scale_path_target = f"/api/kube/deployments/{target_deployment}/scale"
-        _log(f"[HANDOFF] Step 2/2: Starting target '{target}' ({target_deployment})")
-        start_result = _k8s_patch(scale_path_target, {"replicas": 1})
-
-        if "error" in start_result:
-            from handoff_executor import HandoffPhase, HandoffOutcome
-            executor.transition_phase(
-                operation.operation_id,
-                HandoffPhase.FAILED,
-                evidence={"error": start_result["error"]},
-                outcome=HandoffOutcome.FAILED,
-                error=f"Failed to start target: {start_result['error']}",
-            )
-            return {"error": f"Failed to start {target}: {start_result['error']}", "operationId": operation.operation_id}
-
-        # 标记操作成功（通过 phase transition）
-        from handoff_executor import HandoffPhase, HandoffOutcome
-        executor.transition_phase(
-            operation.operation_id,
-            HandoffPhase.SUCCEEDED,
-            evidence={"target_deployment": target_deployment, "source_deployment": source_deployment},
-            outcome=HandoffOutcome.COMPLETED,
-        )
-
+        # 返回受理状态，不执行实际 K8s 操作
+        # 实际执行由独立的执行器或调度器负责
         elapsed = time.time() - start_time
-        _log(f"[HANDOFF] Complete: {source} -> {target} in {elapsed:.2f}s")
+        _log(f"[HANDOFF] Intent submitted in {elapsed:.2f}s")
 
         return {
-            "success": True,
             "operationId": operation.operation_id,
-            "message": f"Handoff initiated: {source} -> {target}",
-            "target_deployment": target_deployment,
+            "phase": "ACCEPTED",
+            "poolId": pool_id,
+            "target": target,
+            "message": f"Handoff intent submitted: {source} -> {target}",
+            "statusUrl": f"/api/v2/handoffs/{operation.operation_id}",
             "elapsed_seconds": round(elapsed, 2),
-            "phase": "SUCCEEDED",
         }
 
     except ImportError as e:
-        # Issue #12 fix: 禁止降级到 legacy 模式
-        # HandoffExecutor 不可用是严重错误，必须抛出而非静默降级
         _log(f"[HANDOFF] ERROR: HandoffExecutor import failed: {e}")
         return {
             "error": f"HandoffExecutor unavailable: {e}",
             "message": "统一执行链路不可用，拒绝执行交接操作",
             "code": "EXECUTOR_UNAVAILABLE",
         }
-
     except ValueError as e:
-        # Issue #10 fix: ACTIVE_OPERATION 等冲突错误必须返回，不降级
         _log(f"[HANDOFF] ERROR: Operation conflict: {e}")
         return {
             "error": str(e),
             "message": "交接操作冲突，拒绝执行",
             "code": "ACTIVE_OPERATION",
         }
-
     except Exception as e:
-        # Issue #12 fix: 其他异常也不降级，明确返回错误
         _log(f"[HANDOFF] ERROR: Executor failed: {e}")
         return {
             "error": str(e),

@@ -275,7 +275,11 @@ class GRPOTrajectory:
         return hasher.hexdigest()[:16]
 
     def check_version_consistency(self, version_id: str) -> Dict:
-        """Check consistency of a model version."""
+        """Check consistency of a model version.
+
+        Issue #7 fix: 必须验证当前真实内容与登记时不可变摘要对照。
+        如果文件内容被修改，哈希不匹配，返回 consistent=False。
+        """
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.execute(
@@ -299,6 +303,18 @@ class GRPOTrajectory:
             model_path = Path(version["model_path"])
             if not model_path.exists():
                 issues.append("Model path does not exist")
+            else:
+                # Issue #7 fix: 验证当前文件内容与登记的哈希是否匹配
+                current_hash = self._calculate_model_hash(version["model_path"])
+                registered_hash = version["model_hash"]
+
+                if current_hash.startswith("ERROR"):
+                    issues.append(f"Cannot compute current hash: {current_hash}")
+                elif current_hash != registered_hash:
+                    issues.append(
+                        f"Model content changed: registered hash {registered_hash}, "
+                        f"current hash {current_hash}"
+                    )
 
             # Check if LoRA config is valid if not merged
             if not version["merged"] and version.get("lora_config"):

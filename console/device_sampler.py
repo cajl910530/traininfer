@@ -314,6 +314,41 @@ class DeviceSampler:
 
             return samples
 
+    def get_latest_samples(self, limit: int = 100) -> List[DeviceSample]:
+        """Get latest samples across all devices (for API GET endpoint).
+
+        Issue #8 fix: GET /api/v2/devices/samples must return samples written by POST.
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+
+            cursor = conn.execute(
+                """SELECT * FROM device_samples
+                   ORDER BY sample_at DESC LIMIT ?""",
+                (limit,),
+            )
+            samples = []
+
+            for row in cursor.fetchall():
+                samples.append(
+                    DeviceSample(
+                        sample_id=row["sample_id"],
+                        device_uuid=row["device_uuid"],
+                        node_uid=row["node_uid"],
+                        sample_at=row["sample_at"],
+                        collector_id=row["collector_id"],
+                        busy_pct=row["busy_pct"],
+                        memory_bytes=row["memory_bytes"],
+                        power_w=row["power_w"],
+                        temperature_c=row["temperature_c"],
+                        owner=row["owner"],
+                        quality=row["quality"],
+                        metadata=json.loads(row["metadata_json"]) if row["metadata_json"] else {},
+                    )
+                )
+
+            return samples
+
     def segment_time_intervals(
         self, device_uuid: str, start_time: str, end_time: str
     ) -> List[TimeInterval]:
