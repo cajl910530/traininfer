@@ -1,0 +1,14 @@
+{
+  "tenant": "user-123",
+  "pool": "sdmai-physical-0",
+  "intent_type": "handoff",
+  "target": "video",
+  "idempotency_key": "handoff-20261214-night-window",
+  "metadata": {
+    "reason": "night-window",
+    "submitted_by": "scheduler",
+    "priority": "normal"
+  },
+  "expires_at": "2026-12-14T15:02:00Z",
+  "expected_policy_revision": 12
+}

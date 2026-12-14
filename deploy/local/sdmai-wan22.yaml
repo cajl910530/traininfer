@@ -1,0 +1,70 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sdmai-wan22
+  namespace: gpu-lab
+spec:
+  replicas: 0
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: sdmai-wan22
+  template:
+    metadata:
+      labels:
+        app: sdmai-wan22
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/hostname: sdmai
+      schedulerName: hami-scheduler
+      runtimeClassName: nvidia
+      containers:
+        - name: comfyui
+          image: docker.io/library/python:3.12-slim-bookworm
+          imagePullPolicy: IfNotPresent
+          workingDir: /home/sdmai/ai/ComfyUI-wan22
+          command: ["/usr/local/bin/python", "-B", "main.py"]
+          args: ["--listen", "0.0.0.0", "--port", "8188"]
+          env:
+            - name: PYTHONPATH
+              value: /home/sdmai/ai/ComfyUI-wan22/.venv/lib/python3.12/site-packages
+          ports:
+            - containerPort: 8188
+          readinessProbe:
+            httpGet:
+              path: /system_stats
+              port: 8188
+          terminationMessagePolicy: FallbackToLogsOnError
+          resources:
+            limits:
+              nvidia.com/gpu: 1
+              nvidia.com/gpucores: 100
+              nvidia.com/gpumem: 90000
+          volumeMounts:
+            - name: comfyui
+              mountPath: /home/sdmai/ai/ComfyUI-wan22
+            - name: admission
+              mountPath: /home/sdmai/ai/ComfyUI-wan22/custom_nodes/traininfer_nightly_admission
+              readOnly: true
+      volumes:
+        - name: admission
+          configMap:
+            name: sdmai-wan22-admission
+        - name: comfyui
+          hostPath:
+            path: /home/sdmai/ai/ComfyUI-wan22
+            type: Directory
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sdmai-wan22
+  namespace: gpu-lab
+spec:
+  selector:
+    app: sdmai-wan22
+  ports:
+    - port: 8188
+      targetPort: 8188

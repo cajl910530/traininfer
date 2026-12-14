@@ -1,0 +1,106 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://traininfer.io/schemas/handoff_operation.schema.json",
+  "title": "HandoffOperation",
+  "description": "Handoff operation state and metadata",
+  "type": "object",
+  "required": ["operationId", "poolId", "target", "status", "submittedAt"],
+  "properties": {
+    "operationId": {
+      "type": "string",
+      "pattern": "^op-[a-z0-9-]+$",
+      "description": "Operation identifier"
+    },
+    "poolId": {
+      "type": "string",
+      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+      "description": "Resource pool identifier"
+    },
+    "target": {
+      "type": "string",
+      "enum": ["text", "video"],
+      "description": "Handoff target"
+    },
+    "status": {
+      "type": "string",
+      "enum": ["pending", "accepted", "in_progress", "succeeded", "failed", "rolled_back", "blocked", "cancelled"],
+      "description": "Operation status"
+    },
+    "phase": {
+      "type": "string",
+      "enum": [
+        "PREFLIGHT",
+        "QUIESCE",
+        "DRAIN",
+        "RELEASE",
+        "START",
+        "VERIFY",
+        "OPEN",
+        "SUCCEEDED",
+        "FAILED",
+        "ROLLED_BACK",
+        "BLOCKED"
+      ],
+      "description": "Current phase"
+    },
+    "submittedAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Submission timestamp (RFC3339 UTC)"
+    },
+    "startedAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Start timestamp"
+    },
+    "finishedAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Finish timestamp"
+    },
+    "deadline": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Deadline for completion"
+    },
+    "sourceUid": {
+      "type": "string",
+      "description": "Source workload UID"
+    },
+    "targetUid": {
+      "type": "string",
+      "description": "Target workload UID"
+    },
+    "policyHash": {
+      "type": "string",
+      "description": "Hash of the policy used for this operation"
+    },
+    "epoch": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Epoch number"
+    },
+    "lastSeq": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Last event sequence number"
+    },
+    "requestId": {
+      "type": "string",
+      "description": "Request identifier for tracing"
+    },
+    "reason": {
+      "type": "string",
+      "description": "Reason for the handoff (e.g., night-window, manual)"
+    },
+    "parentOperationId": {
+      "type": "string",
+      "description": "Parent operation ID if this is a retry"
+    },
+    "error": {
+      "type": "string",
+      "description": "Error message if status is failed"
+    }
+  },
+  "additionalProperties": false
+}

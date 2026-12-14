@@ -1,0 +1,53 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://traininfer.io/schemas/intent.schema.json",
+  "title": "Intent",
+  "description": "Intent submission for v2.0 control plane",
+  "type": "object",
+  "required": ["tenant", "pool", "intent_type", "target"],
+  "properties": {
+    "tenant": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 253,
+      "description": "Tenant identifier"
+    },
+    "pool": {
+      "type": "string",
+      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+      "description": "Resource pool identifier"
+    },
+    "intent_type": {
+      "type": "string",
+      "enum": ["handoff", "scale", "pause", "resume", "restart"],
+      "description": "Type of intent"
+    },
+    "target": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 253,
+      "description": "Target workload or action"
+    },
+    "idempotency_key": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+      "description": "Optional idempotency key (auto-generated if not provided)"
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Optional metadata dictionary"
+    },
+    "expires_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Optional expiration time (RFC3339 UTC)"
+    },
+    "expected_policy_revision": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Optional expected policy revision for optimistic locking"
+    }
+  },
+  "additionalProperties": false
+}

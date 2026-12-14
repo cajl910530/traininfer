@@ -1,0 +1,89 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://traininfer.io/schemas/handoff_event.schema.json",
+  "title": "HandoffEvent",
+  "description": "Event emitted during handoff operation",
+  "type": "object",
+  "required": ["schemaVersion", "operationId", "seq", "poolId", "phase", "outcome", "at"],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 2,
+      "description": "Schema version"
+    },
+    "operationId": {
+      "type": "string",
+      "pattern": "^op-[a-z0-9-]+$",
+      "description": "Operation identifier"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Event sequence number (monotonically increasing per operation)"
+    },
+    "poolId": {
+      "type": "string",
+      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+      "description": "Resource pool identifier"
+    },
+    "epoch": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Epoch number for lease-based coordination"
+    },
+    "phase": {
+      "type": "string",
+      "enum": [
+        "PREFLIGHT",
+        "QUIESCE",
+        "DRAIN",
+        "RELEASE",
+        "START",
+        "VERIFY",
+        "OPEN",
+        "SUCCEEDED",
+        "FAILED",
+        "ROLLED_BACK",
+        "BLOCKED"
+      ],
+      "description": "Operation phase"
+    },
+    "outcome": {
+      "type": "string",
+      "enum": ["completed", "failed", "timeout", "cancelled", "noop"],
+      "description": "Phase outcome"
+    },
+    "at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Event timestamp (RFC3339 UTC)"
+    },
+    "sourceUid": {
+      "type": "string",
+      "description": "Source workload UID"
+    },
+    "targetUid": {
+      "type": "string",
+      "description": "Target workload UID"
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Phase-specific evidence (podsRemaining, sourceProcesses, allocationReleased, etc.)"
+    },
+    "durationMs": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Phase duration in milliseconds"
+    },
+    "error": {
+      "type": "string",
+      "description": "Error message if outcome is failed"
+    },
+    "requestId": {
+      "type": "string",
+      "description": "Request identifier for tracing"
+    }
+  },
+  "additionalProperties": false
+}

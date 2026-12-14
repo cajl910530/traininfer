@@ -386,55 +386,38 @@ def trigger_manual_handoff(target: str = "video", pool_id: str = "default") -> D
             "phase": "SUCCEEDED",
         }
 
-    except ImportError:
-        # HandoffExecutor 不可用，回退到旧方式（但标记为遗留模式）
-        _log(f"[HANDOFF] WARNING: HandoffExecutor not available, using legacy mode")
-        return _trigger_manual_handoff_legacy(target)
+    except ImportError as e:
+        # Issue #12 fix: 禁止降级到 legacy 模式
+        # HandoffExecutor 不可用是严重错误，必须抛出而非静默降级
+        _log(f"[HANDOFF] ERROR: HandoffExecutor import failed: {e}")
+        return {
+            "error": f"HandoffExecutor unavailable: {e}",
+            "message": "统一执行链路不可用，拒绝执行交接操作",
+            "code": "EXECUTOR_UNAVAILABLE",
+        }
+
+    except ValueError as e:
+        # Issue #10 fix: ACTIVE_OPERATION 等冲突错误必须返回，不降级
+        _log(f"[HANDOFF] ERROR: Operation conflict: {e}")
+        return {
+            "error": str(e),
+            "message": "交接操作冲突，拒绝执行",
+            "code": "ACTIVE_OPERATION",
+        }
 
     except Exception as e:
+        # Issue #12 fix: 其他异常也不降级，明确返回错误
         _log(f"[HANDOFF] ERROR: Executor failed: {e}")
-        # 回退到旧方式
-        return _trigger_manual_handoff_legacy(target)
+        return {
+            "error": str(e),
+            "message": "交接执行器异常，拒绝执行",
+            "code": "EXECUTOR_ERROR",
+        }
 
 
-def _trigger_manual_handoff_legacy(target: str) -> Dict:
-    """Legacy handoff implementation (kept for backward compatibility)."""
-    import time
-    start_time = time.time()
-
-    source = "text" if target == "video" else "video"
-    target_deployment = "sdmai-wan22" if target == "video" else "sdmai-vllm"
-    source_deployment = "sdmai-vllm" if source == "text" else "sdmai-wan22"
-
-    _log(f"[HANDOFF-LEGACY] Step 1/2: Stopping source '{source}' ({source_deployment})")
-
-    scale_path = f"/api/kube/deployments/{source_deployment}/scale"
-    stop_result = _k8s_patch(scale_path, {"replicas": 0})
-
-    if "error" in stop_result:
-        elapsed = time.time() - start_time
-        return {"error": f"Failed to stop {source}: {stop_result['error']}", "legacy": True}
-
-    _log(f"[HANDOFF-LEGACY] Step 2/2: Starting target '{target}' ({target_deployment})")
-
-    target_path = f"/api/kube/deployments/{target_deployment}/scale"
-    start_result = _k8s_patch(target_path, {"replicas": 1})
-
-    if "error" in start_result:
-        elapsed = time.time() - start_time
-        return {"error": f"Failed to start {target}: {start_result['error']}", "legacy": True}
-
-    elapsed = time.time() - start_time
-    _log(f"[HANDOFF-LEGACY] Complete: {source} -> {target} in {elapsed:.2f}s")
-
-    return {
-        "success": True,
-        "message": f"Handoff initiated (legacy): {source} -> {target}",
-        "target_deployment": target_deployment,
-        "elapsed_seconds": round(elapsed, 2),
-        "legacy": True,
-        "warning": "此交接通过遗留路径执行，未创建可追踪的操作记录",
-    }
+# Issue #12 fix: 删除 _trigger_manual_handoff_legacy 函数
+# 禁止直接连续修改两个 Deployment 的副本数，必须通过统一执行链路
+# 该函数已移除，trigger_manual_handoff 不再有任何降级路径
 
 
 def verify_night_cycle(night_date: str) -> Dict:

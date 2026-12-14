@@ -1,0 +1,17 @@
+{
+  "operationId": "op-demo-001",
+  "poolId": "sdmai-physical-0",
+  "target": "video",
+  "status": "in_progress",
+  "phase": "DRAIN",
+  "submittedAt": "2026-12-14T14:55:00Z",
+  "startedAt": "2026-12-14T14:55:30Z",
+  "deadline": "2026-12-14T15:05:00Z",
+  "sourceUid": "uid-text-abc123",
+  "targetUid": "uid-video-xyz789",
+  "policyHash": "sha256:a1b2c3d4e5f6",
+  "epoch": 7,
+  "lastSeq": 4,
+  "requestId": "req-demo-001",
+  "reason": "night-window"
+}

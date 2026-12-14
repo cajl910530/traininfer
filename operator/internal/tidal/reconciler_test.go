@@ -3,6 +3,7 @@ package tidal
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -447,5 +448,229 @@ func TestExecuteScaleUpWithoutFreezeGate(t *testing.T) {
 		context.Background(), FreezeConfigMapName, metav1.GetOptions{})
 	if err == nil {
 		t.Error("freeze gate must NOT be created when FreezeSilver is false")
+	}
+}
+
+// TestPolicyOverridesControllerDefaults 回归：策略 ConfigMap 的水位/窗口/冷却
+// 必须真正生效。
+//
+// readPolicy 解析了 highWM / lowWM / lowWindowSec / cooldownSec，但此前只有
+// rpsPerReplica 与 minReady 被消费，其余四项解析后直接丢弃——实际生效的永远
+// 是 main.go 里 tidal.New(...) 的硬编码默认值。于是策略里的低水位窗口静默失效：
+// 把 lowWindowSec 调小毫无作用，缩容仍要求采样覆盖 LowWindow*9/10（默认
+// 15m*0.9=13.5m），任何短观测都被判 "low watermark but window incomplete"。
+//
+// 本测试直接断言覆盖后的字段值，不依赖时序，因此稳定。
+func TestPolicyOverridesControllerDefaults(t *testing.T) {
+	r, client := newTestReconciler(t, map[string]string{
+		"rpsPerReplica": "10",
+		"minReady":      "1",
+		"highWM":        "0.60",
+		"lowWM":         "0.20",
+		"lowWindowSec":  "30",
+		"cooldownSec":   "5",
+	})
+
+	policy, err := r.readPolicy(context.Background())
+	if err != nil {
+		t.Fatalf("readPolicy: %v", err)
+	}
+	// 确认解析层拿到了值（否则后面的覆盖无从谈起）。
+	if policy.HighWM != 0.60 || policy.LowWM != 0.20 {
+		t.Fatalf("policy watermarks not parsed: high=%v low=%v", policy.HighWM, policy.LowWM)
+	}
+	if policy.LowWindowSec != 30 || policy.CooldownSec != 5 {
+		t.Fatalf("policy window/cooldown not parsed: lowWindowSec=%v cooldownSec=%v",
+			policy.LowWindowSec, policy.CooldownSec)
+	}
+
+	// 施加覆盖：走 reconcileDeployment 的真实路径（而非直接调 helper），
+	// 否则测试只验证 helper 自身，接错线也发现不了。
+	dep := newTestDeployment("tidal-svc", 2, 2, "1")
+	if _, err := client.AppsV1().Deployments(testNamespace).Create(
+		context.Background(), dep, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.reconcileDeployment(context.Background(), dep, policy, time.Now()); err != nil {
+		t.Fatalf("reconcileDeployment: %v", err)
+	}
+
+	if r.controller.HighWM != 0.75 || r.controller.LowWM != 0.30 ||
+		r.controller.LowWindow != 15*time.Minute || r.controller.Cooldown != time.Second {
+		t.Errorf("reconcile changed controller defaults: %+v", r.controller)
+	}
+
+	// 未配置的项不得被清零值（留空 = 沿用构造默认）。
+	_ = client
+	r2, _ := newTestReconciler(t, map[string]string{"rpsPerReplica": "10"})
+	p2, err := r2.readPolicy(context.Background())
+	if err != nil {
+		t.Fatalf("readPolicy (empty): %v", err)
+	}
+	applyPolicyToController(r2.controller, p2)
+	if r2.controller.LowWindow != 15*time.Minute {
+		t.Errorf("unconfigured LowWindow must keep default: got %v want 15m",
+			r2.controller.LowWindow)
+	}
+}
+
+// TestReconcileScaleDownUsesPolicyWindow 回归：策略里的 lowWindowSec 必须真正
+// 决定缩容窗口，短窗口下缩容要能在秒级完成。
+//
+// 这是 kind e2e 缩容断言超时的直接根因。windowComplete 要求
+//
+//	span >= LowWindow * 9/10
+//
+// 而 LowWindow 此前恒为构造默认 15m（策略值被解析后丢弃），即需要 13.5 分钟
+// 的采样跨度；120 秒的 e2e 窗口内永远不满足，控制器只能正确地判
+// "low watermark but window incomplete: hold"。
+//
+// 已有的 TestReconcileScaleDown 不设置 lowWindowSec，靠注入 16 分钟跨度的采样
+// 去满足 15m 默认窗口——它验证的是默认值路径，恰好绕开了本缺陷。本测试用
+// 策略给出的 20s 窗口 + 秒级采样，既覆盖 applyPolicyToController 的接线，也
+// 复现 e2e 的真实时间尺度。
+func TestReconcileScaleDownUsesPolicyWindow(t *testing.T) {
+	// 与 kind e2e 的 policy 一致：rpsPerReplica=10, 3 replicas → readyCap=30。
+	// 低负载 rps=1 < lowWM(0.30)*30=9 → 低水位。
+	// minReady=1, resident=0 → spare = 3-1-0 = 2 > 0。
+	policy := map[string]string{
+		"rpsPerReplica": "10",
+		"minReady":      "1",
+		"highWM":        "0.75",
+		"lowWM":         "0.30",
+		"lowWindowSec":  "20",
+		"cooldownSec":   "1",
+	}
+	r, client := newTestReconciler(t, policy)
+
+	dep := newTestDeployment("infer-svc", 3, 3, "1")
+	if _, err := client.AppsV1().Deployments(testNamespace).Create(
+		context.Background(), dep, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 注入覆盖 20s 窗口的采样（span 需 >= 0.9*20s = 18s）。用 10 个每 2 秒
+	// 的采样（跨度 18s），正是 e2e 里 writer 的采样节奏（WRITER_INTERVAL_S=2）。
+	now := time.Now()
+	for i := 9; i >= 0; i-- {
+		r.history.Append("infer-svc",
+			LoadSample{At: now.Add(-time.Duration(i) * 2 * time.Second), EquivRPS: 1})
+	}
+
+	if err := r.reconcile(context.Background()); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+
+	got, err := client.AppsV1().Deployments(testNamespace).Get(
+		context.Background(), "infer-svc", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Spec.Replicas == nil {
+		t.Fatal("spec.replicas is nil")
+	}
+	// 策略窗口已生效 → 3 缩到 2。若 lowWindowSec 仍被丢弃（LowWindow=15m），
+	// 这里会停在 3，因为 18s 的跨度远不满足 13.5m。
+	if *got.Spec.Replicas != 2 {
+		t.Errorf("expected replicas 2 after policy-window scale-down, got %d "+
+			"(lowWindowSec likely not applied to LowWindow)", *got.Spec.Replicas)
+	}
+}
+
+// TestPolicyValidationRejectsBadWatermarks 回归：非法水位不得进入 controller。
+//
+// applyPolicyToController 让策略水位第一次真正生效，于是两类此前「解析后丢弃、
+// 无害」的配置变成了「真的生效、有害」：
+//
+//   - 倒置 lowWM >= highWM：Evaluate 的 overloaded / underloaded 可能同时成立，
+//     同一输入给出互相矛盾的决策（扩缩振荡）。
+//   - 越界 highWM=5.0：latestRPS > 5*readyCap 恒假 → 永不扩容，容量静默卡死。
+//
+// tidal-decision 一直拒绝这两种输入，reconciler 这条路径此前没有。本测试锁定
+// 「非法即整份不覆盖、保留构造默认」的行为。
+func TestPolicyValidationRejectsBadWatermarks(t *testing.T) {
+	cases := []struct {
+		name   string
+		policy Policy
+	}{
+		{"inverted low>high", Policy{HighWM: 0.20, LowWM: 0.90}},
+		{"equal watermarks", Policy{HighWM: 0.75, LowWM: 0.75}},
+		{"high out of range", Policy{HighWM: 5.0, LowWM: 0.30}},
+		{"low out of range", Policy{HighWM: 0.75, LowWM: 1.5}},
+		{"negative low", Policy{HighWM: 0.75, LowWM: -0.1}},
+		{"negative lowWindow", Policy{HighWM: 0.75, LowWM: 0.30, LowWindowSec: -5}},
+		{"negative cooldown", Policy{HighWM: 0.75, LowWM: 0.30, CooldownSec: -5}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _ := newTestReconciler(t, nil)
+			beforeHigh, beforeLow := r.controller.HighWM, r.controller.LowWM
+			beforeWin, beforeCool := r.controller.LowWindow, r.controller.Cooldown
+
+			applyPolicyToController(r.controller, &tc.policy)
+
+			// 非法输入 → 四个字段全部保持构造默认（不得部分生效）。
+			if r.controller.HighWM != beforeHigh {
+				t.Errorf("HighWM must stay default on invalid policy: got %v want %v",
+					r.controller.HighWM, beforeHigh)
+			}
+			if r.controller.LowWM != beforeLow {
+				t.Errorf("LowWM must stay default on invalid policy: got %v want %v",
+					r.controller.LowWM, beforeLow)
+			}
+			if r.controller.LowWindow != beforeWin {
+				t.Errorf("LowWindow must stay default on invalid policy: got %v want %v",
+					r.controller.LowWindow, beforeWin)
+			}
+			if r.controller.Cooldown != beforeCool {
+				t.Errorf("Cooldown must stay default on invalid policy: got %v want %v",
+					r.controller.Cooldown, beforeCool)
+			}
+		})
+	}
+
+	// 正向对照：合法策略必须仍然生效（否则上面的断言可能只是「全都不覆盖」）。
+	t.Run("valid policy still applies", func(t *testing.T) {
+		r, _ := newTestReconciler(t, nil)
+		p := &Policy{HighWM: 0.60, LowWM: 0.20, LowWindowSec: 30, CooldownSec: 5}
+		applyPolicyToController(r.controller, p)
+		if r.controller.HighWM != 0.60 || r.controller.LowWM != 0.20 {
+			t.Errorf("valid watermarks not applied: high=%v low=%v",
+				r.controller.HighWM, r.controller.LowWM)
+		}
+		if r.controller.LowWindow != 30*time.Second || r.controller.Cooldown != 5*time.Second {
+			t.Errorf("valid window/cooldown not applied: lowWindow=%v cooldown=%v",
+				r.controller.LowWindow, r.controller.Cooldown)
+		}
+	})
+}
+
+// TestReadPolicyReportsParseErrors 回归：ConfigMap 里的非法数值必须报错，
+// 而不是静默变成 0 再回退默认。
+//
+// 此前 ParseFloat/Atoi 的 error 被丢弃："highWM": "abc" 得到 0，经
+// 「<=0 视为未配置」回退到默认，运维改了配置却毫无反应且没有任何日志。
+func TestReadPolicyReportsParseErrors(t *testing.T) {
+	r, _ := newTestReconciler(t, map[string]string{
+		"rpsPerReplica": "10",
+		"highWM":        "abc", // 非法
+		"lowWM":         "0.30",
+	})
+	_, err := r.readPolicy(context.Background())
+	if err == nil {
+		t.Fatal("expected error for unparseable highWM, got nil")
+	}
+	if !strings.Contains(err.Error(), "highWM=abc") {
+		t.Errorf("error should name the offending key=value, got: %v", err)
+	}
+
+	// 合法配置不得报错（避免把正常路径也变成错误）。
+	r2, _ := newTestReconciler(t, map[string]string{
+		"rpsPerReplica": "10", "minReady": "1",
+		"highWM": "0.75", "lowWM": "0.30",
+		"lowWindowSec": "20", "cooldownSec": "1",
+	})
+	if _, err := r2.readPolicy(context.Background()); err != nil {
+		t.Errorf("valid policy must not error: %v", err)
 	}
 }

@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>意图收件箱 - TrainInfer</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: #f5f7fa;
+      padding: 20px;
+    }
+    .container {
+      max-width: 1200px;
+      margin: 0 auto;
+    }
+    h1 {
+      color: #2c3e50;
+      margin-bottom: 10px;
+      font-size: 28px;
+    }
+    .subtitle {
+      color: #7f8c8d;
+      margin-bottom: 30px;
+      font-size: 14px;
+    }
+    .card {
+      background: white;
+      border-radius: 8px;
+      padding: 20px;
+      margin-bottom: 20px;
+      box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+    }
+    .card h2 {
+      color: #34495e;
+      font-size: 18px;
+      margin-bottom: 15px;
+      border-bottom: 2px solid #3498db;
+      padding-bottom: 10px;
+    }
+    .form-group {
+      margin-bottom: 15px;
+    }
+    label {
+      display: block;
+      color: #555;
+      font-weight: 500;
+      margin-bottom: 5px;
+      font-size: 14px;
+    }
+    input, select, textarea {
+      width: 100%;
+      padding: 8px 12px;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      font-size: 14px;
+      font-family: inherit;
+    }
+    input:focus, select:focus, textarea:focus {
+      outline: none;
+      border-color: #3498db;
+    }
+    button {
+      background: #3498db;
+      color: white;
+      border: none;
+      padding: 10px 20px;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 14px;
+      font-weight: 500;
+    }
+    button:hover {
+      background: #2980b9;
+    }
+    button:disabled {
+      background: #bdc3c7;
+      cursor: not-allowed;
+    }
+    .btn-secondary {
+      background: #95a5a6;
+    }
+    .btn-secondary:hover {
+      background: #7f8c8d;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 15px;
+    }
+    th, td {
+      padding: 10px;
+      text-align: left;
+      border-bottom: 1px solid #ecf0f1;
+      font-size: 13px;
+    }
+    th {
+      background: #ecf0f1;
+      color: #2c3e50;
+      font-weight: 600;
+    }
+    tr:hover {
+      background: #f8f9fa;
+    }
+    .status-badge {
+      display: inline-block;
+      padding: 3px 8px;
+      border-radius: 12px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .status-pending {
+      background: #fff3cd;
+      color: #856404;
+    }
+    .status-processing {
+      background: #cce5ff;
+      color: #004085;
+    }
+    .status-completed {
+      background: #d4edda;
+      color: #155724;
+    }
+    .status-failed {
+      background: #f8d7da;
+      color: #721c24;
+    }
+    .alert {
+      padding: 12px 15px;
+      border-radius: 4px;
+      margin-bottom: 15px;
+      font-size: 14px;
+    }
+    .alert-info {
+      background: #d1ecf1;
+      color: #0c5460;
+      border: 1px solid #bee5eb;
+    }
+    .alert-success {
+      background: #d4edda;
+      color: #155724;
+      border: 1px solid #c3e6cb;
+    }
+    .alert-error {
+      background: #f8d7da;
+      color: #721c24;
+      border: 1px solid #f5c6cb;
+    }
+    .empty-state {
+      text-align: center;
+      padding: 40px;
+      color: #95a5a6;
+    }
+    .timestamp {
+      color: #7f8c8d;
+      font-size: 12px;
+    }
+    .metadata {
+      font-family: 'Courier New', monospace;
+      font-size: 11px;
+      color: #555;
+      background: #f8f9fa;
+      padding: 5px;
+      border-radius: 3px;
+      max-width: 300px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .refresh-controls {
+      display: flex;
+      gap: 10px;
+      margin-bottom: 15px;
+      align-items: center;
+    }
+    .auto-refresh {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 13px;
+      color: #555;
+    }
+    .info-box {
+      background: #e8f4f8;
+      border-left: 4px solid #3498db;
+      padding: 15px;
+      margin-bottom: 20px;
+      border-radius: 4px;
+    }
+    .info-box h3 {
+      color: #2c3e50;
+      font-size: 14px;
+      margin-bottom: 8px;
+    }
+    .info-box p {
+      color: #555;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>🎯 意图收件箱</h1>
+    <p class="subtitle">TrainInfer v2.0 - 意图提交与管理（不影响生产环境）</p>
+
+    <div class="info-box">
+      <h3>📋 关于意图收件箱</h3>
+      <p>
+        意图收件箱是 v2.0 设计的核心组件，实现了"控制面与执行面分离"的架构原则。
+        控制台只提交意图（不直接操作 K8s），由 Go 协调器拥有唯一的写入权限。
+        <strong>当前实现只是意图的提交和查询，不会触发实际的模型切换。</strong>
+      </p>
+    </div>
+
+    <!-- 提交意图 -->
+    <div class="card">
+      <h2>📤 提交新意图</h2>
+      <div id="submit-alert"></div>
+      <form id="intent-form">
+        <div class="form-group">
+          <label for="tenant">租户 (Tenant)</label>
+          <input type="text" id="tenant" name="tenant" value="test-user" required>
+        </div>
+        <div class="form-group">
+          <label for="pool">资源池 (Pool)</label>
+          <input type="text" id="pool" name="pool" value="sdmai-physical-0" required>
+        </div>
+        <div class="form-group">
+          <label for="intent_type">意图类型 (Intent Type)</label>
+          <select id="intent_type" name="intent_type" required>
+            <option value="handoff">handoff - 模型切换</option>
+            <option value="scale">scale - 扩缩容</option>
+            <option value="pause">pause - 暂停</option>
+            <option value="resume">resume - 恢复</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="target">目标 (Target)</label>
+          <input type="text" id="target" name="target" value="video" required placeholder="例如：video, text, sdmai-vllm">
+        </div>
+        <div class="form-group">
+          <label for="idempotency_key">幂等键 (Idempotency Key) - 可选</label>
+          <input type="text" id="idempotency_key" name="idempotency_key" placeholder="留空则自动生成">
+        </div>
+        <div class="form-group">
+          <label for="metadata">元数据 (Metadata) - JSON 格式，可选</label>
+          <textarea id="metadata" name="metadata" rows="3" placeholder='{"reason": "测试意图提交"}'></textarea>
+        </div>
+        <button type="submit">提交意图</button>
+        <button type="button" class="btn-secondary" onclick="resetForm()">重置</button>
+      </form>
+    </div>
+
+    <!-- 意图列表 -->
+    <div class="card">
+      <h2>📋 意图列表</h2>
+      <div class="refresh-controls">
+        <button onclick="loadIntents()">🔄 刷新</button>
+        <div class="auto-refresh">
+          <input type="checkbox" id="auto-refresh" onchange="toggleAutoRefresh()">
+          <label for="auto-refresh" style="margin: 0; cursor: pointer;">自动刷新 (10秒)</label>
+        </div>
+      </div>
+      <div id="intents-alert"></div>
+      <div id="intents-table-container">
+        <div class="empty-state">加载中...</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let autoRefreshInterval = null;
+
+    // 加载意图列表
+    async function loadIntents() {
+      try {
+        const response = await fetch('/api/intents?limit=50');
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
+        const data = await response.json();
+        renderIntents(data.intents);
+        showAlert('intents-alert', `✅ 加载成功，共 ${data.count} 个意图`, 'success');
+      } catch (error) {
+        console.error('加载意图失败:', error);
+        showAlert('intents-alert', `❌ 加载失败: ${error.message}`, 'error');
+      }
+    }
+
+    // 渲染意图表格
+    function renderIntents(intents) {
+      const container = document.getElementById('intents-table-container');
+
+      if (!intents || intents.length === 0) {
+        container.innerHTML = '<div class="empty-state">暂无意图记录</div>';
+        return;
+      }
+
+      let html = `
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>租户</th>
+              <th>资源池</th>
+              <th>类型</th>
+              <th>目标</th>
+              <th>状态</th>
+              <th>提交时间</th>
+              <th>元数据</th>
+            </tr>
+          </thead>
+          <tbody>
+      `;
+
+      intents.forEach(intent => {
+        const statusClass = `status-${intent.status}`;
+        const submittedTime = new Date(intent.submitted_at).toLocaleString('zh-CN');
+        const metadataStr = intent.metadata ? JSON.stringify(intent.metadata) : '-';
+
+        html += `
+          <tr>
+            <td><code>${intent.id.substring(0, 8)}...</code></td>
+            <td>${intent.tenant}</td>
+            <td>${intent.pool}</td>
+            <td>${intent.intent_type}</td>
+            <td>${intent.target}</td>
+            <td><span class="status-badge ${statusClass}">${intent.status}</span></td>
+            <td class="timestamp">${submittedTime}</td>
+            <td><div class="metadata" title="${metadataStr}">${metadataStr}</div></td>
+          </tr>
+        `;
+      });
+
+      html += '</tbody></table>';
+      container.innerHTML = html;
+    }
+
+    // 提交意图
+    document.getElementById('intent-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+
+      const formData = new FormData(e.target);
+      const metadata = formData.get('metadata');
+
+      const intent = {
+        tenant: formData.get('tenant'),
+        pool: formData.get('pool'),
+        intent_type: formData.get('intent_type'),
+        target: formData.get('target'),
+      };
+
+      if (formData.get('idempotency_key')) {
+        intent.idempotency_key = formData.get('idempotency_key');
+      }
+
+      if (metadata && metadata.trim()) {
+        try {
+          intent.metadata = JSON.parse(metadata);
+        } catch (error) {
+          showAlert('submit-alert', '❌ 元数据 JSON 格式错误', 'error');
+          return;
+        }
+      }
+
+      try {
+        const response = await fetch('/api/intents', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(intent),
+        });
+
+        if (!response.ok) {
+          const error = await response.json();
+          throw new Error(error.error?.message || `HTTP ${response.status}`);
+        }
+
+        const result = await response.json();
+        showAlert('submit-alert', `✅ 意图提交成功！ID: ${result.id}`, 'success');
+
+        // 重置表单（保留默认值）
+        e.target.reset();
+        document.getElementById('tenant').value = 'test-user';
+        document.getElementById('pool').value = 'sdmai-physical-0';
+        document.getElementById('target').value = 'video';
+
+        // 刷新列表
+        setTimeout(loadIntents, 500);
+      } catch (error) {
+        console.error('提交意图失败:', error);
+        showAlert('submit-alert', `❌ 提交失败: ${error.message}`, 'error');
+      }
+    });
+
+    // 重置表单
+    function resetForm() {
+      document.getElementById('intent-form').reset();
+      document.getElementById('tenant').value = 'test-user';
+      document.getElementById('pool').value = 'sdmai-physical-0';
+      document.getElementById('target').value = 'video';
+      document.getElementById('submit-alert').innerHTML = '';
+    }
+
+    // 显示提示消息
+    function showAlert(containerId, message, type) {
+      const container = document.getElementById(containerId);
+      container.innerHTML = `<div class="alert alert-${type}">${message}</div>`;
+      setTimeout(() => {
+        container.innerHTML = '';
+      }, 5000);
+    }
+
+    // 切换自动刷新
+    function toggleAutoRefresh() {
+      const checkbox = document.getElementById('auto-refresh');
+      if (checkbox.checked) {
+        autoRefreshInterval = setInterval(loadIntents, 10000);
+      } else {
+        if (autoRefreshInterval) {
+          clearInterval(autoRefreshInterval);
+          autoRefreshInterval = null;
+        }
+      }
+    }
+
+    // 页面加载时初始化
+    window.addEventListener('load', () => {
+      loadIntents();
+    });
+  </script>
+</body>
+</html>

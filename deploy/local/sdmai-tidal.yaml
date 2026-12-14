@@ -1,0 +1,80 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: sdmai-tidal
+  namespace: gpu-lab
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: sdmai-tidal
+  namespace: gpu-lab
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments", "deployments/scale"]
+    resourceNames: ["sdmai-vllm", "sdmai-wan22"]
+    verbs: ["get"]
+  - apiGroups: ["apps"]
+    resources: ["deployments/scale"]
+    resourceNames: ["sdmai-vllm", "sdmai-wan22"]
+    verbs: ["patch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sdmai-tidal
+  namespace: gpu-lab
+subjects:
+  - kind: ServiceAccount
+    name: sdmai-tidal
+    namespace: gpu-lab
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: sdmai-tidal
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: sdmai-tidal
+  namespace: gpu-lab
+spec:
+  schedule: "* * * * *"
+  timeZone: Asia/Shanghai
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 30
+  suspend: false
+  successfulJobsHistoryLimit: 5
+  failedJobsHistoryLimit: 5
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 1800
+      template:
+        spec:
+          serviceAccountName: sdmai-tidal
+          restartPolicy: Never
+          nodeSelector:
+            kubernetes.io/hostname: sdmai
+          containers:
+            - name: reconcile
+              image: docker.io/traininfer/sdmai-vllm-runtime:python312-jit
+              imagePullPolicy: IfNotPresent
+              command: ["python", "-B", "/controller/sdmai-tidal.py"]
+              volumeMounts:
+                - mountPath: /audit
+                  name: audit
+                - mountPath: /controller
+                  name: controller
+                  readOnly: true
+          volumes:
+            - name: audit
+              hostPath:
+                path: /var/log/traininfer/sdmai-tidal
+                type: DirectoryOrCreate
+            - name: controller
+              configMap:
+                name: sdmai-tidal-code

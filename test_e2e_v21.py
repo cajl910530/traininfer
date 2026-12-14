@@ -28,8 +28,8 @@ def print_section(title):
     print(title)
     print("=" * 60)
 
-def test_api(method, path, data=None, expected_status=200):
-    """测试 API 端点"""
+def api_test(method, path, data=None, expected_status=200):
+    """测试 API 端点（辅助函数，不是 pytest 测试）"""
     url = f"{BASE_URL}{path}"
     
     try:
@@ -136,7 +136,7 @@ def test_full_workflow():
         },
     }
     
-    policy_result = test_api("POST", "/api/v2/handoff-policies", policy_data)
+    policy_result = api_test("POST", "/api/v2/handoff-policies", policy_data)
     if not policy_result:
         print("✗ 策略创建失败，终止测试")
         return False
@@ -153,7 +153,7 @@ def test_full_workflow():
         "deadline": (datetime.now() + timedelta(hours=2)).isoformat() + "Z",
     }
     
-    handoff_result = test_api("POST", "/api/v2/handoffs", handoff_data)
+    handoff_result = api_test("POST", "/api/v2/handoffs", handoff_data)
     if not handoff_result:
         print("⚠ 交接操作创建失败，继续测试其他功能")
         # 不终止测试，继续其他步骤
@@ -171,7 +171,7 @@ def test_full_workflow():
         "quality": "healthy",
     }
     
-    sample_result = test_api("POST", "/api/v2/devices/samples", sample_data)
+    sample_result = api_test("POST", "/api/v2/devices/samples", sample_data)
     if not sample_result:
         print("⚠ 设备样本记录失败，继续测试其他功能")
         # 不终止测试
@@ -183,7 +183,7 @@ def test_full_workflow():
         "night": datetime.now().strftime("%Y-%m-%d"),
     }
     
-    cost_result = test_api("POST", "/api/v2/cost/calculate", cost_data)
+    cost_result = api_test("POST", "/api/v2/cost/calculate", cost_data)
     if not cost_result:
         print("✗ 成本计算失败，终止测试")
         return False
@@ -192,28 +192,28 @@ def test_full_workflow():
     print("\n步骤 5: 查询所有数据")
     
     # 查询策略
-    policies = test_api("GET", "/api/v2/handoff-policies")
+    policies = api_test("GET", "/api/v2/handoff-policies")
     if policies:
         print(f"  - 策略数量: {policies.get('count', 0)}")
     
     # 查询交接操作
-    handoffs = test_api("GET", "/api/v2/handoffs")
+    handoffs = api_test("GET", "/api/v2/handoffs")
     if handoffs:
         print(f"  - 交接操作数量: {handoffs.get('count', 0)}")
     
     # 查询设备样本
-    samples = test_api("GET", "/api/v2/devices/samples")
+    samples = api_test("GET", "/api/v2/devices/samples")
     if samples:
         print(f"  - 设备样本数量: {samples.get('count', 0)}")
     
     # 查询成本报告
-    reports = test_api("GET", "/api/v2/cost/reports")
+    reports = api_test("GET", "/api/v2/cost/reports")
     if reports:
         print(f"  - 成本报告数量: {reports.get('count', 0)}")
     
     # 步骤 6: 监控健康状态
     print("\n步骤 6: 监控健康状态")
-    health = test_api("GET", "/api/v2/monitoring/health")
+    health = api_test("GET", "/api/v2/monitoring/health")
     if health:
         print(f"  - 系统状态: {health.get('overallStatus', 'unknown')}")
     
@@ -231,13 +231,13 @@ def test_full_workflow():
         },
     }
     
-    alert_result = test_api("POST", "/api/v2/monitoring/alerts", alert_data)
+    alert_result = api_test("POST", "/api/v2/monitoring/alerts", alert_data)
     if alert_result:
         print(f"  - 告警创建成功")
     
     # 步骤 8: 查询告警
     print("\n步骤 8: 查询告警")
-    alerts = test_api("GET", "/api/v2/monitoring/alerts")
+    alerts = api_test("GET", "/api/v2/monitoring/alerts")
     if alerts:
         print(f"  - 告警数量: {alerts.get('count', 0)}")
     
@@ -263,7 +263,7 @@ def test_module_integration():
         },
     }
     
-    config_result = test_api("POST", "/api/v2/policies/config", config_data)
+    config_result = api_test("POST", "/api/v2/policies/config", config_data)
     if config_result:
         print("  ✓ 策略配置创建成功")
     
@@ -281,7 +281,7 @@ def test_module_integration():
         },
     }
     
-    eval_result = test_api("POST", "/api/v2/policies/evaluate", eval_data)
+    eval_result = api_test("POST", "/api/v2/policies/evaluate", eval_data)
     if eval_result:
         print("  ✓ 策略评估成功")
     
@@ -297,7 +297,7 @@ def test_module_integration():
         "sampleRate": 1.0,
     }
     
-    shadow_result = test_api("POST", "/api/v2/shadow/sessions", shadow_data)
+    shadow_result = api_test("POST", "/api/v2/shadow/sessions", shadow_data)
     if shadow_result:
         print("  ✓ 影子会话创建成功")
     
@@ -314,7 +314,7 @@ def test_module_integration():
         "format": "safetensors",
     }
     
-    version_result = test_api("POST", "/api/v2/versions/models", version_data)
+    version_result = api_test("POST", "/api/v2/versions/models", version_data)
     if version_result:
         print("  ✓ 模型版本注册成功")
     
@@ -340,7 +340,7 @@ def test_module_integration():
         },
     }
     
-    workflow_result = test_api("POST", "/api/v2/video/workflows", workflow_data)
+    workflow_result = api_test("POST", "/api/v2/video/workflows", workflow_data)
     if workflow_result:
         print(f"  ✓ 工作流注册成功: {workflow_id}")
     else:
@@ -356,7 +356,7 @@ def test_module_integration():
         "isProbe": False,
     }
     
-    video_result = test_api("POST", "/api/v2/video/jobs", video_data)
+    video_result = api_test("POST", "/api/v2/video/jobs", video_data)
     if video_result:
         print("  ✓ 视频作业提交成功")
     else:
@@ -379,7 +379,7 @@ def main():
     # 检查服务器是否运行
     print_section("检查服务器状态")
     try:
-        health = test_api("GET", "/healthz")
+        health = api_test("GET", "/healthz")
         if not health:
             print("✗ 服务器未运行，请先启动服务器:")
             print("  python console/server.py --data tmp/console-test --port 8081")

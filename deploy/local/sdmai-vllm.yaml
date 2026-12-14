@@ -1,0 +1,117 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sdmai-vllm
+  namespace: gpu-lab
+spec:
+  replicas: 0
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: sdmai-vllm
+  template:
+    metadata:
+      labels:
+        app: sdmai-vllm
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: sdmai
+      schedulerName: hami-scheduler
+      runtimeClassName: nvidia
+      automountServiceAccountToken: false
+      containers:
+        - name: vllm
+          image: docker.io/traininfer/sdmai-vllm-runtime:python312-jit
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              exec > >(tee -a /diagnostics/startup.log) 2>&1
+              exec /usr/local/bin/python -B -c '
+              import site
+              site.addsitedir("/opt/vllm/lib/python3.12/site-packages")
+              from vllm.entrypoints.cli.main import main
+              raise SystemExit(main())
+              ' "$@"
+            - vllm
+            - serve
+            - /opt/vllm/vllm_model/Qwen/Qwen4-35B-A3B-FP8
+            - --host=0.0.0.0
+            - --port=11434
+            - --max-model-len=200000
+            - --gpu-memory-utilization=0.8
+            - --served-model-name=qwen3-coder:30b
+            - --enable-auto-tool-choice
+            - --tool-call-parser=qwen3_coder
+            - --max-num-seqs=512
+            - --trust-remote-code
+          ports:
+            - containerPort: 11434
+              hostPort: 11434
+          env:
+            - name: CUDA_HOME
+              value: /usr/local/cuda
+            - name: PYTHONPATH
+              value: /opt/vllm/lib/python3.12/site-packages
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 11434
+            periodSeconds: 5
+            failureThreshold: 120
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 11434
+          resources:
+            limits:
+              nvidia.com/gpu: 1
+              nvidia.com/gpucores: 100
+              nvidia.com/gpumem: 90000
+          volumeMounts:
+            - name: cuda-toolkit
+              mountPath: /usr/local/cuda
+              readOnly: true
+            - name: compile-cache
+              mountPath: /root/.cache
+            - name: diagnostics
+              mountPath: /diagnostics
+            - name: vllm-env
+              mountPath: /opt/vllm
+              readOnly: true
+            - name: shared-memory
+              mountPath: /dev/shm
+      volumes:
+        - name: cuda-toolkit
+          hostPath:
+            path: /usr/local/cuda-13.0
+            type: Directory
+        - name: compile-cache
+          hostPath:
+            path: /var/cache/traininfer/sdmai-vllm
+            type: DirectoryOrCreate
+        - name: diagnostics
+          hostPath:
+            path: /var/log/traininfer/sdmai-vllm
+            type: DirectoryOrCreate
+        - name: vllm-env
+          hostPath:
+            path: /opt/vllm
+            type: Directory
+        - name: shared-memory
+          emptyDir:
+            medium: Memory
+            sizeLimit: 4Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sdmai-vllm
+  namespace: gpu-lab
+spec:
+  selector:
+    app: sdmai-vllm
+  ports:
+    - port: 11434
+      targetPort: 11434

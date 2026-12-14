@@ -139,6 +139,23 @@ DEFAULT_GATEWAY_DEPLOY = "traininfer-inference-gateway"
 # Writer loop cadence: the helm chart must be told to poll every 2s so the
 # real writer→annotation→scale loop is observable within the poll window.
 WRITER_INTERVAL_S = 2
+
+# Controller reconcile cadence, in seconds.
+#
+# This MUST be short enough for the low-watermark window to complete inside the
+# scale-down budget. The controller's `windowComplete` gate requires the sampled
+# window to span >= LowWindow*9/10, and it appends exactly ONE sample per
+# reconcile — so the number of reconciles needed is roughly
+#     ceil(LowWindow*0.9 / controller_interval).
+# With the chart default interval=10s and LowWindow=20s that is 2 samples, but
+# any scheduling jitter or a missed reconcile pushes it past the budget, and CI
+# showed 11 consecutive "low watermark but window incomplete: hold" decisions
+# over 2 minutes at interval=10s.
+#
+# 2s matches WRITER_INTERVAL_S, so the controller samples at the same rate the
+# writer publishes: the window fills as fast as the signal arrives, which is the
+# fastest the real loop can possibly go.
+CONTROLLER_INTERVAL_S = 2
 # Traffic burst that drives the REAL gateway counter: N POSTs to
 # /v1/chat/completions in a short window (only that handler increments the
 # traininfer_gateway_requests_total counter). A tight burst => large RPS.
@@ -879,6 +896,10 @@ def test_kind_wiring(kind_available):
             "--set",
             "tidalController.dryRun=false",
             "--set",
+            # Shorten the reconcile interval so the low-watermark window can
+            # complete within SCALE_TIMEOUT_S (see CONTROLLER_INTERVAL_S).
+            f"tidalController.interval={CONTROLLER_INTERVAL_S}",
+            "--set",
             "tidalController.image.repository=traininfer/tidal-controller",
             "--set",
             "tidalController.image.tag=ci",
@@ -908,6 +929,32 @@ def test_kind_wiring(kind_available):
     _kubectl(["apply", "-f", "-"], input_text=tmpl.stdout)
 
     # 4. Policy ConfigMap (drives rpsPerReplica / minReady / watermarks).
+    #
+    # lowWindowSec MUST be a real (positive) number, not "0".
+    #
+    # The controller scales down only when the sampled window covers
+    #     span >= LowWindow * 9/10
+    # (tidal.go windowComplete). With LowWindow left at its 15m default that is
+    # 13.5 minutes of samples — unreachable inside SCALE_TIMEOUT_S=120s, so the
+    # controller correctly logged "low watermark but window incomplete: hold"
+    # and scale-down never fired (observed in CI).
+    #
+    # "0" does NOT disable that gate: applyPolicyToController treats <=0 as
+    # "not configured" and keeps the constructor default, so a "0" here was
+    # silently dead. (It was dead before too — the field was parsed but never
+    # consumed at all until the applyPolicyToController fix — which is exactly
+    # why this value never mattered until scale-down started being asserted.)
+    #
+    # 20s is far below 13.5m yet still a real window: the writer samples every
+    # WRITER_INTERVAL_S=2s, so ~10 samples accumulate within it.
+    #
+    # Note this also makes the scale-down leg deterministic: the test drives it
+    # with the manual LOW_RPS annotation *after* stopping the traffic generator
+    # (step 8), so the recent window contains only low-load samples and the
+    # mean drops under lowWM*readyCap. Leaving the sustained load running here
+    # would be wrong: with 3+ ready replicas the threshold falls to
+    # 0.30*10*3=9.0 RPS while the generator still drives ~30 RPS, i.e. still
+    # "overloaded", so no amount of window tuning would scale down.
     policy = {
         "apiVersion": "v1",
         "kind": "ConfigMap",
@@ -917,7 +964,7 @@ def test_kind_wiring(kind_available):
             "minReady": "1",
             "highWM": "0.75",
             "lowWM": "0.30",
-            "lowWindowSec": "0",
+            "lowWindowSec": "20",
             "cooldownSec": "1",
         },
     }
@@ -1151,11 +1198,27 @@ def test_kind_wiring(kind_available):
         f"lease holder {old_holder!r} -> {new_holder!r}"
     )
 
-    # 9. (Optional, best-effort) Console readback of the freeze gate. Only when a
-    #    console Pod exists in this namespace; otherwise note and skip the assert.
-    console_pod = _console_pod()
+    # 9. (Optional, best-effort) Console readback of the freeze gate.
+    #
+    # The console Deployment is NOT gated by an `enabled` flag in the chart, so
+    # it is always rendered — a pod object will exist even when the console can
+    # never run. The wiring e2e only builds/loads the operator-family :ci
+    # images (tidal-controller / load-signal-writer / inference-gateway /
+    # operator); there is no console image, so the console pod stays un-runnable
+    # (ImagePullBackOff) and `kubectl port-forward svc/traininfer-console`
+    # exits rc=1. Checking only for pod *existence* therefore turned an
+    # explicitly-optional step into a hard failure.
+    #
+    # Gate on the pod actually being Ready instead: that is the real precondition
+    # for a working port-forward. When the console is not deployed for real (the
+    # normal case for this test), skip — which is exactly what "optional,
+    # best-effort" is meant to mean.
+    console_pod = _console_ready_pod()
     if not console_pod:
-        print("console not deployed in this namespace; skipping API readback assert")
+        print(
+            "console not running in this namespace (no Ready console pod); "
+            "skipping optional API readback assert"
+        )
         return
 
     svc_name = _console_service()
@@ -1199,7 +1262,24 @@ def _tidal_controller_pod():
     return None
 
 
-def _console_pod():
+def _console_ready_pod():
+    """Name of a console pod that is actually Ready, else None.
+
+    Note this is not a plain pod-existence check: the chart renders the console
+    Deployment unconditionally, so a pod object exists even when the image is
+    absent and the pod is stuck in ImagePullBackOff. Port-forward needs a
+    *running* pod, so the optional readback must gate on readiness, not
+    existence.
+
+    Reads the full pod list as JSON and filters on
+    ``status.conditions[type==Ready].status == "True"`` client-side: kubectl's
+    jsonpath cannot filter on a list element's field reliably across versions,
+    and ``.items[0]`` would pick an arbitrary (possibly not-Ready) pod.
+
+    Any failure — kubectl error, unparseable output, missing fields — yields
+    None, i.e. "no usable console", which makes the caller skip the optional
+    readback rather than fail the test.
+    """
     try:
         p = _run(
             [
@@ -1211,12 +1291,19 @@ def _console_pod():
                 "-l",
                 "app.kubernetes.io/component=console",
                 "-o",
-                "jsonpath={.items[0].metadata.name}",
+                "json",
             ],
             timeout=60,
         )
-        if p.returncode == 0 and (p.stdout or "").strip():
-            return p.stdout.strip()
+        if p.returncode != 0:
+            return None
+        items = (json.loads(p.stdout or "{}") or {}).get("items") or []
+        for item in items:
+            conds = (item.get("status") or {}).get("conditions") or []
+            if any(
+                c.get("type") == "Ready" and c.get("status") == "True" for c in conds
+            ):
+                return (item.get("metadata") or {}).get("name")
     except Exception:
         pass
     return None

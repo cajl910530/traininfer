@@ -350,6 +350,9 @@ class NightlyVerification:
         """Check if video workload was released before text start.
 
         基于 event_store 真实事件判定；无事件时返回 NOT_CONFIGURED。
+        
+        Issue #8 fix: 同一条 RELEASE 事件不能证明两次不同的资源释放。
+        必须关联资源池、业务夜、操作ID、工作负载身份、真实执行时间和证据来源。
         """
         events = self._query_pool_events(pool_id, night_date)
         video_release_events = [
@@ -365,13 +368,59 @@ class NightlyVerification:
                 "evidence": "无视频释放事件记录",
                 "expectedTime": "before 08:00",
             }
-        latest = max(video_release_events, key=lambda e: e.get("at", ""))
+        
+        # Issue #8 fix: 检查事件是否有足够的关联信息
+        # 每个事件必须包含：操作ID、工作负载身份、真实执行时间、证据来源
+        valid_events = []
+        for event in video_release_events:
+            # 检查必要字段
+            has_operation_id = "operationId" in event or "operation_id" in event
+            has_workload_identity = "sourceUid" in event or "source_uid" in event
+            has_real_time = "at" in event
+            has_evidence_source = "evidence" in event and event["evidence"]
+            
+            if has_operation_id and has_workload_identity and has_real_time and has_evidence_source:
+                valid_events.append(event)
+        
+        if not valid_events:
+            return {
+                "checkName": "video_release",
+                "passed": False,
+                "status": "NOT_CONFIGURED",
+                "evidence": "视频释放事件缺少必要关联信息（操作ID/工作负载身份/证据来源）",
+                "expectedTime": "before 08:00",
+            }
+        
+        # 检查是否有重复使用同一事件证明多次释放
+        # 通过检查事件哈希去重
+        event_hashes = set()
+        unique_events = []
+        for event in valid_events:
+            # 计算事件哈希（基于关键字段）
+            hash_key = f"{event.get('operationId', '')}|{event.get('sourceUid', '')}|{event.get('at', '')}"
+            if hash_key not in event_hashes:
+                event_hashes.add(hash_key)
+                unique_events.append(event)
+        
+        if len(unique_events) < len(valid_events):
+            # 有重复事件，拒绝
+            return {
+                "checkName": "video_release",
+                "passed": False,
+                "status": "DUPLICATE_EVENT",
+                "evidence": f"检测到 {len(valid_events) - len(unique_events)} 个重复的释放事件，拒绝验证",
+                "expectedTime": "before 08:00",
+            }
+        
+        latest = max(unique_events, key=lambda e: e.get("at", ""))
         return {
             "checkName": "video_release",
             "passed": True,
             "evidence": f"视频释放事件: {latest.get('at')}",
             "expectedTime": "before 08:00",
             "actualTime": latest.get("at"),
+            "operationId": latest.get("operationId") or latest.get("operation_id"),
+            "workloadIdentity": latest.get("sourceUid") or latest.get("source_uid"),
         }
 
     def _check_external_text(self, pool_id: str, night_date: str) -> Dict:

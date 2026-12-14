@@ -1,0 +1,88 @@
+╔══════════════════════════════════════════════════════════════════════════════╗
+║                        🚨 紧急手动切换快速参考 🚨                            ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+📍 当前状态检查
+──────────────────────────────────────────────────────────────────────────────
+cd E:/trainInfer
+./manual-handoff.sh status
+
+📍 切换到文本模型（推荐）
+──────────────────────────────────────────────────────────────────────────────
+./manual-handoff.sh text
+
+效果：
+  ✓ 暂停 CronJob（防止自动切换干扰）
+  ✓ 停止视频服务 (sdmai-wan22 → 0)
+  ✓ 启动文本服务 (sdmai-vllm → 1)
+  ✓ 等待服务就绪
+
+📍 切换到视频模型
+──────────────────────────────────────────────────────────────────────────────
+./manual-handoff.sh video
+
+效果：
+  ✓ 暂停 CronJob
+  ✓ 停止文本服务 (sdmai-vllm → 0)
+  ✓ 启动视频服务 (sdmai-wan22 → 1)
+  ✓ 等待服务就绪
+
+📍 恢复自动调度
+──────────────────────────────────────────────────────────────────────────────
+./manual-handoff.sh resume
+
+效果：恢复 CronJob，让系统按时间表自动切换
+
+📍 直接使用 kubectl（备用）
+──────────────────────────────────────────────────────────────────────────────
+KUBECONFIG="E:/trainInfer/kubeconfig-k3s.yaml"
+
+# 暂停 CronJob
+kubectl --kubeconfig "$KUBECONFIG" patch cronjob sdmai-tidal -n gpu-lab \
+  -p '{"spec":{"suspend":true}}'
+
+# 切到文本
+kubectl --kubeconfig "$KUBECONFIG" scale deployment sdmai-wan22 -n gpu-lab --replicas=0
+kubectl --kubeconfig "$KUBECONFIG" scale deployment sdmai-vllm -n gpu-lab --replicas=1
+
+# 切到视频
+kubectl --kubeconfig "$KUBECONFIG" scale deployment sdmai-vllm -n gpu-lab --replicas=0
+kubectl --kubeconfig "$KUBECONFIG" scale deployment sdmai-wan22 -n gpu-lab --replicas=1
+
+# 恢复 CronJob
+kubectl --kubeconfig "$KUBECONFIG" patch cronjob sdmai-tidal -n gpu-lab \
+  -p '{"spec":{"suspend":false}}'
+
+📍 Web UI
+──────────────────────────────────────────────────────────────────────────────
+打开: http://localhost:8081/tidal-scheduler
+点击: "📝 切到文本" 或 "🎥 切到视频"
+
+⚠️  重要提示
+──────────────────────────────────────────────────────────────────────────────
+1. 手动切换前务必暂停 CronJob，否则下次执行会覆盖你的设置
+2. 切换后等待 rollout status 完成，确保服务真正可用
+3. 每个模型需要: 1 GPU, 100 GPU cores, 90GB memory
+4. 手动操作完成后，记得恢复 CronJob 以继续自动调度
+
+📍 故障排查
+──────────────────────────────────────────────────────────────────────────────
+查看 Pod 日志:
+  kubectl --kubeconfig E:/trainInfer/kubeconfig-k3s.yaml \
+    logs -l app=sdmai-vllm -n gpu-lab --tail=50
+
+查看 Pod 事件:
+  kubectl --kubeconfig E:/trainInfer/kubeconfig-k3s.yaml \
+    describe pod -l app=sdmai-vllm -n gpu-lab
+
+查看节点资源:
+  kubectl --kubeconfig E:/trainInfer/kubeconfig-k3s.yaml \
+    describe node sdmai | grep -A 5 "Allocated resources"
+
+查看 CronJob 历史:
+  kubectl --kubeconfig E:/trainInfer/kubeconfig-k3s.yaml \
+    get jobs -n gpu-lab --sort-by=.metadata.creationTimestamp | tail -10
+
+══════════════════════════════════════════════════════════════════════════════
+详细文档: E:/trainInfer/HANDOFF-EMERGENCY.md
+══════════════════════════════════════════════════════════════════════════════

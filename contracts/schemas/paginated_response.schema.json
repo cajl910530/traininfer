@@ -1,0 +1,45 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://traininfer.io/schemas/paginated_response.schema.json",
+  "title": "PaginatedResponse",
+  "description": "Standard paginated response format for v2.0 API",
+  "type": "object",
+  "required": ["items", "count", "limit", "offset"],
+  "properties": {
+    "items": {
+      "type": "array",
+      "description": "Array of items"
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Number of items in this response"
+    },
+    "total": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Total number of items available (optional)"
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 500,
+      "description": "Page size limit"
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Offset from start"
+    },
+    "hasMore": {
+      "type": "boolean",
+      "description": "Whether more items are available"
+    },
+    "nextOffset": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Offset for next page (if hasMore is true)"
+    }
+  },
+  "additionalProperties": false
+}

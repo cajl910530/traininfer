@@ -1,0 +1,157 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://traininfer.io/schemas/handoff_policy.schema.json",
+  "title": "HandoffPolicy",
+  "description": "Time-sharing handoff policy for GPU resource scheduling",
+  "type": "object",
+  "required": ["apiVersion", "kind", "metadata", "spec"],
+  "properties": {
+    "apiVersion": {
+      "type": "string",
+      "const": "traininfer.io/v2alpha1",
+      "description": "API version"
+    },
+    "kind": {
+      "type": "string",
+      "const": "HandoffPolicy",
+      "description": "Resource kind"
+    },
+    "metadata": {
+      "type": "object",
+      "required": ["name", "namespace"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+          "maxLength": 253,
+          "description": "Policy name"
+        },
+        "namespace": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+          "maxLength": 63,
+          "description": "Namespace"
+        },
+        "labels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Labels"
+        },
+        "annotations": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Annotations"
+        }
+      },
+      "description": "Standard Kubernetes metadata"
+    },
+    "spec": {
+      "type": "object",
+      "required": [
+        "poolRef",
+        "mode",
+        "timeZone",
+        "textRef",
+        "videoRef",
+        "videoStart",
+        "videoAdmissionEnd",
+        "textReadyBy"
+      ],
+      "properties": {
+        "poolRef": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+          "description": "Resource pool identifier"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["observe", "shadow", "active"],
+          "description": "Policy mode: observe (read-only), shadow (compute but don't execute), active (execute)"
+        },
+        "timeZone": {
+          "type": "string",
+          "description": "IANA timezone name (e.g., Asia/Shanghai)"
+        },
+        "textRef": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+          "description": "Text workload reference (e.g., sdmai-vllm)"
+        },
+        "videoRef": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+          "description": "Video workload reference (e.g., sdmai-wan22)"
+        },
+        "videoStart": {
+          "type": "string",
+          "pattern": "^([01]?[0-9]|2[0-3]):[0-5][0-9]$",
+          "description": "Video window start time (HH:MM, 24-hour format)"
+        },
+        "videoAdmissionEnd": {
+          "type": "string",
+          "pattern": "^([01]?[0-9]|2[0-3]):[0-5][0-9]$",
+          "description": "Video admission end time (HH:MM, 24-hour format)"
+        },
+        "textReadyBy": {
+          "type": "string",
+          "pattern": "^([01]?[0-9]|2[0-3]):[0-5][0-9]$",
+          "description": "Text ready by time (HH:MM, 24-hour format)"
+        },
+        "drainSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 420,
+          "description": "Drain timeout in seconds"
+        },
+        "releaseSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 100,
+          "description": "Release timeout in seconds"
+        },
+        "readySeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 480,
+          "description": "Ready timeout in seconds"
+        },
+        "probeSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 90,
+          "description": "Probe timeout in seconds"
+        },
+        "videoSmokeSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 150,
+          "description": "Video smoke test timeout in seconds"
+        },
+        "safetySeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 60,
+          "description": "Safety margin in seconds"
+        },
+        "retryCooldownSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 900,
+          "description": "Retry cooldown in seconds"
+        },
+        "overrunPolicy": {
+          "type": "string",
+          "enum": ["preserve-running", "force-stop", "wait"],
+          "default": "preserve-running",
+          "description": "Policy when operation overruns deadline"
+        }
+      },
+      "description": "Policy specification"
+    }
+  },
+  "additionalProperties": false
+}

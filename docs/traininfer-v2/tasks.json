@@ -1,0 +1,303 @@
+{
+  "version": "2.0",
+  "requirements": [
+    {
+      "title": "控制权与交接可靠性",
+      "body": "确保一张物理卡只存在一个写入者，所有结果可追溯。",
+      "children": [
+        {
+          "id": "B00",
+          "target": "backend",
+          "title": "后端：基线与旧行为固化",
+          "dependsOn": [],
+          "scope": "tests/e2e/、deploy/local/（只读基线）",
+          "body": "用假时钟、伪 K8s、脱敏 JSONL 固化现有目标时间、冷却和六项夜验。记录手动入口及所有可变更受管对象的路径、未跟踪文件指纹与依赖。 验收要求包括以下各项。07:39:59、07:40、23:00、月末跨日正确；缺任一事件失败；证明测试无外联。",
+          "acceptance": "07:39:59、07:40、23:00、月末跨日正确；缺任一事件失败；证明测试无外联。",
+          "designSections": "1–2"
+        },
+        {
+          "id": "B01",
+          "target": "backend",
+          "title": "后端：操作与策略契约",
+          "dependsOn": [
+            "B00"
+          ],
+          "scope": "contracts/schemas/、console/openapi.json、tests/contract/",
+          "body": "定义 HandoffPolicy、意图、状态、事件、错误及分页契约和双语言样例，统一 UTC 与空值。 验收要求包括以下各项。拒绝未知模式、重复目标、反向窗口、缺权限及过期请求；旧 v1 样例仍通过。",
+          "acceptance": "拒绝未知模式、重复目标、反向窗口、缺权限及过期请求；旧 v1 样例仍通过。",
+          "designSections": "3–5"
+        },
+        {
+          "id": "B02",
+          "target": "backend",
+          "title": "后端：只读接入和持久审计",
+          "dependsOn": [
+            "B01"
+          ],
+          "scope": "console/store.py、console/tidal_scheduler.py、console/server.py",
+          "body": "事件投影和归档去重；旧 JSONL 由受限只读导入器读取，去掉特权临时 Pod。对未接入的池返回明确原因。 验收要求包括以下各项。同一文件导入两次计数相同；坏行不吞后续；断连返回 503；跨租户不可读；无建 Pod 调用。",
+          "acceptance": "同一文件导入两次计数相同；坏行不吞后续；断连返回 503；跨租户不可读；无建 Pod 调用。",
+          "designSections": "3、5–6"
+        },
+        {
+          "id": "B03",
+          "target": "backend",
+          "title": "后端：池锁与可恢复状态机",
+          "dependsOn": [
+            "B01"
+          ],
+          "scope": "operator/internal/tidal/、operator/cmd/tidal-controller/",
+          "body": "实现纯状态转移、CAS、Lease、epoch、事件发件箱、幂等收件及超时恢复。默认 observe，不接生产执行器。 验收要求包括以下各项。两个实例竞争只产生一个有效操作；每个副作用前后崩溃恢复无重复；旧 leader、旧 UID、事件缺号均有测试。",
+          "acceptance": "两个实例竞争只产生一个有效操作；每个副作用前后崩溃恢复无重复；旧 leader、旧 UID、事件缺号均有测试。",
+          "designSections": "3–4"
+        },
+        {
+          "id": "B04",
+          "target": "backend",
+          "title": "后端：设备身份与真实遥测",
+          "dependsOn": [
+            "B01"
+          ],
+          "scope": "operator/、deploy/、console/store.py",
+          "body": "适配设备身份、Pod 与进程映射，采集忙碌率、显存、功耗、分配和数据质量。先实现 NVIDIA，其他后端返回能力矩阵。 验收要求包括以下各项。同一物理 UUID 四切片只计一张；显存降低但分配未退不可交接；采集断档计未知。",
+          "acceptance": "同一物理 UUID 四切片只计一张；显存降低但分配未退不可交接；采集断档计未知。",
+          "designSections": "3、6"
+        },
+        {
+          "id": "B05",
+          "target": "backend",
+          "title": "后端：门禁、排空、启动与补偿",
+          "dependsOn": [
+            "B03",
+            "B04"
+          ],
+          "scope": "operator/internal/tidal/、deploy/local/sdmai-wan22-admission.py、operator/internal/gateway/",
+          "body": "实现文本和视频动态门禁、真实探针、释放确认与回滚，接入独立测试池。 验收要求包括以下各项。外部双路径封锁；有在途请求不退卡；视频坏文件回滚文本；晨间文本失败不重开视频；超时不重复提交。",
+          "acceptance": "外部双路径封锁；有在途请求不退卡；视频坏文件回滚文本；晨间文本失败不重开视频；超时不重复提交。",
+          "designSections": "4"
+        },
+        {
+          "id": "B06",
+          "target": "backend",
+          "title": "后端：统一触发与单写者迁移",
+          "dependsOn": [
+            "B02",
+            "B05"
+          ],
+          "scope": "console/server.py、console/tidal_scheduler.py、console/tidal_orchestrator.py、operator/、deploy/",
+          "body": "接入旧手动入口、定时和负载意图，限制通用写接口，增加归属校验、切换开关和回退清单。默认不接管。 验收要求包括以下各项。旧入口返回操作 ID；模拟活跃 Cron、HPA 或相同设备双池均拒绝接管；未纳管服务行为不变。",
+          "acceptance": "旧入口返回操作 ID；模拟活跃 Cron、HPA 或相同设备双池均拒绝接管；未纳管服务行为不变。",
+          "designSections": "2–5"
+        },
+        {
+          "id": "F01",
+          "target": "frontend",
+          "title": "前端：调度中心与操作详情",
+          "dependsOn": [
+            "B01"
+          ],
+          "scope": "console/tidal-scheduler.html、console/tidal.html、console/static/",
+          "body": "展示设备、时区、影响、入口状态、时间轴、错误和补偿。先使用契约样例，接 B06 后联调。 验收要求包括以下各项。重复点击一次提交；刷新接续；202 不显示完成；只读角色无写入口；双活显式报错。",
+          "acceptance": "重复点击一次提交；刷新接续；202 不显示完成；只读角色无写入口；双活显式报错。",
+          "designSections": "4–5、10"
+        },
+        {
+          "id": "B15",
+          "target": "backend",
+          "title": "后端：上线演练与回退证据",
+          "dependsOn": [
+            "B06",
+            "F01",
+            "B07",
+            "F02"
+          ],
+          "scope": "tests/e2e/、deploy/、docs/",
+          "body": "在一次性集群演练故障及反向交接，准备只读预检、切换与回退运行手册。正式环境另行安排。 验收要求包括以下各项。验证旧新不重叠、失主恢复、审计连续；真机需独立运行记录及连续七夜清单。",
+          "acceptance": "验证旧新不重叠、失主恢复、审计连续；真机需独立运行记录及连续七夜清单。",
+          "designSections": "3–6"
+        }
+      ]
+    },
+    {
+      "title": "每日验收和成本",
+      "body": "按实际工作、覆盖率和可比基线计算收益。",
+      "children": [
+        {
+          "id": "B07",
+          "target": "backend",
+          "title": "后端：独立夜验与收益核算",
+          "dependsOn": [
+            "B02",
+            "B04"
+          ],
+          "scope": "deploy/local/sdmai-tidal-verify.py、console/store.py、console/server.py",
+          "body": "实现独立心跳、夜验、覆盖率、卡时、探针剔除、成本与归档。新旧证据分级。 验收要求包括以下各项。拒绝拼接人工事件；08:00:01 判迟到；基线零无百分比；含电价不重复；陈旧区间不冒充空闲。",
+          "acceptance": "拒绝拼接人工事件；08:00:01 判迟到；基线零无百分比；含电价不重复；陈旧区间不冒充空闲。",
+          "designSections": "5–6"
+        },
+        {
+          "id": "F02",
+          "target": "frontend",
+          "title": "前端：首页与每日收益",
+          "dependsOn": [
+            "B07"
+          ],
+          "scope": "console/index.html、console/monitoring.html、console/pod-resources.html",
+          "body": "展示物理卡时间轴、有效产量、成本分解、数据覆盖、基线种类和报告下载。 验收要求包括以下各项。能从卡时追溯样本；无基线不显示节省金额；展示迟到与恢复并存；窄屏无内容遮挡。",
+          "acceptance": "能从卡时追溯样本；无基线不显示节省金额；展示迟到与恢复并存；窄屏无内容遮挡。",
+          "designSections": "6、10"
+        }
+      ]
+    },
+    {
+      "title": "异构性能选型",
+      "body": "按可比性和有效吞吐提供建议。",
+      "children": [
+        {
+          "id": "B08",
+          "target": "backend",
+          "title": "后端：修正达标吞吐与可比性",
+          "dependsOn": [
+            "B00"
+          ],
+          "scope": "console/benchmark.py、console/capacity.py、console/server.py、operator/internal/tidal/capacity.go、tests/contract/",
+          "body": "拆分总吞吐、成功吞吐和达标吞吐，升级来源标记、历史隔离及 Go/Python 契约。 验收要求包括以下各项。100/80/60 样例算出 6；缺 SLO 不推荐；真实零保留；相同得分并列；旧记录可查。",
+          "acceptance": "100/80/60 样例算出 6；缺 SLO 不推荐；真实零保留；相同得分并列；旧记录可查。",
+          "designSections": "5、7"
+        },
+        {
+          "id": "B09",
+          "target": "backend",
+          "title": "后端：异构画像与容量推荐",
+          "dependsOn": [
+            "B08",
+            "B01"
+          ],
+          "scope": "console/、contracts/、scripts/",
+          "body": "实现不可变实验清单、三类比较、证据过期、排除原因和推荐，按设备插件发现能力。 验收要求包括以下各项。不同模型拒绝硬件排名；同质量业务可比；缺测无赢家；多副本估算有标签；真实实验另附清单。",
+          "acceptance": "不同模型拒绝硬件排名；同质量业务可比；缺测无赢家；多副本估算有标签；真实实验另附清单。",
+          "designSections": "7"
+        },
+        {
+          "id": "F03",
+          "target": "frontend",
+          "title": "前端：异构实验与推荐页",
+          "dependsOn": [
+            "B09"
+          ],
+          "scope": "console/benchmark.html、console/evaluation.html",
+          "body": "展示实验差异、引擎选择、重复样本、SLO 达标吞吐、成本及排除理由。 验收要求包括以下各项。同硬件引擎对比与跨模型业务对比均有样例；缺证据禁止一键应用。",
+          "acceptance": "同硬件引擎对比与跨模型业务对比均有样例；缺证据禁止一键应用。",
+          "designSections": "7、10"
+        }
+      ]
+    },
+    {
+      "title": "预测与回放",
+      "body": "先影子观察，再评估是否具备启用条件。",
+      "children": [
+        {
+          "id": "B10",
+          "target": "backend",
+          "title": "后端：持久队列与截止时间准入",
+          "dependsOn": [
+            "B05",
+            "B07"
+          ],
+          "scope": "operator/internal/tidal/、deploy/local/、contracts/",
+          "body": "实现预算事务、幂等队列、条件剩余时间、桶分位与样本不足回退。先只记录建议。 验收要求包括以下各项。700 秒准入，701 秒延期；并发争末位只接受一项；控制器重启不丢单；无未来数据。",
+          "acceptance": "700 秒准入，701 秒延期；并发争末位只接受一项；控制器重启不丢单；无未来数据。",
+          "designSections": "8"
+        },
+        {
+          "id": "B11",
+          "target": "backend",
+          "title": "后端：历史回放和影子决策",
+          "dependsOn": [
+            "B07",
+            "B10"
+          ],
+          "scope": "operator/internal/tidal/、console/、tests/",
+          "body": "复用纯策略函数，构建确定性事件队列、快照与误差报告，隔离执行权限。 验收要求包括以下各项。同输入同结果；打乱同时间事件仍稳定；未来样本不改变历史决策；变更客户端调用数为零。",
+          "acceptance": "同输入同结果；打乱同时间事件仍稳定；未来样本不改变历史决策；变更客户端调用数为零。",
+          "designSections": "8"
+        },
+        {
+          "id": "F04",
+          "target": "frontend",
+          "title": "前端：策略实验和决策解释",
+          "dependsOn": [
+            "B11"
+          ],
+          "scope": "console/tidal-scheduler.html、console/static/",
+          "body": "对比固定、负载、预测策略，展示拒绝原因、预计与实际、数据缺口。 验收要求包括以下各项。回放与真实成本明确分栏；影子无执行按钮；失败保留输入摘要供复现。",
+          "acceptance": "回放与真实成本明确分栏；影子无执行按钮；失败保留输入摘要供复现。",
+          "designSections": "8、10"
+        }
+      ]
+    },
+    {
+      "title": "训练恢复与训推协同",
+      "body": "正式实验与本地参考分开，保留一致性证据。",
+      "children": [
+        {
+          "id": "B12",
+          "target": "backend",
+          "title": "后端：真实训练暂停与续训",
+          "dependsOn": [
+            "B05",
+            "B07"
+          ],
+          "scope": "worker/checkpoint/、worker/train/、operator/internal/tidal/、deploy/training-scripts/",
+          "body": "实现分片提交、恢复验证、设备释放、训练预算准入与损失步统计。 验收要求包括以下各项。半写检查点拒绝；少一个 rank 不释放；从 k 恢复首批正确；无恢复能力拒绝抢占。",
+          "acceptance": "半写检查点拒绝；少一个 rank 不释放；从 k 恢复首批正确；无恢复能力拒绝抢占。",
+          "designSections": "9.1"
+        },
+        {
+          "id": "B13",
+          "target": "backend",
+          "title": "后端：GRPO 轨迹与版本一致性",
+          "dependsOn": [
+            "B00"
+          ],
+          "scope": "worker/、deploy/training-scripts/grpo_train.py、tests/e2e/test_grpo_proof.py",
+          "body": "正式模式校验标签，记录候选、奖励、优势、版本提交和逐步指标，隔离参考运行。 验收要求包括以下各项。无标签不奖励；同分组无 NaN；分片失败不开放新采样；下一步版本一致；脱敏读取。",
+          "acceptance": "无标签不奖励；同分组无 NaN；分片失败不开放新采样；下一步版本一致；脱敏读取。",
+          "designSections": "9.2"
+        },
+        {
+          "id": "F05",
+          "target": "frontend",
+          "title": "前端：训练恢复与 GRPO 详情",
+          "dependsOn": [
+            "B12",
+            "B13"
+          ],
+          "scope": "console/cluster.html、console/index.html、console/static/",
+          "body": "展示检查点、续训游标、重算量、分组候选和权重版本。 验收要求包括以下各项。仅授权查看脱敏样本；明确真实与参考模式；混合版本显式报错。",
+          "acceptance": "仅授权查看脱敏样本；明确真实与参考模式；混合版本显式报错。",
+          "designSections": "9–10"
+        },
+        {
+          "id": "B14",
+          "target": "backend",
+          "title": "后端：显存与训推对照实验",
+          "dependsOn": [
+            "B04",
+            "B13"
+          ],
+          "scope": "worker/、scripts/、docs/",
+          "body": "编写隔离实验驱动，采集冷启、缓存、休眠、同卡及分卡的真实时间线，设置停止条件。 验收要求包括以下各项。无硬件明确 blocked；单卡不模拟双卡；实测报告包含 100 次漂移、失败样本、质量与卡秒。",
+          "acceptance": "无硬件明确 blocked；单卡不模拟双卡；实测报告包含 100 次漂移、失败样本、质量与卡秒。",
+          "designSections": "9.3"
+        }
+      ]
+    }
+  ],
+  "questions": [
+    "业务方是否允许白天提前停用文本服务，有无备用路由？默认不允许提前停用。",
+    "视频超窗可否取消或延至下一窗口？默认保护运行任务，新任务延期需显式同意。",
+    "正式实验的服务阈值、计价、质量门槛和最小收益是多少？未设置前不发布自动推荐或节省结论。",
+    "真实训练允许的最大重算步数及持久化位置是什么？确认前不自动抢占。"
+  ]
+}

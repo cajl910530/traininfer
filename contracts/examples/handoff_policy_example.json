@@ -1,0 +1,33 @@
+{
+  "apiVersion": "traininfer.io/v2alpha1",
+  "kind": "HandoffPolicy",
+  "metadata": {
+    "name": "sdmai-day-night",
+    "namespace": "gpu-lab",
+    "labels": {
+      "app": "traininfer",
+      "tier": "production"
+    },
+    "annotations": {
+      "traininfer.io/description": "Day-night GPU sharing policy for SDMai"
+    }
+  },
+  "spec": {
+    "poolRef": "sdmai-physical-0",
+    "mode": "observe",
+    "timeZone": "Asia/Shanghai",
+    "textRef": "sdmai-vllm",
+    "videoRef": "sdmai-wan22",
+    "videoStart": "23:00",
+    "videoAdmissionEnd": "07:40",
+    "textReadyBy": "08:00",
+    "drainSeconds": 420,
+    "releaseSeconds": 100,
+    "readySeconds": 480,
+    "probeSeconds": 90,
+    "videoSmokeSeconds": 150,
+    "safetySeconds": 60,
+    "retryCooldownSeconds": 900,
+    "overrunPolicy": "preserve-running"
+  }
+}

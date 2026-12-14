@@ -1,0 +1,36 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: sdmai-engine-import-check
+  namespace: gpu-lab
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 120
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: sdmai
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      containers:
+        - name: import-check
+          image: docker.io/library/python:3.12-slim-bookworm
+          command: ["/usr/local/bin/python"]
+          args:
+            - "-B"
+            - "-c"
+            - |
+              import site
+              site.addsitedir("/opt/vllm/lib/python3.12/site-packages")
+              import vllm, torch
+              print("vLLM:", vllm.__version__, "PyTorch:", torch.__version__)
+          volumeMounts:
+            - name: vllm-env
+              mountPath: /opt/vllm
+              readOnly: true
+      volumes:
+        - name: vllm-env
+          hostPath:
+            path: /opt/vllm
+            type: Directory

@@ -198,10 +198,17 @@ class HandoffExecutor:
 
             # Issue 11: 已用幂等键（Idempotency-Key）记录。
             # 同一键重复提交返回同一 operationId，禁止生成新键盲试。
+            # Issue #10 fix: 增加请求内容字段用于冲突检测
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS handoff_idempotency (
                     idempotency_key TEXT PRIMARY KEY,
                     pool_id TEXT NOT NULL,
+                    night TEXT NOT NULL,
+                    mode TEXT NOT NULL,
+                    source_uid TEXT NOT NULL,
+                    target_uid TEXT NOT NULL,
+                    policy_hash TEXT NOT NULL,
+                    deadline TEXT NOT NULL,
                     operation_id TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 )
@@ -292,22 +299,38 @@ class HandoffExecutor:
             )
             existing = cursor.fetchone()
 
-        if existing:
-            # Issue 11: 同一 Idempotency-Key 重复提交 → 返回同一操作（200 重放语义），
-            # 而不是创建第二个操作或盲目生成新键。
-            if idempotency_key:
-                with sqlite3.connect(self.db_path) as conn:
-                    conn.row_factory = sqlite3.Row
-                    cursor = conn.execute(
-                        """SELECT operation_id FROM handoff_idempotency
-                           WHERE idempotency_key = ?""",
-                        (idempotency_key,),
+        # Issue #10 fix: 幂等键冲突检测
+        # 相同幂等键但不同请求内容 → 409 Conflict
+        # 相同幂等键且相同请求 → 返回同一操作（200 重放语义）
+        if idempotency_key:
+            with sqlite3.connect(self.db_path) as conn:
+                conn.row_factory = sqlite3.Row
+                cursor = conn.execute(
+                    """SELECT operation_id, pool_id, night, mode, source_uid, target_uid,
+                              policy_hash, deadline FROM handoff_idempotency
+                       WHERE idempotency_key = ?""",
+                    (idempotency_key,),
+                )
+                key_row = cursor.fetchone()
+            if key_row:
+                # 检查请求内容是否一致
+                if (key_row["pool_id"] != pool_id or
+                    key_row["night"] != night or
+                    key_row["mode"] != mode or
+                    key_row["source_uid"] != source_uid or
+                    key_row["target_uid"] != target_uid or
+                    key_row["policy_hash"] != policy_hash or
+                    key_row["deadline"] != deadline):
+                    raise ValueError(
+                        f"IDEMPOTENCY_CONFLICT: 幂等键 {idempotency_key} 已被不同请求使用，"
+                        f"拒绝执行"
                     )
-                    key_row = cursor.fetchone()
-                if key_row:
-                    replayed = self.get_operation(key_row["operation_id"])
-                    if replayed is not None:
-                        return replayed
+                # 相同请求，返回同一操作
+                replayed = self.get_operation(key_row["operation_id"])
+                if replayed is not None:
+                    return replayed
+
+        if existing:
             # 已有活动操作，拒绝重复提交
             raise ValueError(
                 f"ACTIVE_OPERATION: 池 {pool_id} 当晚已有活动交接操作 "
@@ -368,12 +391,15 @@ class HandoffExecutor:
                 ),
             )
             # 记录幂等键（若提供），使同键重试返回同一操作。
+            # Issue #10 fix: 存储请求内容用于冲突检测
             if idempotency_key:
                 conn.execute(
                     """INSERT OR IGNORE INTO handoff_idempotency
-                       (idempotency_key, pool_id, operation_id, created_at)
-                       VALUES (?, ?, ?, ?)""",
-                    (idempotency_key, pool_id, operation_id, now),
+                       (idempotency_key, pool_id, night, mode, source_uid, target_uid,
+                        policy_hash, deadline, operation_id, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (idempotency_key, pool_id, night, mode, source_uid, target_uid,
+                     policy_hash, deadline, operation_id, now),
                 )
             conn.commit()
 
@@ -406,7 +432,9 @@ class HandoffExecutor:
             # Invalid transition
             return False
 
-        # SUCCEEDED 必须携带非空证据
+        # SUCCEEDED 必须携带非空且有效的证据
+        # Issue #5 fix: 不仅检查非空，还要检查证据的实际内容
+        # {"passed": false} 不能作为成功证据
         if new_phase == HandoffPhase.SUCCEEDED:
             if not evidence or not any(v is not None and v != "" and v != [] and v != {} for v in evidence.values()):
                 # 无证据拒绝进入 SUCCEEDED，记录错误并保持当前阶段
@@ -423,6 +451,48 @@ class HandoffExecutor:
                     )
                     conn.commit()
                 return False
+
+            # Issue #5 fix: 检查证据中是否包含明确的失败标记
+            # 如果证据中有 passed=False, success=False, failed=True 等，拒绝
+            failure_indicators = ["passed", "success", "completed", "verified", "ok"]
+            for key, value in evidence.items():
+                key_lower = str(key).lower()
+                # 检查失败标记
+                if key_lower in failure_indicators:
+                    if value is False or value == "false" or value == "False":
+                        with sqlite3.connect(self.db_path) as conn:
+                            conn.execute(
+                                """UPDATE handoff_operations
+                                   SET last_error = ?, updated_at = ?
+                                   WHERE operation_id = ?""",
+                                    (
+                                        f"SUCCEEDED_EVIDENCE_FAILED: 证据包含失败标记 {key}={value}",
+                                        datetime.utcnow().isoformat() + "Z",
+                                        operation_id,
+                                    ),
+                            )
+                            conn.commit()
+                        return False
+
+                # 检查嵌套字典中的失败标记
+                if isinstance(value, dict):
+                    for sub_key, sub_value in value.items():
+                        sub_key_lower = str(sub_key).lower()
+                        if sub_key_lower in failure_indicators:
+                            if sub_value is False or sub_value == "false" or sub_value == "False":
+                                with sqlite3.connect(self.db_path) as conn:
+                                    conn.execute(
+                                        """UPDATE handoff_operations
+                                           SET last_error = ?, updated_at = ?
+                                           WHERE operation_id = ?""",
+                                        (
+                                            f"SUCCEEDED_EVIDENCE_FAILED: 嵌套证据包含失败标记 {key}.{sub_key}={sub_value}",
+                                            datetime.utcnow().isoformat() + "Z",
+                                            operation_id,
+                                        ),
+                                    )
+                                    conn.commit()
+                                return False
 
         # Update operation
         old_phase = operation.phase

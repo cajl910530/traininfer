@@ -106,8 +106,16 @@ def load_gsm8k_test_dataset():
     return dataset
 
 
-def reward_function(completions, ground_truths=None, **kwargs):
+def reward_function(completions, **kwargs):
     """奖励函数：基于 ground truth 的答案准确性
+
+    TRL GRPOTrainer 调用方式：
+    - completions: List[str] - 扁平的 completion 列表（batch_size * num_generations）
+    - kwargs 中包含 ground_truth: List[str] - 对应的标准答案（重复 num_generations 次）
+
+    例如：batch_size=4, num_generations=4
+    - completions: [c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16]
+    - ground_truth: [gt1, gt1, gt1, gt1, gt2, gt2, gt2, gt2, gt3, gt3, gt3, gt3, gt4, gt4, gt4, gt4]
 
     GSM8K 答案格式：数字（可能带逗号分隔符）
     奖励策略：
@@ -116,27 +124,33 @@ def reward_function(completions, ground_truths=None, **kwargs):
     - 有数字但错误：0.1
     - 无数字：0.0
     """
+    # 从 kwargs 中获取 ground_truth（TRL 会自动传递）
+    ground_truths = kwargs.get('ground_truth', None)
+
     rewards = []
 
-    # 如果没有 ground_truths，使用简单启发式
+    # 如果没有 ground_truth，使用简单启发式（fallback）
     if ground_truths is None:
+        print("[WARNING] reward_function: ground_truth not found in kwargs, using fallback")
         for completion in completions:
             num = extract_number(completion)
             rewards.append(0.5 if num is not None else 0.0)
         return rewards
 
     # 有 ground truth 时，计算准确性
+    # completions 和 ground_truths 都是一维列表，长度相同
     for i, completion in enumerate(completions):
+        gt = ground_truths[i] if i < len(ground_truths) else None
+        gt_num = extract_number(gt) if gt else None
         pred = extract_number(completion)
-        gt = extract_number(ground_truths[i]) if i < len(ground_truths) else None
 
         if pred is None:
             rewards.append(0.0)
-        elif gt is None:
+        elif gt_num is None:
             rewards.append(0.1)  # 有预测但无 ground truth
-        elif abs(pred - gt) < 0.01 * abs(gt) + 1e-6:  # 相对误差 < 1%
+        elif abs(pred - gt_num) < 0.01 * abs(gt_num) + 1e-6:  # 相对误差 < 1%
             rewards.append(1.0)  # 正确
-        elif abs(pred - gt) < 0.05 * abs(gt) + 1e-6:  # 相对误差 < 5%
+        elif abs(pred - gt_num) < 0.05 * abs(gt_num) + 1e-6:  # 相对误差 < 5%
             rewards.append(0.5)  # 接近
         else:
             rewards.append(0.1)  # 有数字但错误

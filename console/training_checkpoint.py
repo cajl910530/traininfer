@@ -163,7 +163,11 @@ class TrainingCheckpoint:
         }
 
     def validate_checkpoint(self, checkpoint_id: str) -> Dict:
-        """Validate a checkpoint for resumption."""
+        """Validate a checkpoint for resumption.
+        
+        Issue #6 fix: 校验不得修改原始预期文件大小和摘要。
+        同一个损坏文件连续校验100次都必须失败。
+        """
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             cursor = conn.execute(
@@ -179,6 +183,9 @@ class TrainingCheckpoint:
                 }
 
             checkpoint = dict(row)
+            
+            # 读取原始预期值（不修改）
+            original_size_bytes = checkpoint.get("size_bytes")
 
             # Basic validation: check if path exists
             checkpoint_path = Path(checkpoint["checkpoint_path"])
@@ -201,25 +208,25 @@ class TrainingCheckpoint:
                     if actual_size == 0:
                         error_message = "Checkpoint file is empty (0 bytes)"
                         is_valid = False
-                    elif (checkpoint.get("size_bytes") is not None
-                          and actual_size != checkpoint["size_bytes"]):
+                    elif (original_size_bytes is not None
+                          and actual_size != original_size_bytes):
                         # Recorded size disagrees with the file on disk:
                         # treat as corrupt rather than silently trusting it.
                         error_message = (
                             f"Checkpoint size mismatch: recorded "
-                            f"{checkpoint['size_bytes']} bytes, on disk "
+                            f"{original_size_bytes} bytes, on disk "
                             f"{actual_size} bytes"
                         )
                         is_valid = False
 
-            # Update validation status
+            # Issue #6 fix: 不更新 size_bytes 字段，保持原始预期值不变
+            # 只更新 validated 和 validation_error 字段
             conn.execute(
                 """UPDATE checkpoints
-                   SET validated = ?, validation_error = ?, size_bytes = ?
+                   SET validated = ?, validation_error = ?
                    WHERE checkpoint_id = ?""",
                 (1 if is_valid else 0,
                  error_message if not is_valid else None,
-                 actual_size if actual_size is not None else checkpoint.get("size_bytes"),
                  checkpoint_id)
             )
 

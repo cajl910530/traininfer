@@ -35,7 +35,7 @@ TRAINING_JOB_NAME = "grpo-train-qwen3-06b"
 GPU_UUID = os.environ.get("GPU_UUID", "")
 # 节点名（确保 Pod 调度到 NVIDIA 节点）
 # 可通过环境变量 NVIDIA_NODE_NAME 覆盖为读者自己的节点名
-NVIDIA_NODE_NAME = os.environ.get("NVIDIA_NODE_NAME", "")
+NVIDIA_NODE_NAME = os.environ.get("NVIDIA_NODE_NAME", "sdmai")
 
 # 训练完成标记文件（Pod 内 touch，hostPath 共享）
 TRAINING_COMPLETE_MARKER = "TRAINING_COMPLETE"
