@@ -238,6 +238,10 @@ func (r *Reconciler) reconcileAt(ctx context.Context, now time.Time) error {
 // 行为与之前一致，但错误终于可见。
 //
 // reconcileAt 在读取失败时改用空策略，避免部分配置生效。
+//
+// 注意：返回 error 时 p 仍被返回，调用方会照常使用；但 reconcileAt 只在
+// err != nil 时打日志、仍继续用该 policy。为避免「半套生效」，此处让
+// applyPolicyToController 的 valid() 承担最终防线（非法水位一律不覆盖）。
 func (r *Reconciler) readPolicy(ctx context.Context) (*Policy, error) {
 	cm, err := r.client.CoreV1().ConfigMaps(r.namespace).Get(ctx, PolicyConfigMapName, metav1.GetOptions{})
 	if err != nil {
@@ -385,6 +389,8 @@ func (r *Reconciler) reconcileDeployment(ctx context.Context, dep *apps.Deployme
 	window := r.history.Window(dep.Name)
 
 	// 2b. 把策略中的水位/窗口/冷却应用到 controller（见 applyPolicyToController）。
+	// 必须作用在副本上：r.controller 是所有 Deployment 共享的，若就地覆盖，
+	// 前一个 Deployment 的策略会泄漏到后续评估，导致「A 的水位在管 B」。
 	controller := *r.controller
 	applyPolicyToController(&controller, policy)
 

@@ -495,9 +495,11 @@ func TestPolicyOverridesControllerDefaults(t *testing.T) {
 		t.Fatalf("reconcileDeployment: %v", err)
 	}
 
+	// 策略只作用在 reconcileDeployment 内部的 controller 副本上：共享的
+	// r.controller 必须保持构造默认，否则这份策略会泄漏到下一个 Deployment。
 	if r.controller.HighWM != 0.75 || r.controller.LowWM != 0.30 ||
 		r.controller.LowWindow != 15*time.Minute || r.controller.Cooldown != time.Second {
-		t.Errorf("reconcile changed controller defaults: %+v", r.controller)
+		t.Errorf("reconcile changed shared controller defaults: %+v", r.controller)
 	}
 
 	// 未配置的项不得被清零值（留空 = 沿用构造默认）。
