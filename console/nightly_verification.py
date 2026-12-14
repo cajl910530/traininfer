@@ -255,19 +255,23 @@ class NightlyVerification:
 
         Issue #8 fix: 事件必须在夜间窗口内（上海时间 20:00-08:00），
         白天事件不能作为夜间释放证据。
+        
+        Issue #5 fix (Round 4): 必须检查 source_uid='text'，确保是文本释放而非视频释放。
         """
         events = self._query_pool_events(pool_id, night_date)
         release_events = [
             e for e in events
             if e.get("phase") in ("RELEASE", "release", "DRAIN")
             and e.get("outcome") in ("completed", "success", None)
+            # Issue #5 fix: 必须是源为 text 的事件（文本→视频或文本→空闲）
+            and e.get("source_uid") == "text"
         ]
         if not release_events:
             return {
                 "checkName": "text_release",
                 "passed": False,
                 "status": "NOT_CONFIGURED",
-                "evidence": "无文本释放事件记录",
+                "evidence": "无文本释放事件记录（source_uid='text'）",
                 "expectedTime": "before 23:00",
             }
 
@@ -387,19 +391,23 @@ class NightlyVerification:
         
         Issue #8 fix: 同一条 RELEASE 事件不能证明两次不同的资源释放。
         必须关联资源池、业务夜、操作ID、工作负载身份、真实执行时间和证据来源。
+        
+        Issue #5 fix (Round 4): 必须检查 source_uid='video'，确保是视频释放而非文本释放。
         """
         events = self._query_pool_events(pool_id, night_date)
         video_release_events = [
             e for e in events
             if e.get("phase") in ("VIDEO_RELEASE", "video_release", "RELEASE")
             and e.get("outcome") in ("completed", "success", None)
+            # Issue #5 fix: 必须是源为 video 的事件（视频→文本或视频→空闲）
+            and e.get("source_uid") == "video"
         ]
         if not video_release_events:
             return {
                 "checkName": "video_release",
                 "passed": False,
                 "status": "NOT_CONFIGURED",
-                "evidence": "无视频释放事件记录",
+                "evidence": "无视频释放事件记录（source_uid='video'）",
                 "expectedTime": "before 08:00",
             }
         

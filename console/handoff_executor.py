@@ -495,6 +495,7 @@ class HandoffExecutor:
         # SUCCEEDED 必须携带非空且有效的证据
         # Issue #5 fix: 不仅检查非空，还要检查证据的实际内容
         # {"passed": false} 不能作为成功证据
+        # Issue #6 fix (Round 4): 实现严格正向成功证据契约，禁止仅凭 note 字段宣告成功
         if new_phase == HandoffPhase.SUCCEEDED:
             if not evidence or not any(v is not None and v != "" and v != [] and v != {} for v in evidence.values()):
                 # 无证据拒绝进入 SUCCEEDED，记录错误并保持当前阶段
@@ -505,6 +506,47 @@ class HandoffExecutor:
                            WHERE operation_id = ?""",
                         (
                             "SUCCEEDED_REQUIRES_EVIDENCE: 进入 SUCCEEDED 必须携带非空证据",
+                            datetime.utcnow().isoformat() + "Z",
+                            operation_id,
+                        ),
+                    )
+                    conn.commit()
+                return False
+
+            # Issue #6 fix: 检查是否包含必要的正向证据字段
+            # 至少需要一个实际的业务证据，不能只有 note/reason 等元数据
+            required_evidence_keys = {
+                "gpuReleased", "deviceMatched", "modelVersion", "probeResult",
+                "resourceFreed", "handoffVerified", "businessValidated"
+            }
+            metadata_keys = {"note", "reason", "comment", "description", "timestamp", "operator"}
+            
+            has_positive_evidence = False
+            for key in evidence.keys():
+                key_lower = str(key).lower()
+                # 如果存在非元数据的业务证据字段，视为有正向证据
+                if key_lower not in metadata_keys and key_lower not in required_evidence_keys:
+                    # 未知字段，保守视为可能有业务含义
+                    has_positive_evidence = True
+                    break
+                elif key_lower in required_evidence_keys:
+                    value = evidence[key]
+                    # 检查值是否为真（True, 非空字符串，非零数字等）
+                    if value is True or (isinstance(value, str) and value.strip()) or \
+                       (isinstance(value, (int, float)) and value != 0):
+                        has_positive_evidence = True
+                        break
+            
+            if not has_positive_evidence:
+                # 只有元数据字段，没有实际业务证据，拒绝
+                with sqlite3.connect(self.db_path) as conn:
+                    conn.execute(
+                        """UPDATE handoff_operations
+                           SET last_error = ?, updated_at = ?
+                           WHERE operation_id = ?""",
+                        (
+                            "SUCCEEDED_REQUIRES_POSITIVE_EVIDENCE: 进入 SUCCEEDED 必须携带实际业务证据（如 gpuReleased/deviceMatched/probeResult），"
+                            f"仅检测到元数据字段：{list(evidence.keys())}",
                             datetime.utcnow().isoformat() + "Z",
                             operation_id,
                         ),
