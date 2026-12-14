@@ -215,6 +215,14 @@ class HandoffExecutor:
                 )
             """)
 
+            # Issue #2 fix: 创建唯一索引确保同一池同时只有一个活动操作
+            # 部分索引：只对非终态操作生效
+            conn.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_pool_active_unique
+                ON handoff_operations(pool_id)
+                WHERE phase NOT IN ('SUCCEEDED', 'FAILED', 'ROLLED_BACK', 'CANCELLED')
+            """)
+
             # Handoff events table (append-only)
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS handoff_events (
@@ -310,25 +318,24 @@ class HandoffExecutor:
         Issue 11: 支持 SOLUTION.md 契约字段（expectedPolicyRevision/requestId/
         target/reason/expiresAt）。Idempotency-Key 重复提交返回同一操作，
         禁止生成新键盲试。
+        
+        Issue #2 fix: 使用数据库事务和唯一约束确保并发安全。
+        8 个线程同时提交同一池只能有 1 个成功。
         """
-        # Issue #10 fix: 检查该池是否已有活动操作（跨业务日期仍独占物理池）
-        # 活动操作定义：phase NOT IN ('SUCCEEDED', 'FAILED', 'ROLLED_BACK', 'CANCELLED')
-        with sqlite3.connect(self.db_path) as conn:
-            conn.row_factory = sqlite3.Row
-            cursor = conn.execute(
-                """SELECT operation_id, phase FROM handoff_operations
-                   WHERE pool_id = ?
-                   AND phase NOT IN ('SUCCEEDED', 'FAILED', 'ROLLED_BACK', 'CANCELLED')""",
-                (pool_id,),
-            )
-            existing = cursor.fetchone()
+        operation_id = f"op-{uuid.uuid4().hex[:12]}"
+        now = datetime.utcnow().isoformat() + "Z"
 
-        # Issue #10 fix: 幂等键冲突检测
-        # 相同幂等键但不同请求内容 → 409 Conflict (KEY_REUSED)
-        # 相同幂等键且相同请求 → 返回同一操作（200 重放语义）
-        if idempotency_key:
-            with sqlite3.connect(self.db_path) as conn:
-                conn.row_factory = sqlite3.Row
+        # Issue #2 fix: 使用 BEGIN IMMEDIATE 事务确保原子性
+        # IMMEDIATE 锁定数据库直到事务结束，防止竞态条件
+        conn = sqlite3.connect(self.db_path, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        
+        try:
+            # 开始立即事务（获取写锁）
+            conn.execute("BEGIN IMMEDIATE")
+            
+            # Step 1: 检查幂等键（如果提供）
+            if idempotency_key:
                 cursor = conn.execute(
                     """SELECT operation_id, pool_id, night, mode, source_uid, target_uid,
                               policy_hash, deadline, target FROM handoff_idempotency
@@ -336,57 +343,50 @@ class HandoffExecutor:
                     (idempotency_key,),
                 )
                 key_row = cursor.fetchone()
-            if key_row:
-                # 检查请求内容是否一致（包括 target）
-                if (key_row["pool_id"] != pool_id or
-                    key_row["night"] != night or
-                    key_row["mode"] != mode or
-                    key_row["source_uid"] != source_uid or
-                    key_row["target_uid"] != target_uid or
-                    key_row["policy_hash"] != policy_hash or
-                    key_row["deadline"] != deadline or
-                    key_row["target"] != target):
-                    raise ValueError(
-                        f"KEY_REUSED (IDEMPOTENCY_CONFLICT): 幂等键 {idempotency_key} "
-                        f"已被不同请求使用，拒绝执行"
+                
+                if key_row:
+                    # 检查请求内容是否一致（包括 target）
+                    if (key_row["pool_id"] != pool_id or
+                        key_row["night"] != night or
+                        key_row["mode"] != mode or
+                        key_row["source_uid"] != source_uid or
+                        key_row["target_uid"] != target_uid or
+                        key_row["policy_hash"] != policy_hash or
+                        key_row["deadline"] != deadline or
+                        key_row["target"] != target):
+                        conn.execute("ROLLBACK")
+                        raise ValueError(
+                            f"KEY_REUSED (IDEMPOTENCY_CONFLICT): 幂等键 {idempotency_key} "
+                            f"已被不同请求使用，拒绝执行"
+                        )
+                    # 相同请求，返回同一操作
+                    cursor = conn.execute(
+                        "SELECT * FROM handoff_operations WHERE operation_id = ?",
+                        (key_row["operation_id"],)
                     )
-                # 相同请求，返回同一操作
-                replayed = self.get_operation(key_row["operation_id"])
-                if replayed is not None:
-                    return replayed
-
-        if existing:
-            # 已有活动操作，拒绝重复提交
-            raise ValueError(
-                f"ACTIVE_OPERATION: 池 {pool_id} 当晚已有活动交接操作 "
-                f"{existing['operation_id']}（阶段 {existing['phase']}），"
-                f"拒绝重复提交"
+                    op_row = cursor.fetchone()
+                    conn.execute("COMMIT")
+                    if op_row:
+                        return self._row_to_operation(op_row)
+            
+            # Step 2: 检查该池是否已有活动操作
+            cursor = conn.execute(
+                """SELECT operation_id, phase FROM handoff_operations
+                   WHERE pool_id = ?
+                   AND phase NOT IN ('SUCCEEDED', 'FAILED', 'ROLLED_BACK', 'CANCELLED')""",
+                (pool_id,),
             )
-
-        operation_id = f"op-{uuid.uuid4().hex[:12]}"
-        now = datetime.utcnow().isoformat() + "Z"
-
-        operation = HandoffOperation(
-            operation_id=operation_id,
-            pool_id=pool_id,
-            night=night,
-            mode=mode,
-            source_uid=source_uid,
-            target_uid=target_uid,
-            policy_hash=policy_hash,
-            phase=HandoffPhase.PREFLIGHT,
-            started_at=now,
-            deadline=deadline,
-            last_seq=0,
-            expected_policy_revision=expected_policy_revision,
-            request_id=request_id,
-            target=target,
-            reason=reason,
-            expires_at=expires_at,
-        )
-
-        # Save to database
-        with sqlite3.connect(self.db_path) as conn:
+            existing = cursor.fetchone()
+            
+            if existing:
+                conn.execute("ROLLBACK")
+                raise ValueError(
+                    f"ACTIVE_OPERATION: 池 {pool_id} 当晚已有活动交接操作 "
+                    f"{existing['operation_id']}（阶段 {existing['phase']}），"
+                    f"拒绝重复提交"
+                )
+            
+            # Step 3: 插入新操作（唯一索引会确保并发安全）
             conn.execute(
                 """
                 INSERT INTO handoff_operations
@@ -396,41 +396,76 @@ class HandoffExecutor:
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    operation.operation_id,
-                    operation.pool_id,
-                    operation.night,
-                    operation.mode,
-                    operation.source_uid,
-                    operation.target_uid,
-                    operation.policy_hash,
-                    operation.phase.value,
-                    operation.started_at,
-                    operation.deadline,
-                    operation.last_seq,
+                    operation_id,
+                    pool_id,
+                    night,
+                    mode,
+                    source_uid,
+                    target_uid,
+                    policy_hash,
+                    HandoffPhase.PREFLIGHT.value,
                     now,
-                    operation.expected_policy_revision,
-                    operation.request_id,
-                    operation.target,
-                    operation.reason,
-                    operation.expires_at,
+                    deadline,
+                    0,
+                    now,
+                    expected_policy_revision,
+                    request_id,
+                    target,
+                    reason,
+                    expires_at,
                 ),
             )
-            # 记录幂等键（若提供），使同键重试返回同一操作。
-            # Issue #10 fix: 存储请求内容用于冲突检测（包括 target）
+            
+            # Step 4: 插入幂等键记录（如果提供）
             if idempotency_key:
                 conn.execute(
-                    """INSERT OR IGNORE INTO handoff_idempotency
+                    """INSERT INTO handoff_idempotency
                        (idempotency_key, pool_id, night, mode, source_uid, target_uid,
                         policy_hash, deadline, target, operation_id, created_at)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (idempotency_key, pool_id, night, mode, source_uid, target_uid,
-                     policy_hash, deadline, target, operation_id, now),
+                    (
+                        idempotency_key,
+                        pool_id,
+                        night,
+                        mode,
+                        source_uid,
+                        target_uid,
+                        policy_hash,
+                        deadline,
+                        target,
+                        operation_id,
+                        now,
+                    ),
                 )
-            conn.commit()
-
+            
+            # 提交事务
+            conn.execute("COMMIT")
+            
+        except sqlite3.IntegrityError as e:
+            # 唯一约束冲突（并发插入同一池的活动操作）
+            try:
+                conn.execute("ROLLBACK")
+            except:
+                pass
+            raise ValueError(
+                f"ACTIVE_OPERATION: 池 {pool_id} 已有活动交接操作（并发冲突），"
+                f"拒绝重复提交"
+            ) from e
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except:
+                pass
+            raise
+        finally:
+            conn.close()
+        
+        # 返回创建的操作对象
+        operation = self.get_operation(operation_id)
+        
         # Emit initial event
         self._emit_event(operation, HandoffPhase.PREFLIGHT, None, {"reason": "operation_created"})
-
+        
         return operation
 
     def transition_phase(

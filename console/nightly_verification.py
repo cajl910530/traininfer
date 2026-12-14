@@ -702,12 +702,12 @@ class NightlyVerification:
             with sqlite3.connect(db_file) as conn:
                 conn.row_factory = sqlite3.Row
                 # Issue #9 fix: 按资源池过滤设备采样
-                # device_samples 表的 extra 字段包含 poolId
+                # Issue #3 fix (Round 4): 字段名为 metadata_json，不是 extra
                 cursor = conn.execute(
                     """SELECT device_uuid, COUNT(*) as sample_cnt
                        FROM device_samples
                        WHERE sample_at >= ? AND sample_at <= ?
-                       AND json_extract(extra, '$.poolId') = ?
+                       AND json_extract(metadata_json, '$.poolId') = ?
                        GROUP BY device_uuid""",
                     (start_time, end_time, pool_id),
                 )
@@ -771,7 +771,7 @@ class NightlyVerification:
     def calculate_cost(
         self,
         pool_id: str,
-        card_hours: float,
+        card_hours: Optional[float],
         energy_kwh: Optional[float] = None,
         electricity_price: Optional[float] = None,
     ) -> Dict:
@@ -779,11 +779,29 @@ class NightlyVerification:
 
         Cost = card_hours * price_per_hour + energy_kwh * electricity_price
         If electricity is included in price, don't add separately.
+        
+        Issue #4 fix (Round 4): 处理 card_hours=None 的情况，避免 TypeError。
         """
         # Placeholder prices
         price_per_hour = 10.0  # CNY per card-hour
         if electricity_price is None:
             electricity_price = 0.8  # CNY per kWh
+
+        # Issue #4 fix: 如果 card_hours 为 None，返回 UNKNOWN 状态
+        if card_hours is None:
+            return {
+                "poolId": pool_id,
+                "cardHours": None,
+                "energyKwh": energy_kwh,
+                "computeCost": None,
+                "energyCost": None,
+                "electricityIncluded": False,
+                "totalCost": None,
+                "currency": "CNY",
+                "status": "UNKNOWN",
+                "reason": "No valid card-hours data",
+                "breakdown": {"computeCost": None, "energyCost": None},
+            }
 
         # Calculate costs
         compute_cost = card_hours * price_per_hour
@@ -803,6 +821,7 @@ class NightlyVerification:
             "electricityIncluded": electricity_included,
             "totalCost": total_cost,
             "currency": "CNY",
+            "status": "OK",
             "breakdown": {
                 "computeCost": compute_cost,
                 "energyCost": 0 if electricity_included else energy_cost,
