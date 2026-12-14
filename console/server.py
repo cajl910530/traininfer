@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -1027,6 +1027,27 @@ class Handler(BaseHTTPRequestHandler):
                 }
             },
             _audit=_audit,
+        )
+
+    def _handoff_error(
+        self, status, code, message, retryable=False, details=None
+    ):
+        """Issue 11: SOLUTION.md 统一错误体。
+
+        错误体统一含 code、message、requestId、retryable、details。
+        """
+        return self.send(
+            status,
+            {
+                "error": {
+                    "code": code,
+                    "message": message,
+                    "requestId": f"req-{uuid.uuid4().hex[:12]}",
+                    "retryable": retryable,
+                    "details": details,
+                }
+            },
+            _audit="/api/v2/handoffs",
         )
 
     def page(self):
@@ -2931,10 +2952,13 @@ class Handler(BaseHTTPRequestHandler):
             )
         else:
             succeeded = 0
+        # Issue 9 fix: sloGoodputRps must come from the benchmark itself.
+        # Falling back to requestsPerSecond let an ordinary (non-SLO)
+        # throughput masquerade as SLO-qualified goodput, which then fed
+        # capacity selection and tidal decisions. Missing SLO data now stays
+        # missing (None) instead of being silently substituted.
         slo_goodput = number(result.get("sloGoodputRps"))
-        if slo_goodput is None:
-            slo_goodput = number(result.get("requestsPerSecond"))
-        qualified = slo_goodput if slo_goodput is not None else 0.0
+        qualified = slo_goodput if slo_goodput is not None else None
 
         raw = {
             "model_version": data.get("model_version"),
@@ -3156,6 +3180,7 @@ class Handler(BaseHTTPRequestHandler):
     def _do_get_inner(self):
         if not self.guard():
             return
+        from urllib.parse import urlsplit
         path = urlsplit(self.path).path
         if path == "/metrics":
             return self.serve_metrics()
@@ -3230,6 +3255,1078 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, results)
             except Exception as e:
                 return self.send_error(502, f"评估结果查询失败: {e}")
+        # Intent inbox API: GET /api/intents (list with filters)
+        if path == "/api/intents":
+            import intent_store
+            from urllib.parse import parse_qs
+
+            store = intent_store.get_intent_store(DATA / "intents.db")
+
+            try:
+                query = parse_qs(urlsplit(self.path).query)
+                tenant = query.get("tenant", [None])[0]
+                pool = query.get("pool", [None])[0]
+                status = query.get("status", [None])[0]
+                limit = int(query.get("limit", ["100"])[0])
+                offset = int(query.get("offset", ["0"])[0])
+
+                intents = store.list_intents(
+                    tenant=tenant,
+                    pool=pool,
+                    status=status,
+                    limit=limit,
+                    offset=offset,
+                )
+
+                return self.send(200, {"intents": intents, "count": len(intents)})
+
+            except Exception as e:
+                return self.send_error(500, f"意图查询失败: {e}")
+
+        # Single intent query
+        intent_match = re.fullmatch(r"/api/intents/([a-f0-9-]{36})", path)
+        if intent_match:
+            import intent_store
+
+            store = intent_store.get_intent_store(DATA / "intents.db")
+            intent_id = intent_match.group(1)
+
+            try:
+                intent = store.get_intent(intent_id)
+                if not intent:
+                    return self.send_error(404, "意图不存在")
+                return self.send(200, intent)
+            except Exception as e:
+                return self.send_error(500, f"意图查询失败: {e}")
+
+        # K3s-based tidal scheduling APIs (text/video GPU switching)
+        if path == "/api/tidal/scheduler/test":
+            return self.send(200, {"message": "test endpoint works"})
+        if path == "/api/tidal/scheduler/state":
+            print("[SERVER] Handling /api/tidal/scheduler/state")
+            try:
+                print("[SERVER] Importing tidal_scheduler...")
+                import tidal_scheduler
+                print("[SERVER] Import successful, calling get_tidal_state()...")
+                state = tidal_scheduler.get_tidal_state()
+                print("[SERVER] get_tidal_state() returned successfully")
+                return self.send(200, state)
+            except ImportError as e:
+                print(f"[ERROR] Failed to import tidal_scheduler: {e}")
+                import traceback
+                traceback.print_exc()
+                return self.send_error(500, f"模块导入失败: {e}")
+            except Exception as e:
+                print(f"[ERROR] Tidal scheduler error: {type(e).__name__}: {e}")
+                import traceback
+                traceback.print_exc()
+                return self.send_error(502, f"潮汐调度状态查询失败: {e}")
+        if path == "/api/tidal/scheduler/handoffs":
+            import tidal_scheduler
+
+            try:
+                query = parse_qs(urlsplit(self.path).query)
+                limit = int(query.get("limit", ["20"])[0])
+                events = tidal_scheduler.get_handoff_log(limit=limit)
+                return self.send(200, {"events": events, "count": len(events)})
+            except Exception as e:
+                return self.send_error(502, f"交接日志查询失败: {e}")
+        if path == "/api/tidal/scheduler/cronjob":
+            import tidal_scheduler
+
+            try:
+                status = tidal_scheduler.get_cronjob_status()
+                return self.send(200, status)
+            except Exception as e:
+                return self.send_error(502, f"CronJob 状态查询失败: {e}")
+        if path == "/api/tidal/scheduler/verify":
+            import tidal_scheduler
+
+            try:
+                query = parse_qs(urlsplit(self.path).query)
+                night_date = query.get("night", [""])[0]
+                if not night_date:
+                    return self.send_error(400, "缺少 night 参数 (YYYY-MM-DD)")
+                result = tidal_scheduler.verify_night_cycle(night_date)
+                return self.send(200, result)
+            except Exception as e:
+                return self.send_error(502, f"夜间周期验证失败: {e}")
+        # Pod resource monitoring API
+        if path == "/api/tidal/scheduler/pods-resources":
+            import tidal_scheduler
+            try:
+                resources = tidal_scheduler.get_pod_resources()
+                return self.send(200, resources)
+            except Exception as e:
+                return self.send_error(502, f"Pod 资源查询失败: {e}")
+        # HandoffPolicy validation and time window API
+        if path == "/api/tidal/policy/validate":
+            import handoff_policy
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 8192:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+                is_valid, errors = handoff_policy.validate_handoff_policy(body)
+                return self.send(200, {"valid": is_valid, "errors": errors})
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"策略验证失败: {e}")
+
+        # v2.1 HandoffPolicy management API
+        if path == "/api/v2/handoff-policies":
+            print(f"[DEBUG] Handling /api/v2/handoff-policies")
+            import handoff_policy
+            try:
+                store = handoff_policy.get_handoff_policy_store()
+                policies = store.list_policies()
+                print(f"[DEBUG] Found {len(policies)} policies")
+                return self.send(200, {"policies": policies, "count": len(policies)})
+            except Exception as e:
+                print(f"[ERROR] Handoff policy error: {e}")
+                return self.send_error(500, f"策略列表查询失败: {e}")
+
+        # v2.1 Handoff operations API
+        if path == "/api/v2/handoffs":
+            import handoff_executor
+            try:
+                executor = handoff_executor.get_handoff_executor()
+                from urllib.parse import parse_qs, urlsplit
+
+                query = parse_qs(urlsplit(self.path).query)
+                pool_id = query.get("poolId", [None])[0]
+                night = query.get("night", [None])[0]
+                operations = executor.get_operations(pool_id=pool_id, night=night)
+                return self.send(200, {"operations": [op.to_dict() for op in operations], "count": len(operations)})
+            except Exception as e:
+                return self.send_error(500, f"交接操作查询失败: {e}")
+
+        # Issue 11: GET /api/v2/handoffs/{id} — 当前阶段、最新观测、截止时间、
+        # 可重试性、events、nextSeq（SOLUTION.md 契约）。
+        handoff_detail_match = re.fullmatch(r"/api/v2/handoffs/([a-z0-9-]+)", path)
+        if handoff_detail_match:
+            import handoff_executor
+            operation_id = handoff_detail_match.group(1)
+            try:
+                from urllib.parse import parse_qs, urlsplit
+
+                executor = handoff_executor.get_handoff_executor()
+                operation = executor.get_operation(operation_id)
+                if not operation:
+                    return self.send_error(404, "交接操作不存在")
+
+                query = parse_qs(urlsplit(self.path).query)
+                after_seq = int(query.get("afterSeq", ["0"])[0])
+                limit = max(1, min(int(query.get("limit", ["100"])[0]), 100))
+                events = executor.get_events(
+                    operation_id, after_seq=after_seq, limit=limit
+                )
+
+                terminal = operation.phase in (
+                    handoff_executor.HandoffPhase.SUCCEEDED,
+                    handoff_executor.HandoffPhase.FAILED,
+                    handoff_executor.HandoffPhase.ROLLED_BACK,
+                    handoff_executor.HandoffPhase.CANCELLED,
+                )
+                return self.send(200, {
+                    "operationId": operation.operation_id,
+                    "phase": operation.phase.value,
+                    "phaseStartedAt": operation.started_at,
+                    "deadline": operation.deadline,
+                    "outcome": operation.outcome.value if operation.outcome else None,
+                    "lastError": operation.last_error,
+                    "retryable": not terminal,
+                    "lastSeq": operation.last_seq,
+                    "nextSeq": operation.last_seq + 1,
+                    "events": [e.to_dict() for e in events],
+                })
+            except Exception as e:
+                return self.send_error(500, f"交接操作详情查询失败: {e}")
+
+        # v2.1 Device sampling API
+        if path == "/api/v2/devices/samples":
+            import device_sampler
+            try:
+                sampler = device_sampler.get_device_sampler()
+                devices = sampler.get_device_registry()
+                return self.send(200, {"devices": devices, "count": len(devices)})
+            except Exception as e:
+                return self.send_error(500, f"设备列表查询失败: {e}")
+
+        # v2.1 Cost calculation API
+        if path == "/api/v2/cost/reports":
+            import cost_calculator
+            from urllib.parse import parse_qs, urlsplit
+            try:
+                calculator = cost_calculator.get_cost_calculator()
+
+                query = parse_qs(urlsplit(self.path).query)
+                pool_id = query.get("poolId", [None])[0]
+                night = query.get("night", [None])[0]
+
+                reports = calculator.get_value_reports(pool_id=pool_id, night=night)
+                return self.send(200, {"reports": [r.to_dict() for r in reports], "count": len(reports)})
+            except Exception as e:
+                return self.send_error(500, f"成本报告查询失败: {e}")
+
+        # v2.1 Video workflow API
+        if path == "/api/v2/video/jobs":
+            import video_workflow
+            from urllib.parse import parse_qs, urlsplit
+            try:
+                manager = video_workflow.get_video_workflow_manager()
+
+                query = parse_qs(urlsplit(self.path).query)
+                tenant_id = query.get("tenantId", [None])[0]
+                status = query.get("status", [None])[0]
+                limit = int(query.get("limit", ["100"])[0])
+
+                job_status = video_workflow.JobStatus(status) if status else None
+                jobs = manager.get_jobs(tenant_id=tenant_id, status=job_status, limit=limit)
+                return self.send(200, {"jobs": [j.to_dict() for j in jobs], "count": len(jobs)})
+            except Exception as e:
+                return self.send_error(500, f"视频作业查询失败: {e}")
+
+        # v2.1 Policy evaluation API
+        if path == "/api/v2/policies/evaluations":
+            import policy_evaluator
+            from urllib.parse import parse_qs, urlsplit
+            try:
+                evaluator = policy_evaluator.get_policy_evaluator()
+
+                query = parse_qs(urlsplit(self.path).query)
+                policy_id = query.get("policyId", [None])[0]
+                limit = int(query.get("limit", ["100"])[0])
+
+                evaluations = evaluator.get_evaluations(policy_id=policy_id, limit=limit)
+                return self.send(200, {"evaluations": [e.to_dict() for e in evaluations], "count": len(evaluations)})
+            except Exception as e:
+                return self.send_error(500, f"策略评估查询失败: {e}")
+
+        # v2.1 Shadow mode API
+        if path == "/api/v2/shadow/sessions":
+            import shadow_mode
+            from urllib.parse import parse_qs, urlsplit
+            try:
+                shadow = shadow_mode.get_shadow_mode()
+
+                query = parse_qs(urlsplit(self.path).query)
+                policy_id = query.get("policyId", [None])[0]
+                limit = int(query.get("limit", ["100"])[0])
+
+                sessions = shadow.get_sessions(policy_id=policy_id, limit=limit)
+                return self.send(200, {"sessions": [s.to_dict() for s in sessions], "count": len(sessions)})
+            except Exception as e:
+                return self.send_error(500, f"影子会话查询失败: {e}")
+
+        # v2.1 Version management API
+        if path == "/api/v2/versions/models":
+            import version_manager
+            from urllib.parse import parse_qs, urlsplit
+            try:
+                manager = version_manager.get_version_manager()
+
+                query = parse_qs(urlsplit(self.path).query)
+                model_name = query.get("modelName", [None])[0]
+                status = query.get("status", [None])[0]
+                limit = int(query.get("limit", ["100"])[0])
+
+                version_status = version_manager.VersionStatus(status) if status else None
+                versions = manager.get_model_versions(model_name=model_name, status=version_status, limit=limit)
+                return self.send(200, {"versions": [v.to_dict() for v in versions], "count": len(versions)})
+            except Exception as e:
+                return self.send_error(500, f"模型版本查询失败: {e}")
+
+        # v2.1 Monitoring API
+        if path == "/api/v2/monitoring/health":
+            import monitoring_alerts
+            try:
+                monitoring = monitoring_alerts.get_monitoring_alerts()
+                health = monitoring.check_system_health()
+                return self.send(200, health)
+            except Exception as e:
+                return self.send_error(500, f"系统健康检查失败: {e}")
+
+        if path == "/api/v2/monitoring/alerts":
+            import monitoring_alerts
+            from urllib.parse import parse_qs, urlsplit
+            try:
+                monitoring = monitoring_alerts.get_monitoring_alerts()
+
+                query = parse_qs(urlsplit(self.path).query)
+                status = query.get("status", [None])[0]
+                severity = query.get("severity", [None])[0]
+                pool_id = query.get("poolId", [None])[0]
+                limit = int(query.get("limit", ["100"])[0])
+
+                alert_status = monitoring_alerts.AlertStatus(status) if status else None
+                alert_severity = monitoring_alerts.AlertSeverity(severity) if severity else None
+
+                alerts = monitoring.get_alerts(
+                    status=alert_status,
+                    severity=alert_severity,
+                    pool_id=pool_id,
+                    limit=limit
+                )
+                return self.send(200, {"alerts": [a.to_dict() for a in alerts], "count": len(alerts)})
+            except Exception as e:
+                return self.send_error(500, f"告警查询失败: {e}")
+                return self.send_error(500, f"策略验证失败: {e}")
+        if path == "/api/tidal/policy/time-window":
+            import handoff_policy
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 8192:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+                result = handoff_policy.check_time_window(body)
+                return self.send(200, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"时间窗口计算失败: {e}")
+        # Event store APIs (v2.0 B02)
+        if path == "/api/v2/events":
+            import event_store
+            from urllib.parse import parse_qs
+
+            store = event_store.get_event_store(DATA / "events.db")
+
+            try:
+                query = parse_qs(urlsplit(self.path).query)
+                operation_id = query.get("operationId", [None])[0]
+                pool_id = query.get("poolId", [None])[0]
+                phase = query.get("phase", [None])[0]
+                after_seq = query.get("afterSeq", [None])[0]
+                if after_seq:
+                    after_seq = int(after_seq)
+                limit = int(query.get("limit", ["100"])[0])
+                offset = int(query.get("offset", ["0"])[0])
+
+                events = store.list_events(
+                    operation_id=operation_id,
+                    pool_id=pool_id,
+                    phase=phase,
+                    after_seq=after_seq,
+                    limit=limit,
+                    offset=offset,
+                )
+
+                return self.send(200, {"events": events, "count": len(events)})
+
+            except Exception as e:
+                return self.send_error(500, f"事件查询失败: {e}")
+
+        # Operation store APIs
+        operation_match = re.fullmatch(r"/api/v2/operations/([a-z0-9-]+)", path)
+        if operation_match:
+            import event_store
+
+            store = event_store.get_event_store(DATA / "events.db")
+            operation_id = operation_match.group(1)
+
+            try:
+                operation = store.get_operation(operation_id)
+                if not operation:
+                    return self.send_error(404, "操作不存在")
+                return self.send(200, operation)
+            except Exception as e:
+                return self.send_error(500, f"操作查询失败: {e}")
+
+        if path == "/api/v2/operations":
+            import event_store
+            from urllib.parse import parse_qs
+
+            store = event_store.get_event_store(DATA / "events.db")
+
+            try:
+                query = parse_qs(urlsplit(self.path).query)
+                pool_id = query.get("poolId", [None])[0]
+                status = query.get("status", [None])[0]
+                limit = int(query.get("limit", ["100"])[0])
+                offset = int(query.get("offset", ["0"])[0])
+
+                operations = store.list_operations(
+                    pool_id=pool_id,
+                    status=status,
+                    limit=limit,
+                    offset=offset,
+                )
+
+                return self.send(200, {"operations": operations, "count": len(operations)})
+
+            except Exception as e:
+                return self.send_error(500, f"操作查询失败: {e}")
+
+        # Pool state APIs (v2.0 B03)
+        if path == "/api/v2/pools":
+            import pool_state
+
+            manager = pool_state.get_pool_state_manager(DATA / "pool_state.db")
+
+            try:
+                pools = manager.list_pools()
+                return self.send(200, {"pools": pools, "count": len(pools)})
+            except Exception as e:
+                return self.send_error(500, f"池列表查询失败: {e}")
+
+        pool_match = re.fullmatch(r"/api/v2/pools/([a-z0-9-]+)", path)
+        if pool_match:
+            import pool_state
+
+            manager = pool_state.get_pool_state_manager(DATA / "pool_state.db")
+            pool_id = pool_match.group(1)
+
+            try:
+                state = manager.get_pool_state(pool_id)
+                if not state:
+                    return self.send_error(404, "池不存在")
+                return self.send(200, state)
+            except Exception as e:
+                return self.send_error(500, f"池状态查询失败: {e}")
+
+        # Device telemetry APIs (v2.0 B04)
+        if path == "/api/v2/devices":
+            import device_telemetry
+
+            store = device_telemetry.get_telemetry_store(DATA / "devices.db")
+
+            try:
+                devices = store.list_devices(active_only=True)
+                return self.send(200, {"devices": devices, "count": len(devices)})
+            except Exception as e:
+                return self.send_error(500, f"设备列表查询失败: {e}")
+
+        device_match = re.fullmatch(r"/api/v2/devices/([a-f0-9-]+)", path)
+        if device_match:
+            import device_telemetry
+
+            store = device_telemetry.get_telemetry_store(DATA / "devices.db")
+            device_uuid = device_match.group(1)
+
+            try:
+                device = store.get_device(device_uuid)
+                if not device:
+                    return self.send_error(404, "设备不存在")
+                return self.send(200, device)
+            except Exception as e:
+                return self.send_error(500, f"设备查询失败: {e}")
+
+        if path == "/api/v2/devices/samples":
+            import device_telemetry
+
+            store = device_telemetry.get_telemetry_store(DATA / "devices.db")
+
+            try:
+                samples = store.get_latest_samples(limit=100)
+                return self.send(200, {"samples": samples, "count": len(samples)})
+            except Exception as e:
+                return self.send_error(500, f"样本查询失败: {e}")
+
+        # Admission control APIs (v2.0 B05)
+        if path == "/api/v2/admission/gates":
+            import admission_controller
+
+            controller = admission_controller.get_admission_controller(DATA / "admission.db")
+
+            try:
+                # Return gate states for common workloads
+                gates = []
+                for ref in ["sdmai-vllm", "sdmai-wan22"]:
+                    gate = controller.get_gate(ref)
+                    if gate:
+                        gates.append(gate.to_dict())
+                return self.send(200, {"gates": gates, "count": len(gates)})
+            except Exception as e:
+                return self.send_error(500, f"门禁查询失败: {e}")
+
+        if path == "/api/v2/admission/drain":
+            import admission_controller
+
+            controller = admission_controller.get_admission_controller(DATA / "admission.db")
+
+            try:
+                # Return drain status for common workloads
+                drain_statuses = []
+                for ref in ["sdmai-vllm", "sdmai-wan22"]:
+                    status = controller.get_drain_status(ref)
+                    if status:
+                        drain_statuses.append(status.to_dict())
+                return self.send(200, {"drainStatuses": drain_statuses, "count": len(drain_statuses)})
+            except Exception as e:
+                return self.send_error(500, f"排空状态查询失败: {e}")
+
+        if path == "/api/v2/admission/dual-active-check":
+            import admission_controller
+
+            controller = admission_controller.get_admission_controller(DATA / "admission.db")
+
+            try:
+                result = controller.check_dual_active("sdmai-vllm", "sdmai-wan22")
+                return self.send(200, result)
+            except Exception as e:
+                return self.send_error(500, f"双活检查失败: {e}")
+
+        # Unified trigger APIs (v2.0 B06)
+        if path == "/api/v2/triggers":
+            import unified_trigger
+
+            trigger = unified_trigger.get_unified_trigger(DATA / "triggers.db")
+
+            try:
+                triggers = trigger.list_triggers()
+                return self.send(200, {"triggers": triggers, "count": len(triggers)})
+            except Exception as e:
+                return self.send_error(500, f"触发器查询失败: {e}")
+
+        if path == "/api/v2/triggers/migration-readiness":
+            import unified_trigger
+
+            trigger = unified_trigger.get_unified_trigger(DATA / "triggers.db")
+
+            try:
+                from urllib.parse import parse_qs
+                query = parse_qs(urlsplit(self.path).query)
+                pool_id = query.get("poolId", [None])[0]
+
+                if not pool_id:
+                    raise ValueError("poolId 参数必填")
+
+                readiness = trigger.check_migration_readiness(pool_id)
+                return self.send(200, readiness)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"迁移准备检查失败: {e}")
+
+        if path == "/api/v2/triggers/fallback-plan":
+            import unified_trigger
+
+            trigger = unified_trigger.get_unified_trigger(DATA / "triggers.db")
+
+            try:
+                from urllib.parse import parse_qs
+                query = parse_qs(urlsplit(self.path).query)
+                pool_id = query.get("poolId", [None])[0]
+
+                if not pool_id:
+                    raise ValueError("poolId 参数必填")
+
+                plan = trigger.get_fallback_plan(pool_id)
+                return self.send(200, plan)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"回退计划查询失败: {e}")
+
+        # Throughput metrics APIs (v2.0 B08) - GET methods
+        if path == "/api/v2/throughput/runs":
+            import throughput_metrics
+
+            metrics = throughput_metrics.get_throughput_metrics(DATA / "throughput.db")
+
+            try:
+                from urllib.parse import parse_qs
+                query = parse_qs(urlsplit(self.path).query)
+                pool_id = query.get("poolId", [None])[0]
+                model = query.get("model", [None])[0]
+                device = query.get("device", [None])[0]
+                limit = int(query.get("limit", ["100"])[0])
+
+                runs = metrics.list_benchmark_runs(
+                    pool_id=pool_id,
+                    model=model,
+                    device=device,
+                    limit=limit,
+                )
+                return self.send(200, {"runs": runs, "count": len(runs)})
+            except Exception as e:
+                return self.send_error(500, f"基准列表查询失败: {e}")
+
+        if path == "/api/v2/throughput/historical":
+            import throughput_metrics
+
+            metrics = throughput_metrics.get_throughput_metrics(DATA / "throughput.db")
+
+            try:
+                from urllib.parse import parse_qs
+                query = parse_qs(urlsplit(self.path).query)
+                run_id = query.get("runId", [None])[0]
+                is_legacy = query.get("isLegacy", [None])[0]
+                limit = int(query.get("limit", ["100"])[0])
+
+                if is_legacy is not None:
+                    is_legacy = is_legacy.lower() in ("true", "1", "yes")
+
+                records = metrics.get_historical_records(
+                    run_id=run_id,
+                    is_legacy=is_legacy,
+                    limit=limit,
+                )
+                return self.send(200, {"records": records, "count": len(records)})
+            except Exception as e:
+                return self.send_error(500, f"历史记录查询失败: {e}")
+
+        # Device profiling APIs (v2.0 B09) - GET methods
+        if path == "/api/v2/profiling/devices":
+            import device_profiling
+
+            profiler = device_profiling.get_device_profiler(DATA / "profiling.db")
+
+            try:
+                from urllib.parse import parse_qs
+                query = parse_qs(urlsplit(self.path).query)
+                vendor = query.get("vendor", [None])[0]
+
+                profiles = profiler.list_device_profiles(vendor=vendor)
+                return self.send(200, {"profiles": profiles, "count": len(profiles)})
+            except Exception as e:
+                return self.send_error(500, f"设备画像查询失败: {e}")
+
+        if path == "/api/v2/profiling/baseline":
+            import device_profiling
+
+            profiler = device_profiling.get_device_profiler(DATA / "profiling.db")
+
+            try:
+                from urllib.parse import parse_qs
+                query = parse_qs(urlsplit(self.path).query)
+                model = query.get("model", [None])[0]
+                device_model = query.get("deviceModel", [None])[0]
+
+                if not model or not device_model:
+                    raise ValueError("model 和 deviceModel 参数必填")
+
+                baseline = profiler.get_baseline(model, device_model)
+                if not baseline:
+                    return self.send_error(404, "基线不存在")
+
+                return self.send(200, baseline)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"基线查询失败: {e}")
+
+        # Persistent queue APIs (v2.0 B10) - GET methods
+        if path == "/api/v2/queue/list":
+            import persistent_queue
+
+            queue = persistent_queue.get_persistent_queue(DATA / "queue.db")
+
+            try:
+                from urllib.parse import parse_qs
+                query = parse_qs(urlsplit(self.path).query)
+                tenant = query.get("tenant", [None])[0]
+                pool_id = query.get("poolId", [None])[0]
+                status = query.get("status", [None])[0]
+                limit = int(query.get("limit", ["100"])[0])
+
+                work_items = queue.list_work(
+                    tenant=tenant,
+                    pool_id=pool_id,
+                    status=status,
+                    limit=limit,
+                )
+                return self.send(200, {"workItems": work_items, "count": len(work_items)})
+            except Exception as e:
+                return self.send_error(500, f"工作列表查询失败: {e}")
+
+        if path == "/api/v2/queue/stats":
+            import persistent_queue
+
+            queue = persistent_queue.get_persistent_queue(DATA / "queue.db")
+
+            try:
+                from urllib.parse import parse_qs
+                query = parse_qs(urlsplit(self.path).query)
+                pool_id = query.get("poolId", [None])[0]
+
+                stats = queue.get_queue_stats(pool_id=pool_id)
+                return self.send(200, stats)
+            except Exception as e:
+                return self.send_error(500, f"队列统计查询失败: {e}")
+
+        # Historical replay APIs (v2.0 B11) - GET methods
+        if path == "/api/v2/replay/sessions":
+            import historical_replay
+
+            replay = historical_replay.get_historical_replay(DATA / "replay.db")
+
+            try:
+                from urllib.parse import parse_qs
+                query = parse_qs(urlsplit(self.path).query)
+                limit = int(query.get("limit", ["50"])[0])
+
+                sessions = replay.list_sessions(limit=limit)
+                return self.send(200, {"sessions": sessions, "count": len(sessions)})
+            except Exception as e:
+                return self.send_error(500, f"回放会话列表查询失败: {e}")
+
+        session_match = re.fullmatch(r"/api/v2/replay/sessions/([a-zA-Z0-9-]+)", path)
+        if session_match:
+            import historical_replay
+
+            replay = historical_replay.get_historical_replay(DATA / "replay.db")
+            session_id = session_match.group(1)
+
+            try:
+                session = replay.get_session(session_id)
+                if not session:
+                    return self.send_error(404, "回放会话不存在")
+                return self.send(200, session)
+            except Exception as e:
+                return self.send_error(500, f"回放会话查询失败: {e}")
+
+        if path == "/api/v2/replay/divergence-report":
+            import historical_replay
+
+            replay = historical_replay.get_historical_replay(DATA / "replay.db")
+
+            try:
+                from urllib.parse import parse_qs
+                query = parse_qs(urlsplit(self.path).query)
+                session_id = query.get("sessionId", [None])[0]
+
+                if not session_id:
+                    raise ValueError("sessionId 参数必填")
+
+                report = replay.get_divergence_report(session_id)
+                return self.send(200, report)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"分歧报告查询失败: {e}")
+
+        # Training checkpoint APIs (v2.0 B12) - GET methods
+        if path == "/api/v2/training/sessions":
+            import training_checkpoint
+
+            ckpt = training_checkpoint.get_training_checkpoint(DATA / "checkpoints.db")
+
+            try:
+                from urllib.parse import parse_qs
+                query = parse_qs(urlsplit(self.path).query)
+                status = query.get("status", [None])[0]
+                limit = int(query.get("limit", ["50"])[0])
+
+                sessions = ckpt.list_sessions(status=status, limit=limit)
+                return self.send(200, {"sessions": sessions, "count": len(sessions)})
+            except Exception as e:
+                return self.send_error(500, f"训练会话列表查询失败: {e}")
+
+        session_match = re.fullmatch(r"/api/v2/training/sessions/([a-zA-Z0-9-]+)", path)
+        if session_match:
+            import training_checkpoint
+
+            ckpt = training_checkpoint.get_training_checkpoint(DATA / "checkpoints.db")
+            session_id = session_match.group(1)
+
+            try:
+                session = ckpt.get_session(session_id)
+                if not session:
+                    return self.send_error(404, "训练会话不存在")
+                return self.send(200, session)
+            except Exception as e:
+                return self.send_error(500, f"训练会话查询失败: {e}")
+
+        if path == "/api/v2/training/checkpoints":
+            import training_checkpoint
+
+            ckpt = training_checkpoint.get_training_checkpoint(DATA / "checkpoints.db")
+
+            try:
+                from urllib.parse import parse_qs
+                query = parse_qs(urlsplit(self.path).query)
+                session_id = query.get("sessionId", [None])[0]
+
+                if not session_id:
+                    raise ValueError("sessionId 参数必填")
+
+                checkpoints = ckpt.list_checkpoints(session_id)
+                return self.send(200, {"checkpoints": checkpoints, "count": len(checkpoints)})
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"检查点列表查询失败: {e}")
+
+        if path == "/api/v2/training/pause-history":
+            import training_checkpoint
+
+            ckpt = training_checkpoint.get_training_checkpoint(DATA / "checkpoints.db")
+
+            try:
+                from urllib.parse import parse_qs
+                query = parse_qs(urlsplit(self.path).query)
+                session_id = query.get("sessionId", [None])[0]
+
+                if not session_id:
+                    raise ValueError("sessionId 参数必填")
+
+                history = ckpt.get_pause_history(session_id)
+                return self.send(200, {"history": history, "count": len(history)})
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"暂停历史查询失败: {e}")
+
+        # GRPO trajectory APIs (v2.0 B13) - GET methods
+        if path == "/api/v2/grpo/runs":
+            import grpo_trajectory
+
+            traj = grpo_trajectory.get_grpo_trajectory(DATA / "grpo.db")
+
+            try:
+                from urllib.parse import parse_qs
+                query = parse_qs(urlsplit(self.path).query)
+                limit = int(query.get("limit", ["50"])[0])
+
+                runs = traj.list_runs(limit=limit)
+                return self.send(200, {"runs": runs, "count": len(runs)})
+            except Exception as e:
+                return self.send_error(500, f"GRPO 运行列表查询失败: {e}")
+
+        run_match = re.fullmatch(r"/api/v2/grpo/runs/([a-zA-Z0-9-]+)", path)
+        if run_match:
+            import grpo_trajectory
+
+            traj = grpo_trajectory.get_grpo_trajectory(DATA / "grpo.db")
+            run_id = run_match.group(1)
+
+            try:
+                run = traj.get_run(run_id)
+                if not run:
+                    return self.send_error(404, "GRPO 运行不存在")
+                return self.send(200, run)
+            except Exception as e:
+                return self.send_error(500, f"GRPO 运行查询失败: {e}")
+
+        if path == "/api/v2/grpo/trajectory":
+            import grpo_trajectory
+
+            traj = grpo_trajectory.get_grpo_trajectory(DATA / "grpo.db")
+
+            try:
+                from urllib.parse import parse_qs
+                query = parse_qs(urlsplit(self.path).query)
+                run_id = query.get("runId", [None])[0]
+
+                if not run_id:
+                    raise ValueError("runId 参数必填")
+
+                trajectory = traj.get_trajectory(run_id)
+                return self.send(200, {"trajectory": trajectory, "count": len(trajectory)})
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"轨迹查询失败: {e}")
+
+        # Memory profiling APIs (v2.0 B14) - GET methods
+        if path == "/api/v2/memory/experiments":
+            import memory_profiling
+
+            profiler = memory_profiling.get_memory_profiler(DATA / "memory.db")
+
+            try:
+                from urllib.parse import parse_qs
+                query = parse_qs(urlsplit(self.path).query)
+                limit = int(query.get("limit", ["50"])[0])
+
+                experiments = profiler.list_experiments(limit=limit)
+                return self.send(200, {"experiments": experiments, "count": len(experiments)})
+            except Exception as e:
+                return self.send_error(500, f"实验列表查询失败: {e}")
+
+        experiment_match = re.fullmatch(r"/api/v2/memory/experiments/([a-zA-Z0-9-]+)", path)
+        if experiment_match:
+            import memory_profiling
+
+            profiler = memory_profiling.get_memory_profiler(DATA / "memory.db")
+            experiment_id = experiment_match.group(1)
+
+            try:
+                experiment = profiler.get_experiment(experiment_id)
+                if not experiment:
+                    return self.send_error(404, "实验不存在")
+                return self.send(200, experiment)
+            except Exception as e:
+                return self.send_error(500, f"实验查询失败: {e}")
+
+        if path == "/api/v2/memory/time-series":
+            import memory_profiling
+
+            profiler = memory_profiling.get_memory_profiler(DATA / "memory.db")
+
+            try:
+                from urllib.parse import parse_qs
+                query = parse_qs(urlsplit(self.path).query)
+                profile_id = query.get("profileId", [None])[0]
+                limit = int(query.get("limit", ["1000"])[0])
+
+                if not profile_id:
+                    raise ValueError("profileId 参数必填")
+
+                samples = profiler.get_memory_time_series(profile_id, limit=limit)
+                return self.send(200, {"samples": samples, "count": len(samples)})
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"时间序列查询失败: {e}")
+
+        # Go-live rehearsal APIs (v2.0 B15) - GET methods
+        if path == "/api/v2/rehearsal/plans":
+            import go_live_rehearsal
+
+            rehearsal = go_live_rehearsal.get_go_live_rehearsal(DATA / "rehearsal.db")
+
+            try:
+                from urllib.parse import parse_qs
+                query = parse_qs(urlsplit(self.path).query)
+                limit = int(query.get("limit", ["50"])[0])
+
+                plans = rehearsal.list_plans(limit=limit)
+                return self.send(200, {"plans": plans, "count": len(plans)})
+            except Exception as e:
+                return self.send_error(500, f"演练计划列表查询失败: {e}")
+
+        plan_match = re.fullmatch(r"/api/v2/rehearsal/plans/([a-zA-Z0-9-]+)", path)
+        if plan_match:
+            import go_live_rehearsal
+
+            rehearsal = go_live_rehearsal.get_go_live_rehearsal(DATA / "rehearsal.db")
+            plan_id = plan_match.group(1)
+
+            try:
+                plan = rehearsal.get_plan(plan_id)
+                if not plan:
+                    return self.send_error(404, "演练计划不存在")
+                return self.send(200, plan)
+            except Exception as e:
+                return self.send_error(500, f"演练计划查询失败: {e}")
+
+        if path == "/api/v2/rehearsal/steps":
+            import go_live_rehearsal
+
+            rehearsal = go_live_rehearsal.get_go_live_rehearsal(DATA / "rehearsal.db")
+
+            try:
+                from urllib.parse import parse_qs
+                query = parse_qs(urlsplit(self.path).query)
+                plan_id = query.get("planId", [None])[0]
+
+                if not plan_id:
+                    raise ValueError("planId 参数必填")
+
+                steps = rehearsal.get_steps(plan_id)
+                return self.send(200, {"steps": steps, "count": len(steps)})
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"步骤查询失败: {e}")
+
+        if path == "/api/v2/rehearsal/readiness-summary":
+            import go_live_rehearsal
+
+            rehearsal = go_live_rehearsal.get_go_live_rehearsal(DATA / "rehearsal.db")
+
+            try:
+                from urllib.parse import parse_qs
+                query = parse_qs(urlsplit(self.path).query)
+                plan_id = query.get("planId", [None])[0]
+
+                if not plan_id:
+                    raise ValueError("planId 参数必填")
+
+                summary = rehearsal.get_readiness_summary(plan_id)
+                return self.send(200, summary)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"就绪摘要查询失败: {e}")
+
+        # Nightly verification APIs (v2.0 B07)
+        if path == "/api/v2/nightly/reports":
+            import nightly_verification
+
+            verifier = nightly_verification.get_nightly_verification(DATA / "nightly.db")
+
+            try:
+                from urllib.parse import parse_qs
+                query = parse_qs(urlsplit(self.path).query)
+                pool_id = query.get("poolId", [None])[0]
+                limit = int(query.get("limit", ["30"])[0])
+
+                reports = verifier.list_nightly_reports(pool_id=pool_id, limit=limit)
+                return self.send(200, {"reports": reports, "count": len(reports)})
+            except Exception as e:
+                return self.send_error(500, f"夜间报告查询失败: {e}")
+
+        nightly_report_match = re.fullmatch(
+            r"/api/v2/nightly/reports/([a-z0-9-]+)/(\d{4}-\d{2}-\d{2})", path
+        )
+        if nightly_report_match:
+            import nightly_verification
+
+            verifier = nightly_verification.get_nightly_verification(DATA / "nightly.db")
+            pool_id = nightly_report_match.group(1)
+            night_date = nightly_report_match.group(2)
+
+            try:
+                report = verifier.get_nightly_report(pool_id, night_date)
+                if not report:
+                    return self.send_error(404, "夜间报告不存在")
+                return self.send(200, report)
+            except Exception as e:
+                return self.send_error(500, f"夜间报告查询失败: {e}")
+
+        if path == "/api/v2/nightly/verify":
+            import nightly_verification
+
+            verifier = nightly_verification.get_nightly_verification(DATA / "nightly.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 4096:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                pool_id = body.get("poolId")
+                night_date = body.get("nightDate")
+
+                if not pool_id or not night_date:
+                    raise ValueError("poolId 和 nightDate 必填")
+
+                result = verifier.verify_night_cycle(pool_id, night_date)
+                return self.send(200, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"夜间验证失败: {e}")
+
+        if path == "/api/v2/nightly/generate-report":
+            import nightly_verification
+
+            verifier = nightly_verification.get_nightly_verification(DATA / "nightly.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 4096:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                pool_id = body.get("poolId")
+                night_date = body.get("nightDate")
+
+                if not pool_id or not night_date:
+                    raise ValueError("poolId 和 nightDate 必填")
+
+                report = verifier.generate_nightly_report(pool_id, night_date)
+                return self.send(200, report)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"报告生成失败: {e}")
+
         if path == "/api/cluster/jobs":
             return self.cluster_jobs_list()
         if path == "/api/cluster/job-template":
@@ -3292,6 +4389,30 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(
                 200,
                 Path(__file__).with_name("tidal.html").read_bytes(),
+                "text/html; charset=utf-8",
+            )
+        if path == "/tidal-scheduler":
+            return self.send(
+                200,
+                Path(__file__).with_name("tidal-scheduler.html").read_bytes(),
+                "text/html; charset=utf-8",
+            )
+        if path == "/pod-resources":
+            return self.send(
+                200,
+                Path(__file__).with_name("pod-resources.html").read_bytes(),
+                "text/html; charset=utf-8",
+            )
+        if path == "/intents":
+            return self.send(
+                200,
+                Path(__file__).with_name("intents.html").read_bytes(),
+                "text/html; charset=utf-8",
+            )
+        if path == "/v21":
+            return self.send(
+                200,
+                Path(__file__).with_name("v21.html").read_bytes(),
                 "text/html; charset=utf-8",
             )
         if path == "/evaluation":
@@ -4305,6 +5426,1955 @@ class Handler(BaseHTTPRequestHandler):
             return self.tidal_training_start()
         if path == "/api/tidal/evaluate":
             return self.tidal_evaluate()
+        # HandoffPolicy validation and time window API (POST methods)
+        if path == "/api/tidal/policy/validate":
+            import handoff_policy
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 8192:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+                is_valid, errors = handoff_policy.validate_handoff_policy(body)
+                return self.send(200, {"valid": is_valid, "errors": errors})
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"策略验证失败: {e}")
+        if path == "/api/tidal/policy/time-window":
+            import handoff_policy
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 8192:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+                result = handoff_policy.check_time_window(body)
+                return self.send(200, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"时间窗口计算失败: {e}")
+
+        # v2.1 HandoffPolicy management API (POST)
+        if path == "/api/v2/handoff-policies":
+            import handoff_policy
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 65536:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                # Create policy from request
+                policy = handoff_policy.HandoffPolicy.from_dict(body)
+
+                # Validate policy
+                if not policy.is_valid():
+                    errors = policy.get_validation_errors()
+                    return self.send_error(400, f"策略验证失败: {', '.join(errors)}")
+
+                # Save policy
+                store = handoff_policy.get_handoff_policy_store()
+                success = store.save_policy(policy)
+
+                if success:
+                    return self.send(201, {"message": "策略创建成功", "policy": policy.to_dict()})
+                else:
+                    return self.send_error(409, "策略版本已存在")
+
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"策略创建失败: {e}")
+
+        # v2.1 Handoff operations API (POST)
+        if path == "/api/v2/handoffs":
+            # Issue 11: 对齐 SOLUTION.md 契约。
+            #   输入: {poolId, target, expectedPolicyRevision, reason, expiresAt}
+            #         （sourceUid/targetUid/policyHash/night 可选，缺省时由
+            #           target 推导或按当前时间生成）
+            #   输出: 202 {operationId, phase: "ACCEPTED", poolId, requestId, statusUrl}
+            #         （终态重放 200；受理型写入统一 202 + Location 指向查询地址）
+            #   错误: 409 ACTIVE_OPERATION / STALE_POLICY / KEY_REUSED /
+            #         OWNER_CONFLICT；422 WINDOW_CLOSED / INSUFFICIENT_BUDGET；
+            #         503 OBSERVATION_STALE
+            #   Idempotency-Key 必填；同键重试返回同一操作，禁止生成新键盲试。
+            import handoff_executor
+            import handoff_policy
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 8192:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                pool_id = body.get("poolId")
+                target = body.get("target")
+                expected_revision = body.get("expectedPolicyRevision")
+                reason = body.get("reason", "")
+                expires_at = body.get("expiresAt")
+
+                if not pool_id:
+                    raise ValueError("poolId 必填")
+                if not target:
+                    raise ValueError("target 必填")
+
+                idempotency_key = self.headers.get("Idempotency-Key")
+                if not idempotency_key:
+                    return self._handoff_error(
+                        400, "MISSING_IDEMPOTENCY_KEY",
+                        "缺少 Idempotency-Key 头；受理型写入必须幂等",
+                        retryable=False,
+                    )
+
+                # 解析策略：expectedPolicyRevision 乐观锁 + 策略存在性/版本校验。
+                store = handoff_policy.get_handoff_policy_store()
+                policies = store.list_policies()
+                policy = None
+                for item in policies:
+                    candidate = store.get_policy(
+                        item["name"], item["namespace"], item["revision"]
+                    )
+                    if candidate and candidate.spec.pool_ref == pool_id:
+                        policy = candidate
+                        break
+                if policy is None:
+                    return self._handoff_error(
+                        422, "WINDOW_CLOSED",
+                        f"池 {pool_id} 无可用交接策略（策略缺失或 poolRef 不匹配）",
+                        retryable=False,
+                    )
+                if expected_revision is not None and policy.revision != expected_revision:
+                    return self._handoff_error(
+                        409, "STALE_POLICY",
+                        f"策略版本不一致：期望 {expected_revision}，当前 {policy.revision}",
+                        retryable=True,
+                    )
+
+                # 兼容字段：允许旧字段直接提交（sourceUid/targetUid/policyHash）。
+                source_uid = body.get("sourceUid") or f"src-{pool_id}"
+                target_uid = body.get("targetUid") or f"tgt-{pool_id}"
+                policy_hash = body.get("policyHash") or f"sha256:{policy.revision}"
+                night = body.get("night") or datetime.now().strftime("%Y-%m-%d")
+                deadline = expires_at or body.get("deadline") or (
+                    datetime.now() + timedelta(hours=2)
+                ).isoformat() + "Z"
+
+                request_id = f"req-{uuid.uuid4().hex[:12]}"
+
+                # Create handoff operation
+                executor = handoff_executor.get_handoff_executor()
+                operation = executor.create_operation(
+                    pool_id=pool_id,
+                    night=night,
+                    mode=policy.spec.mode,
+                    source_uid=source_uid,
+                    target_uid=target_uid,
+                    policy_hash=policy_hash,
+                    deadline=deadline,
+                    expected_policy_revision=expected_revision,
+                    request_id=request_id,
+                    target=target,
+                    reason=reason,
+                    expires_at=expires_at,
+                    idempotency_key=idempotency_key,
+                )
+
+                status_url = f"/api/v2/handoffs/{operation.operation_id}"
+                # 终态重放 200（同键重试返回已存在操作）。
+                if operation.phase in (
+                    handoff_executor.HandoffPhase.SUCCEEDED,
+                    handoff_executor.HandoffPhase.FAILED,
+                    handoff_executor.HandoffPhase.ROLLED_BACK,
+                    handoff_executor.HandoffPhase.CANCELLED,
+                ):
+                    return self.send(
+                        200,
+                        {
+                            "operationId": operation.operation_id,
+                            "phase": operation.phase.value,
+                            "poolId": operation.pool_id,
+                            "requestId": operation.request_id or request_id,
+                            "statusUrl": status_url,
+                        },
+                        headers={"Location": status_url},
+                    )
+                return self.send(
+                    202,
+                    {
+                        "operationId": operation.operation_id,
+                        "phase": "ACCEPTED",
+                        "poolId": operation.pool_id,
+                        "requestId": operation.request_id or request_id,
+                        "statusUrl": status_url,
+                    },
+                    headers={"Location": status_url},
+                )
+
+            except ValueError as e:
+                # ACTIVE_OPERATION: 同池同晚重复提交
+                if "ACTIVE_OPERATION" in str(e):
+                    return self._handoff_error(
+                        409, "ACTIVE_OPERATION", str(e), retryable=True
+                    )
+                return self._handoff_error(400, "BAD_REQUEST", str(e), retryable=False)
+            except Exception as e:
+                return self.send_error(500, f"交接操作创建失败: {e}")
+
+        # v2.1 Device sampling API (POST)
+        if path == "/api/v2/devices/samples":
+            import device_sampler
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 16384:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                # Extract sample data
+                device_uuid = body.get("deviceUuid")
+                node_uid = body.get("nodeUid")
+                busy_pct = body.get("busyPct")
+                memory_bytes = body.get("memoryBytes")
+                power_w = body.get("powerW")
+                temperature_c = body.get("temperatureC")
+                owner = body.get("owner")
+                quality = body.get("quality", "good")
+
+                if not all([device_uuid, node_uid, busy_pct is not None, memory_bytes is not None, power_w is not None]):
+                    raise ValueError("缺少必需字段")
+
+                # Create and record sample
+                sampler = device_sampler.get_device_sampler()
+                sample = device_sampler.DeviceSample(
+                    sample_id=f"sample-{uuid.uuid4().hex[:12]}",
+                    device_uuid=device_uuid,
+                    node_uid=node_uid,
+                    sample_at=datetime.utcnow().isoformat() + "Z",
+                    collector_id="api",
+                    busy_pct=float(busy_pct),
+                    memory_bytes=int(memory_bytes),
+                    power_w=float(power_w),
+                    temperature_c=float(temperature_c) if temperature_c is not None else 0.0,
+                    owner=owner,
+                    quality=quality,
+                    metadata=body.get("metadata", {}),
+                )
+
+                success = sampler.record_sample(sample)
+
+                if success:
+                    return self.send(201, {"message": "设备样本记录成功", "sample": sample.to_dict()})
+                else:
+                    return self.send(200, {"message": "重复样本，已忽略"})
+
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"设备样本记录失败: {e}")
+
+        # v2.1 Cost calculation API (POST)
+        if path == "/api/v2/cost/calculate":
+            import cost_calculator
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 8192:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                # Extract parameters
+                pool_id = body.get("poolId")
+                night = body.get("night")
+                baseline_id = body.get("baselineId")
+
+                if not all([pool_id, night]):
+                    raise ValueError("缺少必需字段")
+
+                # Calculate value report
+                calculator = cost_calculator.get_cost_calculator()
+                report = calculator.calculate_value_report(
+                    pool_id=pool_id,
+                    night=night,
+                    baseline_id=baseline_id,
+                )
+
+                return self.send(200, {"report": report.to_dict()})
+
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"成本计算失败: {e}")
+
+        # v2.1 Video workflow registration API (POST)
+        if path == "/api/v2/video/workflows":
+            import video_workflow
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 16384:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                # Extract parameters
+                workflow_id = body.get("workflowId")
+                name = body.get("name")
+                description = body.get("description", "")
+                estimated_duration = body.get("estimatedDuration", 3600)
+                resource_requirements = body.get("resourceRequirements", {})
+
+                if not all([workflow_id, name]):
+                    raise ValueError("缺少必需字段")
+
+                # Create workflow spec
+                # Note: Using default values for required fields
+                spec = video_workflow.WorkflowSpec(
+                    workflow_id=workflow_id,
+                    workflow_hash=f"sha256:{workflow_id}",  # Generate hash
+                    name=name,
+                    description=description,
+                    workflow_class=video_workflow.WorkflowClass.STANDARD,  # Default class
+                    estimated_duration_seconds=estimated_duration,
+                    required_vram_mb=resource_requirements.get("memoryGB", 16) * 1024,
+                    required_gpu_model=resource_requirements.get("gpuModel"),
+                    resolution=resource_requirements.get("resolution", "1920x1080"),
+                    frame_count=resource_requirements.get("frameCount", 24),
+                    fps=resource_requirements.get("fps", 24),
+                    sampling_steps=resource_requirements.get("samplingSteps", 20),
+                    model_digest=resource_requirements.get("modelDigest"),
+                    plugin_versions=resource_requirements.get("pluginVersions", {}),
+                )
+
+                # Register workflow
+                manager = video_workflow.get_video_workflow_manager()
+                success = manager.register_workflow(spec)
+
+                if success:
+                    return self.send(201, {"message": "工作流注册成功", "workflowId": workflow_id})
+                else:
+                    return self.send(409, {"message": "工作流已存在"})
+
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"工作流注册失败: {e}")
+
+        # v2.1 Video workflow API (POST)
+        if path == "/api/v2/video/jobs":
+            import video_workflow
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 16384:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                # Extract parameters
+                tenant_id = body.get("tenantId")
+                workflow_id = body.get("workflowId")
+                deadline = body.get("deadline")
+                allow_defer = body.get("allowDefer", True)
+                priority = body.get("priority", 0)
+                is_probe = body.get("isProbe", False)
+
+                if not all([tenant_id, workflow_id, deadline]):
+                    raise ValueError("缺少必需字段")
+
+                # Submit job
+                manager = video_workflow.get_video_workflow_manager()
+                job, decision = manager.submit_job(
+                    tenant_id=tenant_id,
+                    workflow_id=workflow_id,
+                    deadline=deadline,
+                    allow_defer=allow_defer,
+                    priority=priority,
+                    is_probe=is_probe,
+                )
+
+                if job:
+                    return self.send(202, {
+                        "message": "视频作业已提交",
+                        "job": job.to_dict(),
+                        "admissionDecision": decision.to_dict() if decision else None,
+                    })
+                else:
+                    return self.send(422, {
+                        "message": "作业未被接受",
+                        "admissionDecision": decision.to_dict() if decision else None,
+                    })
+
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"视频作业提交失败: {e}")
+
+        # v2.1 Policy configuration API (POST)
+        if path == "/api/v2/policies/config":
+            import policy_evaluator
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 32768:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                # Extract parameters
+                policy_id = body.get("policyId")
+                policy_type = body.get("policyType")
+                name = body.get("name")
+                description = body.get("description", "")
+                enabled = body.get("enabled", True)
+                config = body.get("config", {})
+
+                if not all([policy_id, policy_type, name]):
+                    raise ValueError("缺少必需字段")
+
+                # Save policy config
+                evaluator = policy_evaluator.get_policy_evaluator()
+                ptype = policy_evaluator.PolicyType(policy_type)
+
+                evaluator.save_policy_config(
+                    policy_id=policy_id,
+                    policy_type=ptype,
+                    config=config,
+                    is_active=enabled,
+                )
+
+                return self.send(200, {"policyId": policy_id, "status": "saved"})
+
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"策略配置保存失败: {e}")
+
+        # v2.1 Policy evaluation API (POST)
+        if path == "/api/v2/policies/evaluate":
+            import policy_evaluator
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 32768:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                # Extract parameters
+                policy_id = body.get("policyId")
+                start_time = body.get("startTime")
+                end_time = body.get("endTime")
+                evaluation_mode = body.get("evaluationMode", "observe")
+                current_state = body.get("currentState")
+
+                if not all([policy_id, start_time, end_time]):
+                    raise ValueError("缺少必需字段")
+
+                # Evaluate policy
+                evaluator = policy_evaluator.get_policy_evaluator()
+                mode = policy_evaluator.EvaluationMode(evaluation_mode)
+
+                evaluation = evaluator.evaluate_policy(
+                    policy_id=policy_id,
+                    start_time=start_time,
+                    end_time=end_time,
+                    evaluation_mode=mode,
+                    current_state=current_state,
+                )
+
+                return self.send(200, {"evaluation": evaluation.to_dict()})
+
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"策略评估失败: {e}")
+
+        # v2.1 Shadow mode API (POST)
+        if path == "/api/v2/shadow/sessions":
+            import shadow_mode
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 8192:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                # Extract parameters
+                policy_id = body.get("policyId")
+                baseline_policy_id = body.get("baselinePolicyId")
+                start_time = body.get("startTime")
+                end_time = body.get("endTime")
+                comparison_mode = body.get("comparisonMode", "parallel")
+                sample_rate = body.get("sampleRate", 1.0)
+
+                if not all([policy_id, start_time, end_time]):
+                    raise ValueError("缺少必需字段")
+
+                # Create shadow session
+                shadow = shadow_mode.get_shadow_mode()
+                session = shadow.create_session(
+                    policy_id=policy_id,
+                    baseline_policy_id=baseline_policy_id,
+                    start_time=start_time,
+                    end_time=end_time,
+                    comparison_mode=comparison_mode,
+                    sample_rate=sample_rate,
+                )
+
+                return self.send(201, {"session": session.to_dict()})
+
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"影子会话创建失败: {e}")
+
+        # v2.1 Version management API (POST)
+        if path == "/api/v2/versions/models":
+            import version_manager
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 16384:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                # Extract parameters
+                version_id = body.get("versionId")
+                model_name = body.get("modelName")
+                base_weight_digest = body.get("baseWeightDigest")
+                tokenizer_digest = body.get("tokenizerDigest")
+                template_digest = body.get("templateDigest")
+                precision = body.get("precision")
+                format_type = body.get("format")
+
+                if not all([version_id, model_name, base_weight_digest, tokenizer_digest, template_digest, precision, format_type]):
+                    raise ValueError("缺少必需字段")
+
+                # Create model version
+                version = version_manager.ModelVersion(
+                    version_id=version_id,
+                    model_name=model_name,
+                    base_weight_digest=base_weight_digest,
+                    fine_tune_delta_digest=body.get("fineTuneDeltaDigest"),
+                    tokenizer_digest=tokenizer_digest,
+                    template_digest=template_digest,
+                    precision=precision,
+                    format=format_type,
+                    conversion_manifest_ref=body.get("conversionManifestRef"),
+                    conversion_digest=body.get("conversionDigest"),
+                    base_weight_path=body.get("baseWeightPath"),
+                    fine_tune_delta_path=body.get("fineTuneDeltaPath"),
+                    tokenizer_path=body.get("tokenizerPath"),
+                    template_path=body.get("templatePath"),
+                    parent_version=body.get("parentVersion"),
+                    created_at=datetime.utcnow().isoformat() + "Z",
+                )
+
+                # Register version
+                manager = version_manager.get_version_manager()
+                success, error = manager.register_model_version(version)
+
+                if success:
+                    return self.send(201, {"message": "模型版本注册成功", "version": version.to_dict()})
+                else:
+                    status = 409 if error == "VERSION_ALREADY_EXISTS" else 422
+                    return self.send_error(status, error)
+
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"模型版本注册失败: {e}")
+
+        # v2.1 Monitoring API (POST)
+        if path == "/api/v2/monitoring/alerts":
+            import monitoring_alerts
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 8192:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                # Extract parameters
+                name = body.get("name")
+                severity = body.get("severity")
+                summary = body.get("summary")
+                description = body.get("description", "")
+                pool_id = body.get("poolId")
+                device_uuid = body.get("deviceUuid")
+                operation_id = body.get("operationId")
+                labels = body.get("labels", {})
+
+                if not all([name, severity, summary]):
+                    raise ValueError("缺少必需字段")
+
+                # Create alert
+                monitoring = monitoring_alerts.get_monitoring_alerts()
+                alert_severity = monitoring_alerts.AlertSeverity(severity)
+
+                alert, is_new = monitoring.create_alert(
+                    name=name,
+                    severity=alert_severity,
+                    summary=summary,
+                    description=description,
+                    pool_id=pool_id,
+                    device_uuid=device_uuid,
+                    operation_id=operation_id,
+                    labels=labels,
+                )
+
+                status_code = 201 if is_new else 200
+                message = "告警创建成功" if is_new else "告警已更新"
+
+                return self.send(status_code, {"message": message, "alert": alert.to_dict()})
+
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"告警创建失败: {e}")
+
+        # Nightly verification APIs (v2.0 B07) - POST methods
+        if path == "/api/v2/nightly/verify":
+            import nightly_verification
+
+            verifier = nightly_verification.get_nightly_verification(DATA / "nightly.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 4096:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                pool_id = body.get("poolId")
+                night_date = body.get("nightDate")
+
+                if not pool_id or not night_date:
+                    raise ValueError("poolId 和 nightDate 必填")
+
+                result = verifier.verify_night_cycle(pool_id, night_date)
+                return self.send(200, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"夜间验证失败: {e}")
+
+        if path == "/api/v2/nightly/generate-report":
+            import nightly_verification
+
+            verifier = nightly_verification.get_nightly_verification(DATA / "nightly.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 4096:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                pool_id = body.get("poolId")
+                night_date = body.get("nightDate")
+
+                if not pool_id or not night_date:
+                    raise ValueError("poolId 和 nightDate 必填")
+
+                report = verifier.generate_nightly_report(pool_id, night_date)
+                return self.send(200, report)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"报告生成失败: {e}")
+
+        # Event store APIs (v2.0 B02) - POST methods
+        if path == "/api/v2/events":
+            import event_store
+
+            store = event_store.get_event_store(DATA / "events.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 16384:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                event = store.commit_event(body)
+                log("info", "event committed", event_id=event["id"], operation_id=event["operation_id"])
+                return self.send(201, event, _audit=path)
+
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"事件提交失败: {e}")
+
+        if path == "/api/v2/operations":
+            import event_store
+
+            store = event_store.get_event_store(DATA / "events.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 8192:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                operation = store.create_operation(body)
+                log("info", "operation created", operation_id=operation["operation_id"])
+                return self.send(201, operation, _audit=path)
+
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"操作创建失败: {e}")
+
+        # Pool state APIs (v2.0 B03) - POST methods
+        if path == "/api/v2/pools":
+            import pool_state
+
+            manager = pool_state.get_pool_state_manager(DATA / "pool_state.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 4096:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                pool_id = body.get("poolId")
+                if not pool_id:
+                    raise ValueError("poolId 必填")
+
+                desired_replicas = body.get("desiredReplicas", 0)
+                state = manager.initialize_pool(pool_id, desired_replicas)
+                log("info", "pool initialized", pool_id=pool_id)
+                return self.send(201, state, _audit=path)
+
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"池初始化失败: {e}")
+
+        # Device profiling APIs (v2.0 B09) - POST methods
+        if path == "/api/v2/profiling/register":
+            import device_profiling
+
+            profiler = device_profiling.get_device_profiler(DATA / "profiling.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 8192:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                required = ["profileId", "deviceModel", "vendor", "vramGb"]
+                if not all(body.get(k) is not None for k in required):
+                    raise ValueError(f"必填字段: {', '.join(required)}")
+
+                result = profiler.register_device_profile(
+                    profile_id=body["profileId"],
+                    device_model=body["deviceModel"],
+                    vendor=body["vendor"],
+                    vram_gb=body["vramGb"],
+                    compute_capability=body.get("computeCapability"),
+                    peak_rps=body.get("peakRps"),
+                    qualified_rps=body.get("qualifiedRps"),
+                    latency_p50_ms=body.get("latencyP50Ms"),
+                    latency_p99_ms=body.get("latencyP99Ms"),
+                    power_watts=body.get("powerWatts"),
+                    benchmark_data=body.get("benchmarkData"),
+                )
+                log("info", "device profile registered", profile_id=body["profileId"])
+                return self.send(201, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"设备画像注册失败: {e}")
+
+        if path == "/api/v2/profiling/baseline":
+            import device_profiling
+
+            profiler = device_profiling.get_device_profiler(DATA / "profiling.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 4096:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                required = ["baselineId", "model", "deviceModel", "configHash", "qualifiedRps"]
+                if not all(body.get(k) is not None for k in required):
+                    raise ValueError(f"必填字段: {', '.join(required)}")
+
+                result = profiler.record_baseline(
+                    baseline_id=body["baselineId"],
+                    model=body["model"],
+                    device_model=body["deviceModel"],
+                    config_hash=body["configHash"],
+                    qualified_rps=body["qualifiedRps"],
+                    sample_count=body.get("sampleCount", 1),
+                    confidence_interval=body.get("confidenceInterval"),
+                )
+                log("info", "baseline recorded", baseline_id=body["baselineId"])
+                return self.send(201, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"基线记录失败: {e}")
+
+        if path == "/api/v2/profiling/recommend":
+            import device_profiling
+
+            profiler = device_profiling.get_device_profiler(DATA / "profiling.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 4096:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                target_rps = body.get("targetRps")
+                model = body.get("model")
+                device_pool = body.get("devicePool")
+
+                if not all([target_rps, model, device_pool]):
+                    raise ValueError("targetRps, model, devicePool 必填")
+
+                result = profiler.recommend_capacity(
+                    target_rps=target_rps,
+                    model=model,
+                    device_pool=device_pool,
+                    reserve_ratio=body.get("reserveRatio", 0.7),
+                )
+                return self.send(200, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"容量推荐失败: {e}")
+
+        if path == "/api/v2/profiling/compare":
+            import device_profiling
+
+            profiler = device_profiling.get_device_profiler(DATA / "profiling.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 2048:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                model = body.get("model")
+                device_models = body.get("deviceModels")
+
+                if not model or not device_models:
+                    raise ValueError("model 和 deviceModels 必填")
+
+                result = profiler.compare_devices(model, device_models)
+                return self.send(200, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"设备对比失败: {e}")
+
+        # Persistent queue APIs (v2.0 B10) - POST methods
+        if path == "/api/v2/queue/submit":
+            import persistent_queue
+
+            queue = persistent_queue.get_persistent_queue(DATA / "queue.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 16384:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                required = ["tenant", "poolId", "workType", "payload"]
+                if not all(body.get(k) is not None for k in required):
+                    raise ValueError(f"必填字段: {', '.join(required)}")
+
+                result = queue.submit_work(
+                    tenant=body["tenant"],
+                    pool_id=body["poolId"],
+                    work_type=body["workType"],
+                    payload=body["payload"],
+                    priority=body.get("priority", 5),
+                    deadline_at=body.get("deadlineAt"),
+                    idempotency_key=body.get("idempotencyKey"),
+                    max_retries=body.get("maxRetries", 3),
+                )
+                log("info", "work submitted", work_id=result["workId"], status=result["status"])
+                return self.send(201, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"工作提交失败: {e}")
+
+        if path == "/api/v2/queue/dequeue":
+            import persistent_queue
+
+            queue = persistent_queue.get_persistent_queue(DATA / "queue.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 1024:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                pool_id = body.get("poolId")
+                if not pool_id:
+                    raise ValueError("poolId 必填")
+
+                limit = body.get("limit", 10)
+                work_items = queue.dequeue_work(pool_id, limit=limit)
+                log("info", "work dequeued", pool_id=pool_id, count=len(work_items))
+                return self.send(200, {"workItems": work_items, "count": len(work_items)})
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"工作出队失败: {e}")
+
+        if path == "/api/v2/queue/complete":
+            import persistent_queue
+
+            queue = persistent_queue.get_persistent_queue(DATA / "queue.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 4096:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                work_id = body.get("workId")
+                if not work_id:
+                    raise ValueError("workId 必填")
+
+                result = queue.complete_work(work_id, result=body.get("result"))
+                log("info", "work completed", work_id=work_id)
+                return self.send(200, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"工作完成失败: {e}")
+
+        if path == "/api/v2/queue/fail":
+            import persistent_queue
+
+            queue = persistent_queue.get_persistent_queue(DATA / "queue.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 4096:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                work_id = body.get("workId")
+                error_message = body.get("errorMessage")
+
+                if not work_id or not error_message:
+                    raise ValueError("workId 和 errorMessage 必填")
+
+                result = queue.fail_work(work_id, error_message)
+                log("info", "work failed", work_id=work_id, status=result["status"])
+                return self.send(200, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"工作失败处理失败: {e}")
+
+        if path == "/api/v2/queue/capacity":
+            import persistent_queue
+
+            queue = persistent_queue.get_persistent_queue(DATA / "queue.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 2048:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                pool_id = body.get("poolId")
+                available_replicas = body.get("availableReplicas")
+                total_replicas = body.get("totalReplicas")
+                utilization = body.get("utilization")
+
+                if not all([pool_id, available_replicas is not None,
+                           total_replicas is not None, utilization is not None]):
+                    raise ValueError("poolId, availableReplicas, totalReplicas, utilization 必填")
+
+                result = queue.record_capacity_snapshot(
+                    pool_id=pool_id,
+                    available_replicas=available_replicas,
+                    total_replicas=total_replicas,
+                    utilization=utilization,
+                )
+                return self.send(201, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"容量快照记录失败: {e}")
+
+        # Historical replay APIs (v2.0 B11) - POST methods
+        if path == "/api/v2/replay/sessions":
+            import historical_replay
+
+            replay = historical_replay.get_historical_replay(DATA / "replay.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 4096:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                session_id = body.get("sessionId")
+                name = body.get("name")
+
+                if not session_id or not name:
+                    raise ValueError("sessionId 和 name 必填")
+
+                result = replay.create_replay_session(
+                    session_id=session_id,
+                    name=name,
+                    description=body.get("description"),
+                    config=body.get("config"),
+                )
+                log("info", "replay session created", session_id=session_id)
+                return self.send(201, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"回放会话创建失败: {e}")
+
+        if path == "/api/v2/replay/start":
+            import historical_replay
+
+            replay = historical_replay.get_historical_replay(DATA / "replay.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 1024:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                session_id = body.get("sessionId")
+                if not session_id:
+                    raise ValueError("sessionId 必填")
+
+                result = replay.start_replay(session_id)
+                log("info", "replay started", session_id=session_id)
+                return self.send(200, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"回放启动失败: {e}")
+
+        if path == "/api/v2/replay/import":
+            import historical_replay
+
+            replay = historical_replay.get_historical_replay(DATA / "replay.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 65536:  # 64KB for event lists
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                session_id = body.get("sessionId")
+                events = body.get("events")
+
+                if not session_id or not events:
+                    raise ValueError("sessionId 和 events 必填")
+
+                result = replay.import_events(session_id, events)
+                log("info", "events imported", session_id=session_id, count=len(events))
+                return self.send(200, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"事件导入失败: {e}")
+
+        if path == "/api/v2/replay/shadow":
+            import historical_replay
+
+            replay = historical_replay.get_historical_replay(DATA / "replay.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 8192:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                session_id = body.get("sessionId")
+                event_id = body.get("eventId")
+                decision_type = body.get("decisionType")
+                primary_decision = body.get("primaryDecision")
+                shadow_decision = body.get("shadowDecision")
+
+                if not all([session_id, event_id, decision_type,
+                           primary_decision, shadow_decision]):
+                    raise ValueError("sessionId, eventId, decisionType, primaryDecision, shadowDecision 必填")
+
+                result = replay.record_shadow_decision(
+                    session_id=session_id,
+                    event_id=event_id,
+                    decision_type=decision_type,
+                    primary_decision=primary_decision,
+                    shadow_decision=shadow_decision,
+                    context=body.get("context"),
+                )
+                return self.send(201, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"影子决策记录失败: {e}")
+
+        if path == "/api/v2/replay/complete":
+            import historical_replay
+
+            replay = historical_replay.get_historical_replay(DATA / "replay.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 1024:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                session_id = body.get("sessionId")
+                if not session_id:
+                    raise ValueError("sessionId 必填")
+
+                result = replay.complete_replay(session_id)
+                log("info", "replay completed", session_id=session_id)
+                return self.send(200, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"回放完成失败: {e}")
+
+        # Training checkpoint APIs (v2.0 B12) - POST methods
+        if path == "/api/v2/training/sessions":
+            import training_checkpoint
+
+            ckpt = training_checkpoint.get_training_checkpoint(DATA / "checkpoints.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 4096:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                session_id = body.get("sessionId")
+                job_id = body.get("jobId")
+                model_name = body.get("modelName")
+
+                if not all([session_id, job_id, model_name]):
+                    raise ValueError("sessionId, jobId, modelName 必填")
+
+                result = ckpt.create_session(
+                    session_id=session_id,
+                    job_id=job_id,
+                    model_name=model_name,
+                    total_steps=body.get("totalSteps"),
+                    config=body.get("config"),
+                )
+                log("info", "training session created", session_id=session_id)
+                return self.send(201, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"训练会话创建失败: {e}")
+
+        if path == "/api/v2/training/checkpoint":
+            import training_checkpoint
+
+            ckpt = training_checkpoint.get_training_checkpoint(DATA / "checkpoints.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 4096:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                session_id = body.get("sessionId")
+                step = body.get("step")
+                checkpoint_path = body.get("checkpointPath")
+
+                if not all([session_id, step is not None, checkpoint_path]):
+                    raise ValueError("sessionId, step, checkpointPath 必填")
+
+                result = ckpt.save_checkpoint(
+                    session_id=session_id,
+                    step=step,
+                    checkpoint_path=checkpoint_path,
+                    epoch=body.get("epoch"),
+                    metadata=body.get("metadata"),
+                    size_bytes=body.get("sizeBytes"),
+                )
+                return self.send(201, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"检查点保存失败: {e}")
+
+        if path == "/api/v2/training/pause":
+            import training_checkpoint
+
+            ckpt = training_checkpoint.get_training_checkpoint(DATA / "checkpoints.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 2048:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                session_id = body.get("sessionId")
+                reason = body.get("reason", "manual_pause")
+
+                if not session_id:
+                    raise ValueError("sessionId 必填")
+
+                result = ckpt.pause_training(
+                    session_id=session_id,
+                    reason=reason,
+                    current_step=body.get("currentStep"),
+                    details=body.get("details"),
+                )
+                log("info", "training paused", session_id=session_id, reason=reason)
+                return self.send(200, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"训练暂停失败: {e}")
+
+        if path == "/api/v2/training/resume":
+            import training_checkpoint
+
+            ckpt = training_checkpoint.get_training_checkpoint(DATA / "checkpoints.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 2048:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                session_id = body.get("sessionId")
+                if not session_id:
+                    raise ValueError("sessionId 必填")
+
+                result = ckpt.resume_training(
+                    session_id=session_id,
+                    checkpoint_id=body.get("checkpointId"),
+                    reason=body.get("reason", "manual_resume"),
+                )
+                log("info", "training resumed", session_id=session_id)
+                return self.send(200, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"训练恢复失败: {e}")
+
+        if path == "/api/v2/training/validate-checkpoint":
+            import training_checkpoint
+
+            ckpt = training_checkpoint.get_training_checkpoint(DATA / "checkpoints.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 1024:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                checkpoint_id = body.get("checkpointId")
+                if not checkpoint_id:
+                    raise ValueError("checkpointId 必填")
+
+                result = ckpt.validate_checkpoint(checkpoint_id)
+                return self.send(200, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"检查点验证失败: {e}")
+
+        # GRPO trajectory APIs (v2.0 B13) - POST methods
+        if path == "/api/v2/grpo/runs":
+            import grpo_trajectory
+
+            traj = grpo_trajectory.get_grpo_trajectory(DATA / "grpo.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 4096:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                run_id = body.get("runId")
+                session_id = body.get("sessionId")
+                model_name = body.get("modelName")
+
+                if not all([run_id, session_id, model_name]):
+                    raise ValueError("runId, sessionId, modelName 必填")
+
+                result = traj.create_run(
+                    run_id=run_id,
+                    session_id=session_id,
+                    model_name=model_name,
+                    base_model_version=body.get("baseModelVersion"),
+                    training_version=body.get("trainingVersion"),
+                    total_steps=body.get("totalSteps"),
+                    config=body.get("config"),
+                )
+                log("info", "GRPO run created", run_id=run_id)
+                return self.send(201, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"GRPO 运行创建失败: {e}")
+
+        if path == "/api/v2/grpo/step":
+            import grpo_trajectory
+
+            traj = grpo_trajectory.get_grpo_trajectory(DATA / "grpo.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 8192:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                run_id = body.get("runId")
+                step = body.get("step")
+
+                if not run_id or step is None:
+                    raise ValueError("runId 和 step 必填")
+
+                result = traj.record_step(
+                    run_id=run_id,
+                    step=step,
+                    loss=body.get("loss"),
+                    reward=body.get("reward"),
+                    entropy=body.get("entropy"),
+                    kl_divergence=body.get("klDivergence"),
+                    gradient_norm=body.get("gradientNorm"),
+                    learning_rate=body.get("learningRate"),
+                    batch_size=body.get("batchSize"),
+                    generation_stats=body.get("generationStats"),
+                    metadata=body.get("metadata"),
+                )
+                return self.send(201, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"步骤记录失败: {e}")
+
+        if path == "/api/v2/grpo/version":
+            import grpo_trajectory
+
+            traj = grpo_trajectory.get_grpo_trajectory(DATA / "grpo.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 4096:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                version_id = body.get("versionId")
+                run_id = body.get("runId")
+                model_path = body.get("modelPath")
+
+                if not all([version_id, run_id, model_path]):
+                    raise ValueError("versionId, runId, modelPath 必填")
+
+                result = traj.record_model_version(
+                    version_id=version_id,
+                    run_id=run_id,
+                    model_path=model_path,
+                    base_model_version=body.get("baseModelVersion"),
+                    training_version=body.get("trainingVersion"),
+                    step=body.get("step"),
+                    lora_config=body.get("loraConfig"),
+                    merged=body.get("merged", False),
+                )
+                return self.send(201, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"版本记录失败: {e}")
+
+        if path == "/api/v2/grpo/check-consistency":
+            import grpo_trajectory
+
+            traj = grpo_trajectory.get_grpo_trajectory(DATA / "grpo.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 1024:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                version_id = body.get("versionId")
+                if not version_id:
+                    raise ValueError("versionId 必填")
+
+                result = traj.check_version_consistency(version_id)
+                return self.send(200, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"一致性检查失败: {e}")
+
+        if path == "/api/v2/grpo/check-alignment":
+            import grpo_trajectory
+
+            traj = grpo_trajectory.get_grpo_trajectory(DATA / "grpo.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 2048:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                inference_version = body.get("inferenceVersion")
+                training_version = body.get("trainingVersion")
+
+                if not all([inference_version, training_version]):
+                    raise ValueError("inferenceVersion 和 trainingVersion 必填")
+
+                result = traj.check_inference_training_alignment(
+                    inference_version=inference_version,
+                    training_version=training_version,
+                )
+                return self.send(200, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"对齐检查失败: {e}")
+
+        # Memory profiling APIs (v2.0 B14) - POST methods
+        if path == "/api/v2/memory/experiments":
+            import memory_profiling
+
+            profiler = memory_profiling.get_memory_profiler(DATA / "memory.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 4096:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                experiment_id = body.get("experimentId")
+                name = body.get("name")
+
+                if not experiment_id or not name:
+                    raise ValueError("experimentId 和 name 必填")
+
+                result = profiler.create_experiment(
+                    experiment_id=experiment_id,
+                    name=name,
+                    description=body.get("description"),
+                    config=body.get("config"),
+                )
+                log("info", "memory experiment created", experiment_id=experiment_id)
+                return self.send(201, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"实验创建失败: {e}")
+
+        if path == "/api/v2/memory/profile":
+            import memory_profiling
+
+            profiler = memory_profiling.get_memory_profiler(DATA / "memory.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 8192:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                required = ["profileId", "experimentId", "workloadType",
+                           "modelName", "deviceModel"]
+                if not all(body.get(k) is not None for k in required):
+                    raise ValueError(f"必填字段: {', '.join(required)}")
+
+                result = profiler.record_memory_profile(
+                    profile_id=body["profileId"],
+                    experiment_id=body["experimentId"],
+                    workload_type=body["workloadType"],
+                    model_name=body["modelName"],
+                    device_model=body["deviceModel"],
+                    vram_allocated_mb=body.get("vramAllocatedMb"),
+                    vram_reserved_mb=body.get("vramReservedMb"),
+                    vram_peak_mb=body.get("vramPeakMb"),
+                    cpu_memory_mb=body.get("cpuMemoryMb"),
+                    gpu_utilization=body.get("gpuUtilization"),
+                    batch_size=body.get("batchSize"),
+                    sequence_length=body.get("sequenceLength"),
+                    metadata=body.get("metadata"),
+                )
+                return self.send(201, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"内存画像记录失败: {e}")
+
+        if path == "/api/v2/memory/sample":
+            import memory_profiling
+
+            profiler = memory_profiling.get_memory_profiler(DATA / "memory.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 2048:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                sample_id = body.get("sampleId")
+                profile_id = body.get("profileId")
+                vram_mb = body.get("vramMb")
+
+                if not all([sample_id, profile_id, vram_mb is not None]):
+                    raise ValueError("sampleId, profileId, vramMb 必填")
+
+                result = profiler.record_memory_sample(
+                    sample_id=sample_id,
+                    profile_id=profile_id,
+                    vram_mb=vram_mb,
+                    cpu_mb=body.get("cpuMb"),
+                    gpu_util=body.get("gpuUtil"),
+                    allocated_bytes=body.get("allocatedBytes"),
+                    reserved_bytes=body.get("reservedBytes"),
+                )
+                return self.send(201, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"内存样本记录失败: {e}")
+
+        if path == "/api/v2/memory/compare":
+            import memory_profiling
+
+            profiler = memory_profiling.get_memory_profiler(DATA / "memory.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 1024:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                experiment_id = body.get("experimentId")
+                if not experiment_id:
+                    raise ValueError("experimentId 必填")
+
+                result = profiler.compare_workloads(experiment_id)
+                return self.send(200, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"负载对比失败: {e}")
+
+        if path == "/api/v2/memory/complete":
+            import memory_profiling
+
+            profiler = memory_profiling.get_memory_profiler(DATA / "memory.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 1024:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                experiment_id = body.get("experimentId")
+                if not experiment_id:
+                    raise ValueError("experimentId 必填")
+
+                result = profiler.complete_experiment(experiment_id)
+                log("info", "memory experiment completed", experiment_id=experiment_id)
+                return self.send(200, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"实验完成失败: {e}")
+
+        # Go-live rehearsal APIs (v2.0 B15) - POST methods
+        if path == "/api/v2/rehearsal/plans":
+            import go_live_rehearsal
+
+            rehearsal = go_live_rehearsal.get_go_live_rehearsal(DATA / "rehearsal.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 8192:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                plan_id = body.get("planId")
+                name = body.get("name")
+                version = body.get("version")
+
+                if not all([plan_id, name, version]):
+                    raise ValueError("planId, name, version 必填")
+
+                result = rehearsal.create_plan(
+                    plan_id=plan_id,
+                    name=name,
+                    version=version,
+                    description=body.get("description"),
+                    checklist=body.get("checklist"),
+                )
+                log("info", "rehearsal plan created", plan_id=plan_id)
+                return self.send(201, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"演练计划创建失败: {e}")
+
+        if path == "/api/v2/rehearsal/start":
+            import go_live_rehearsal
+
+            rehearsal = go_live_rehearsal.get_go_live_rehearsal(DATA / "rehearsal.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 1024:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                plan_id = body.get("planId")
+                if not plan_id:
+                    raise ValueError("planId 必填")
+
+                result = rehearsal.start_rehearsal(plan_id)
+                log("info", "rehearsal started", plan_id=plan_id)
+                return self.send(200, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"演练启动失败: {e}")
+
+        if path == "/api/v2/rehearsal/step":
+            import go_live_rehearsal
+
+            rehearsal = go_live_rehearsal.get_go_live_rehearsal(DATA / "rehearsal.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 4096:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                step_id = body.get("stepId")
+                plan_id = body.get("planId")
+                step_number = body.get("stepNumber")
+                name = body.get("name")
+
+                if not all([step_id, plan_id, step_number, name]):
+                    raise ValueError("stepId, planId, stepNumber, name 必填")
+
+                result = rehearsal.add_step(
+                    step_id=step_id,
+                    plan_id=plan_id,
+                    step_number=step_number,
+                    name=name,
+                    description=body.get("description"),
+                )
+                return self.send(201, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"步骤添加失败: {e}")
+
+        if path == "/api/v2/rehearsal/execute-step":
+            import go_live_rehearsal
+
+            rehearsal = go_live_rehearsal.get_go_live_rehearsal(DATA / "rehearsal.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 8192:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                step_id = body.get("stepId")
+                if not step_id:
+                    raise ValueError("stepId 必填")
+
+                result = rehearsal.execute_step(
+                    step_id=step_id,
+                    result=body.get("result"),
+                    evidence=body.get("evidence"),
+                    error_message=body.get("errorMessage"),
+                )
+                return self.send(200, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"步骤执行失败: {e}")
+
+        if path == "/api/v2/rehearsal/rollback":
+            import go_live_rehearsal
+
+            rehearsal = go_live_rehearsal.get_go_live_rehearsal(DATA / "rehearsal.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 8192:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                execution_id = body.get("executionId")
+                procedure_id = body.get("procedureId")
+                plan_id = body.get("planId")
+
+                if not all([execution_id, procedure_id, plan_id]):
+                    raise ValueError("executionId, procedureId, planId 必填")
+
+                result = rehearsal.execute_rollback(
+                    execution_id=execution_id,
+                    procedure_id=procedure_id,
+                    plan_id=plan_id,
+                )
+                log("info", "rollback executed", execution_id=execution_id)
+                return self.send(201, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"回退执行失败: {e}")
+
+        if path == "/api/v2/rehearsal/readiness":
+            import go_live_rehearsal
+
+            rehearsal = go_live_rehearsal.get_go_live_rehearsal(DATA / "rehearsal.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 4096:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                check_id = body.get("checkId")
+                plan_id = body.get("planId")
+                category = body.get("category")
+                name = body.get("name")
+                status = body.get("status")
+
+                if not all([check_id, plan_id, category, name, status]):
+                    raise ValueError("checkId, planId, category, name, status 必填")
+
+                result = rehearsal.record_readiness_check(
+                    check_id=check_id,
+                    plan_id=plan_id,
+                    category=category,
+                    name=name,
+                    status=status,
+                    details=body.get("details"),
+                )
+                return self.send(201, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"就绪检查记录失败: {e}")
+
+        if path == "/api/v2/rehearsal/complete":
+            import go_live_rehearsal
+
+            rehearsal = go_live_rehearsal.get_go_live_rehearsal(DATA / "rehearsal.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 4096:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                plan_id = body.get("planId")
+                if not plan_id:
+                    raise ValueError("planId 必填")
+
+                result = rehearsal.complete_rehearsal(
+                    plan_id=plan_id,
+                    evidence=body.get("evidence"),
+                )
+                log("info", "rehearsal completed", plan_id=plan_id)
+                return self.send(200, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"演练完成失败: {e}")
+
+        # Throughput metrics APIs (v2.0 B08) - POST methods
+        if path == "/api/v2/throughput/calculate":
+            import throughput_metrics
+
+            metrics = throughput_metrics.get_throughput_metrics(DATA / "throughput.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 4096:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                total_requests = body.get("totalRequests")
+                successful_requests = body.get("successfulRequests")
+                qualified_requests = body.get("qualifiedRequests")
+                window_seconds = body.get("windowSeconds")
+
+                if not all([total_requests is not None, successful_requests is not None,
+                           qualified_requests is not None, window_seconds is not None]):
+                    raise ValueError("totalRequests, successfulRequests, qualifiedRequests, windowSeconds 必填")
+
+                result = metrics.calculate_throughput(
+                    total_requests, successful_requests, qualified_requests, window_seconds
+                )
+                return self.send(200, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"吞吐计算失败: {e}")
+
+        if path == "/api/v2/throughput/record":
+            import throughput_metrics
+
+            metrics = throughput_metrics.get_throughput_metrics(DATA / "throughput.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 8192:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                required = ["runId", "poolId", "model", "device", "configHash",
+                           "totalRequests", "successfulRequests", "qualifiedRequests", "windowSeconds"]
+                if not all(body.get(k) is not None for k in required):
+                    raise ValueError(f"必填字段: {', '.join(required)}")
+
+                result = metrics.record_benchmark(
+                    run_id=body["runId"],
+                    pool_id=body["poolId"],
+                    model=body["model"],
+                    device=body["device"],
+                    config_hash=body["configHash"],
+                    total_requests=body["totalRequests"],
+                    successful_requests=body["successfulRequests"],
+                    qualified_requests=body["qualifiedRequests"],
+                    window_seconds=body["windowSeconds"],
+                    slo_id=body.get("sloId"),
+                    source_marking=body.get("sourceMarking", "measured"),
+                )
+                log("info", "benchmark recorded", run_id=body["runId"])
+                return self.send(201, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"基准记录失败: {e}")
+
+        if path == "/api/v2/throughput/comparability":
+            import throughput_metrics
+
+            metrics = throughput_metrics.get_throughput_metrics(DATA / "throughput.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 1024:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                run_id_1 = body.get("runId1")
+                run_id_2 = body.get("runId2")
+
+                if not run_id_1 or not run_id_2:
+                    raise ValueError("runId1 和 runId2 必填")
+
+                result = metrics.check_comparability(run_id_1, run_id_2)
+                return self.send(200, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"可比性检查失败: {e}")
+
+        if path == "/api/v2/throughput/recommend":
+            import throughput_metrics
+
+            metrics = throughput_metrics.get_throughput_metrics(DATA / "throughput.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 2048:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                target_rps = body.get("targetRps")
+                if target_rps is None:
+                    raise ValueError("targetRps 必填")
+
+                result = metrics.recommend(
+                    target_rps=target_rps,
+                    slo_id=body.get("sloId"),
+                    quality_constraint=body.get("qualityConstraint"),
+                )
+                return self.send(200, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"推荐失败: {e}")
+
+        if path == "/api/v2/throughput/slo":
+            import throughput_metrics
+
+            metrics = throughput_metrics.get_throughput_metrics(DATA / "throughput.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 4096:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                slo_id = body.get("sloId")
+                name = body.get("name")
+                criteria = body.get("criteria")
+
+                if not all([slo_id, name, criteria]):
+                    raise ValueError("sloId, name, criteria 必填")
+
+                result = metrics.register_slo(slo_id, name, criteria)
+                log("info", "SLO registered", slo_id=slo_id)
+                return self.send(201, result)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"SLO 注册失败: {e}")
+
+        # Intent inbox API: POST /api/intents (submit intent)
+        if path == "/api/intents":
+            import intent_store
+
+            store = intent_store.get_intent_store(DATA / "intents.db")
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 4096:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                tenant = body.get("tenant", "default")
+                pool = body.get("pool", "sdmai-physical-0")
+                intent_type = body.get("intent_type", "handoff")
+                target = body.get("target", "")
+                idempotency_key = body.get("idempotency_key")
+                metadata = body.get("metadata")
+
+                if not target:
+                    raise ValueError("target 字段必填")
+
+                intent = store.submit_intent(
+                    tenant=tenant,
+                    pool=pool,
+                    intent_type=intent_type,
+                    target=target,
+                    idempotency_key=idempotency_key,
+                    metadata=metadata,
+                )
+
+                log("info", "intent submitted", intent_id=intent['id'], type=intent_type, target=target)
+                return self.send(201, intent, _audit=path)
+
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"意图提交失败: {e}")
+
+        # K3s-based tidal scheduling (text/video GPU switching)
+        if path == "/api/tidal/scheduler/handoff":
+            import tidal_scheduler
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 1024:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+                target = body.get("target", "video")
+                result = tidal_scheduler.trigger_manual_handoff(target)
+                if "error" in result:
+                    return self.send_error(400, result["error"])
+                return self.send(200, result, _audit=path)
+            except Exception as e:
+                return self.send_error(502, f"手动切换失败: {e}")
         # 推理转发代理（SSE 流式透传，页面同源访问）
         if path in ("/v1/chat/completions", "/v1/completions"):
             return self.proxy_inference(path)
@@ -4960,6 +8030,9 @@ if __name__ == "__main__":
         parser.error("--kube-context and --namespace must be set together")
     DATA = args.data.resolve()
     DATA.mkdir(parents=True, exist_ok=True)
+    # 统一 v2 模块 DB 路径：模块单例默认读 TRAININFER_DATA_DIR（缺省 data/），
+    # 必须在模块导入前指向 --data 目录，否则测试与生产数据会混写到 data/。
+    os.environ["TRAININFER_DATA_DIR"] = str(DATA)
     _set_store(ConsoleStore(DATA))
     # Origin allowlist: CLI > env > default localhost. Used only when auth is off.
     # When nothing is configured we use a sentinel and resolve the default to the
@@ -4967,12 +8040,15 @@ if __name__ == "__main__":
     # Use a mutable set so reassignment in __main__ is visible to functions
     # that closed over the module-level name.
     _origin_source = args.allowed_origins or os.environ.get("CONSOLE_ALLOWED_ORIGINS")
+    print(f"[DEBUG] _origin_source: {_origin_source!r}")
     if _origin_source:
         ALLOWED_ORIGINS.update(
             o.strip() for o in _origin_source.split(",") if o.strip()
         )
+        print(f"[DEBUG] ALLOWED_ORIGINS after update: {ALLOWED_ORIGINS}")
     else:
         ALLOWED_ORIGINS.clear()  # empty = fill in from bound port below
+        print(f"[DEBUG] ALLOWED_ORIGINS cleared, will be set after bind")
     # Cluster: CLI args take priority, then persisted cluster.json
     saved_cfg = load_cluster_config()
     if args.kube_context:
@@ -5012,6 +8088,7 @@ if __name__ == "__main__":
     with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
         if not ALLOWED_ORIGINS:
             ALLOWED_ORIGINS.add(f"http://127.0.0.1:{server.server_port}")
+        print(f"[DEBUG] Final ALLOWED_ORIGINS: {ALLOWED_ORIGINS}")
         save_idempotency(load_idempotency())
         # B. Kill any worker that survived the previous console lifetime
         # (its PID is recorded in DATA/*.pid). This must run BEFORE the

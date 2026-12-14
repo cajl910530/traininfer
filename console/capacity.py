@@ -22,7 +22,7 @@ class CapacityRecord:
     request_set: str = ""
     max_concurrency: int = 0
     target_rps: float | None = None
-    qualified_rps: float = 0.0
+    qualified_rps: float | None = None
     ttft_p50_ms: float = 0.0
     ttft_p95_ms: float = 0.0
     ttft_p99_ms: float = 0.0
@@ -130,7 +130,9 @@ class CapacityRecord:
             if self.slo_ttft_limit_ms is not None
             else 0,
             "rpsPerReplica": self.qualified_rps,
-            "observedRps": self.observed_rps or self.qualified_rps,
+            "observedRps": self.observed_rps
+            if self.observed_rps is not None
+            else self.qualified_rps,
             "ttftMs": {
                 "p50": self.ttft_p50_ms,
                 "p95": self.ttft_p95_ms,
@@ -218,8 +220,12 @@ def validate(record) -> list[str]:
         errors.append("max_concurrency 须为 >=1 的整数")
 
     qualified = record.qualified_rps
-    if not _is_number(qualified) or qualified < 0:
-        errors.append("qualified_rps 须为 >=0 的有限数值")
+    if qualified is None:
+        # Issue 9: 缺少 SLO 实测数据时允许为空（表示 UNKNOWN），
+        # 但必须是显式 null，不得由其他吞吐量字段冒充。
+        pass
+    elif not _is_number(qualified) or qualified < 0:
+        errors.append("qualified_rps 须为 >=0 的有限数值（或 null）")
 
     for name in _NONNEG_FLOAT_FIELDS:
         if name == "qualified_rps":

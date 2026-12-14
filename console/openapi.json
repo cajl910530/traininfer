@@ -50,6 +50,10 @@
     {
       "name": "Meta",
       "description": "Health, readiness, metrics and environment"
+    },
+    {
+      "name": "V2 API",
+      "description": "TrainInfer v2.1 industrial-grade APIs"
     }
   ],
   "paths": {
@@ -2318,6 +2322,2168 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/v2/admission/drain": {
+      "get": {
+        "summary": "GET /api/v2/admission/drain",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/api/v2/admission/dual-active-check": {
+      "get": {
+        "summary": "GET /api/v2/admission/dual-active-check",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/api/v2/admission/gates": {
+      "get": {
+        "summary": "GET /api/v2/admission/gates",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/api/v2/cost/calculate": {
+      "post": {
+        "summary": "POST /api/v2/cost/calculate",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/cost/reports": {
+      "get": {
+        "summary": "GET /api/v2/cost/reports",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/api/v2/devices": {
+      "get": {
+        "summary": "GET /api/v2/devices",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/api/v2/devices/samples": {
+      "get": {
+        "summary": "GET /api/v2/devices/samples",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      },
+      "post": {
+        "summary": "POST /api/v2/devices/samples",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/devices/{deviceId}": {
+      "get": {
+        "summary": "GET /api/v2/devices/{deviceId}",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/api/v2/events": {
+      "get": {
+        "summary": "GET /api/v2/events",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      },
+      "post": {
+        "summary": "POST /api/v2/events",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/grpo/check-alignment": {
+      "post": {
+        "summary": "POST /api/v2/grpo/check-alignment",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/grpo/check-consistency": {
+      "post": {
+        "summary": "POST /api/v2/grpo/check-consistency",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/grpo/runs": {
+      "get": {
+        "summary": "GET /api/v2/grpo/runs",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      },
+      "post": {
+        "summary": "POST /api/v2/grpo/runs",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/grpo/runs/{id}": {
+      "get": {
+        "summary": "GET /api/v2/grpo/runs/{id}",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/api/v2/grpo/step": {
+      "post": {
+        "summary": "POST /api/v2/grpo/step",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/grpo/trajectory": {
+      "get": {
+        "summary": "GET /api/v2/grpo/trajectory",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/api/v2/grpo/version": {
+      "post": {
+        "summary": "POST /api/v2/grpo/version",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/handoff-policies": {
+      "get": {
+        "summary": "GET /api/v2/handoff-policies",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      },
+      "post": {
+        "summary": "POST /api/v2/handoff-policies",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/handoffs": {
+      "get": {
+        "summary": "GET /api/v2/handoffs",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      },
+      "post": {
+        "summary": "POST /api/v2/handoffs",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/handoffs/{id}": {
+      "get": {
+        "summary": "GET /api/v2/handoffs/{id}",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/api/v2/memory/compare": {
+      "post": {
+        "summary": "POST /api/v2/memory/compare",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/memory/complete": {
+      "post": {
+        "summary": "POST /api/v2/memory/complete",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/memory/experiments": {
+      "get": {
+        "summary": "GET /api/v2/memory/experiments",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      },
+      "post": {
+        "summary": "POST /api/v2/memory/experiments",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/memory/experiments/{id}": {
+      "get": {
+        "summary": "GET /api/v2/memory/experiments/{id}",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/api/v2/memory/profile": {
+      "post": {
+        "summary": "POST /api/v2/memory/profile",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/memory/sample": {
+      "post": {
+        "summary": "POST /api/v2/memory/sample",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/memory/time-series": {
+      "get": {
+        "summary": "GET /api/v2/memory/time-series",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/api/v2/monitoring/alerts": {
+      "get": {
+        "summary": "GET /api/v2/monitoring/alerts",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      },
+      "post": {
+        "summary": "POST /api/v2/monitoring/alerts",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/monitoring/health": {
+      "get": {
+        "summary": "GET /api/v2/monitoring/health",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/api/v2/nightly/generate-report": {
+      "get": {
+        "summary": "GET /api/v2/nightly/generate-report",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      },
+      "post": {
+        "summary": "POST /api/v2/nightly/generate-report",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/nightly/reports": {
+      "get": {
+        "summary": "GET /api/v2/nightly/reports",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/api/v2/nightly/verify": {
+      "get": {
+        "summary": "GET /api/v2/nightly/verify",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      },
+      "post": {
+        "summary": "POST /api/v2/nightly/verify",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/operations": {
+      "get": {
+        "summary": "GET /api/v2/operations",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      },
+      "post": {
+        "summary": "POST /api/v2/operations",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/operations/{id}": {
+      "get": {
+        "summary": "GET /api/v2/operations/{id}",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/api/v2/policies/config": {
+      "post": {
+        "summary": "POST /api/v2/policies/config",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/policies/evaluate": {
+      "post": {
+        "summary": "POST /api/v2/policies/evaluate",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/policies/evaluations": {
+      "get": {
+        "summary": "GET /api/v2/policies/evaluations",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/api/v2/pools": {
+      "get": {
+        "summary": "GET /api/v2/pools",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      },
+      "post": {
+        "summary": "POST /api/v2/pools",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/pools/{id}": {
+      "get": {
+        "summary": "GET /api/v2/pools/{id}",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/api/v2/profiling/baseline": {
+      "get": {
+        "summary": "GET /api/v2/profiling/baseline",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      },
+      "post": {
+        "summary": "POST /api/v2/profiling/baseline",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/profiling/compare": {
+      "post": {
+        "summary": "POST /api/v2/profiling/compare",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/profiling/devices": {
+      "get": {
+        "summary": "GET /api/v2/profiling/devices",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/api/v2/profiling/recommend": {
+      "post": {
+        "summary": "POST /api/v2/profiling/recommend",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/profiling/register": {
+      "post": {
+        "summary": "POST /api/v2/profiling/register",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/queue/capacity": {
+      "post": {
+        "summary": "POST /api/v2/queue/capacity",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/queue/complete": {
+      "post": {
+        "summary": "POST /api/v2/queue/complete",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/queue/dequeue": {
+      "post": {
+        "summary": "POST /api/v2/queue/dequeue",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/queue/fail": {
+      "post": {
+        "summary": "POST /api/v2/queue/fail",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/queue/list": {
+      "get": {
+        "summary": "GET /api/v2/queue/list",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/api/v2/queue/stats": {
+      "get": {
+        "summary": "GET /api/v2/queue/stats",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/api/v2/queue/submit": {
+      "post": {
+        "summary": "POST /api/v2/queue/submit",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/rehearsal/complete": {
+      "post": {
+        "summary": "POST /api/v2/rehearsal/complete",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/rehearsal/execute-step": {
+      "post": {
+        "summary": "POST /api/v2/rehearsal/execute-step",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/rehearsal/plans": {
+      "get": {
+        "summary": "GET /api/v2/rehearsal/plans",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      },
+      "post": {
+        "summary": "POST /api/v2/rehearsal/plans",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/rehearsal/plans/{id}": {
+      "get": {
+        "summary": "GET /api/v2/rehearsal/plans/{id}",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/api/v2/rehearsal/readiness": {
+      "post": {
+        "summary": "POST /api/v2/rehearsal/readiness",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/rehearsal/readiness-summary": {
+      "get": {
+        "summary": "GET /api/v2/rehearsal/readiness-summary",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/api/v2/rehearsal/rollback": {
+      "post": {
+        "summary": "POST /api/v2/rehearsal/rollback",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/rehearsal/start": {
+      "post": {
+        "summary": "POST /api/v2/rehearsal/start",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/rehearsal/step": {
+      "post": {
+        "summary": "POST /api/v2/rehearsal/step",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/rehearsal/steps": {
+      "get": {
+        "summary": "GET /api/v2/rehearsal/steps",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/api/v2/replay/complete": {
+      "post": {
+        "summary": "POST /api/v2/replay/complete",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/replay/divergence-report": {
+      "get": {
+        "summary": "GET /api/v2/replay/divergence-report",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/api/v2/replay/import": {
+      "post": {
+        "summary": "POST /api/v2/replay/import",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/replay/sessions": {
+      "get": {
+        "summary": "GET /api/v2/replay/sessions",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      },
+      "post": {
+        "summary": "POST /api/v2/replay/sessions",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/replay/sessions/{id}": {
+      "get": {
+        "summary": "GET /api/v2/replay/sessions/{id}",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/api/v2/replay/shadow": {
+      "post": {
+        "summary": "POST /api/v2/replay/shadow",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/replay/start": {
+      "post": {
+        "summary": "POST /api/v2/replay/start",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/shadow/sessions": {
+      "get": {
+        "summary": "GET /api/v2/shadow/sessions",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      },
+      "post": {
+        "summary": "POST /api/v2/shadow/sessions",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/throughput/calculate": {
+      "post": {
+        "summary": "POST /api/v2/throughput/calculate",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/throughput/comparability": {
+      "post": {
+        "summary": "POST /api/v2/throughput/comparability",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/throughput/historical": {
+      "get": {
+        "summary": "GET /api/v2/throughput/historical",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/api/v2/throughput/recommend": {
+      "post": {
+        "summary": "POST /api/v2/throughput/recommend",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/throughput/record": {
+      "post": {
+        "summary": "POST /api/v2/throughput/record",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/throughput/runs": {
+      "get": {
+        "summary": "GET /api/v2/throughput/runs",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/api/v2/throughput/slo": {
+      "post": {
+        "summary": "POST /api/v2/throughput/slo",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/training/checkpoint": {
+      "post": {
+        "summary": "POST /api/v2/training/checkpoint",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/training/checkpoints": {
+      "get": {
+        "summary": "GET /api/v2/training/checkpoints",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/api/v2/training/pause": {
+      "post": {
+        "summary": "POST /api/v2/training/pause",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/training/pause-history": {
+      "get": {
+        "summary": "GET /api/v2/training/pause-history",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/api/v2/training/resume": {
+      "post": {
+        "summary": "POST /api/v2/training/resume",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/training/sessions": {
+      "get": {
+        "summary": "GET /api/v2/training/sessions",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      },
+      "post": {
+        "summary": "POST /api/v2/training/sessions",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/training/sessions/{id}": {
+      "get": {
+        "summary": "GET /api/v2/training/sessions/{id}",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        }
+      }
+    },
+    "/api/v2/training/validate-checkpoint": {
+      "post": {
+        "summary": "POST /api/v2/training/validate-checkpoint",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/triggers": {
+      "get": {
+        "summary": "GET /api/v2/triggers",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/api/v2/triggers/fallback-plan": {
+      "get": {
+        "summary": "GET /api/v2/triggers/fallback-plan",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/api/v2/triggers/migration-readiness": {
+      "get": {
+        "summary": "GET /api/v2/triggers/migration-readiness",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/api/v2/versions/models": {
+      "get": {
+        "summary": "GET /api/v2/versions/models",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      },
+      "post": {
+        "summary": "POST /api/v2/versions/models",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/video/jobs": {
+      "get": {
+        "summary": "GET /api/v2/video/jobs",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      },
+      "post": {
+        "summary": "POST /api/v2/video/jobs",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/api/v2/video/workflows": {
+      "post": {
+        "summary": "POST /api/v2/video/workflows",
+        "tags": [
+          "V2 API"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "409": {
+            "description": "Conflict"
           }
         }
       }

@@ -60,10 +60,51 @@ jobs:
       # 并且 gosec 的 G115 等按路径豁免的规则也会失效。
       # 这里改为显式安装 + 在模块目录内运行，与 `make lint-go` 完全一致，
       # 保证本地与 CI 同一套路径语义。
-      - name: Install golangci-lint
+      #
+      # 安装方式：直接下载官方 release 资产并校验 SHA256，而不是
+      # `curl .../master/install.sh | sh`。原写法从 master 分支取脚本再管道给
+      # sh——脚本内容随上游变动、且二进制无完整性校验，是全仓库唯一的
+      # 未固定供应链入口（其余 action 均按 commit SHA 固定）。改为固定版本 +
+      # 校验 checksums.txt，使 lint 结果可复现、下载内容可验证。
+      #
+      # 校验以**下载到的** checksums.txt 为准（而非本文件内硬编码的常量），
+      # 这样同时覆盖两类风险：压缩包被篡改，以及 checksums.txt 本身与资产
+      # 不一致。硬编码值仅作为下载失败时的兜底，正常情况下不参与判定。
+      # 摘要取自 v2.1.6 官方 golangci-lint-2.1.6-checksums.txt，并已实测
+      # 下载 linux-amd64 资产核对一致（sha256sum -c 通过；故意改错则 FAILED）。
+      - name: Install golangci-lint (checksum-verified)
+        env:
+          GOLANGCI_VERSION: "v2.1.6"
+          # v2.1.6 checksums.txt 中对应条目（linux-amd64 / linux-arm64）。
+          GOLANGCI_SHA256_AMD64: "e55e0eb515936c0fbd178bce504798a9bd2f0b191e5e357768b18fd5415ee541"
+          GOLANGCI_SHA256_ARM64: "582eb73880f4408d7fb89f12b502d577bd7b0b63d8c681da92bb6b9d934d4363"
         run: |
-          curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh \
-            | sh -s -- -b "$(go env GOPATH)/bin" v2.1.6
+          set -euo pipefail
+          arch="$(uname -m)"
+          case "$arch" in
+            x86_64)  goarch=amd64; want="$GOLANGCI_SHA256_AMD64" ;;
+            aarch64) goarch=arm64; want="$GOLANGCI_SHA256_ARM64" ;;
+            *) echo "unsupported arch: $arch" >&2; exit 1 ;;
+          esac
+          ver="${GOLANGCI_VERSION#v}"
+          asset="golangci-lint-${ver}-linux-${goarch}.tar.gz"
+          sums="golangci-lint-${ver}-checksums.txt"
+          base="https://github.com/golangci/golangci-lint/releases/download/${GOLANGCI_VERSION}"
+          curl -sSfL -o "$asset" "$base/$asset"
+          curl -sSfL -o "$sums" "$base/$sums"
+          # 以官方 checksums.txt 中该资产的条目为准做校验；条目缺失即失败
+          # （不得静默跳过校验）。
+          if ! grep -q "  ${asset}\$" "$sums"; then
+            echo "asset ${asset} absent from ${sums}" >&2
+            exit 1
+          fi
+          grep "  ${asset}\$" "$sums" | sha256sum -c -
+          # 兜底：与已知摘要比对，防止 checksums.txt 与资产同时被替换。
+          echo "${want}  ${asset}" | sha256sum -c -
+          tar -xzf "$asset"
+          install -m 0755 "golangci-lint-${ver}-linux-${goarch}/golangci-lint" \
+            "$(go env GOPATH)/bin/golangci-lint"
+          "$(go env GOPATH)/bin/golangci-lint" --version
 
       - name: golangci-lint
         working-directory: operator
@@ -92,8 +133,13 @@ jobs:
       - name: Codegen
         run: python contracts/codegen/gen_python.py
 
-      - name: Run pytest
+      - name: Run pytest (tests/ directory)
         run: python -m pytest tests/ -v --tb=short
+
+      # Issue 15 fix: 根目录测试文件（test_*.py）也纳入 CI
+      # 这些测试覆盖 v2.1 核心模块（checkpoint/version_manager/device_profiling 等）
+      - name: Run pytest (root-level v2.1 module tests)
+        run: python -m pytest test_*.py -v --tb=short
 
   go-tests:
     name: Go tests

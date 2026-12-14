@@ -1,0 +1,739 @@
+#!/usr/bin/env python3
+"""Handoff Executor for TrainInfer v2.1.
+
+Implements the handoff execution state machine as described in SOLUTION.md section 4.
+Manages the transition between text and video workloads through the defined phases:
+PREFLIGHT -> QUIESCE -> DRAIN -> RELEASE -> START -> VERIFY -> OPEN -> SUCCEEDED
+"""
+
+import hashlib
+import json
+import os
+import sqlite3
+import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from enum import Enum
+from pathlib import Path
+from typing import Dict, List, Optional, Any, Callable
+
+
+class HandoffPhase(str, Enum):
+    """Handoff execution phases."""
+
+    PREFLIGHT = "PREFLIGHT"
+    QUIESCE = "QUIESCE"
+    DRAIN = "DRAIN"
+    RELEASE = "RELEASE"
+    START = "START"
+    VERIFY = "VERIFY"
+    OPEN = "OPEN"
+    SUCCEEDED = "SUCCEEDED"
+    BLOCKED = "BLOCKED"
+    FAILED = "FAILED"
+    ROLLED_BACK = "ROLLED_BACK"
+    CANCELLED = "CANCELLED"
+
+
+class HandoffOutcome(str, Enum):
+    """Handoff operation outcomes."""
+
+    COMPLETED = "completed"
+    FAILED = "failed"
+    ROLLED_BACK = "rolled_back"
+    BLOCKED = "blocked"
+    CANCELLED = "cancelled"
+
+
+@dataclass
+class HandoffEvent:
+    """Handoff operation event."""
+
+    operation_id: str
+    seq: int
+    pool_id: str
+    epoch: int
+    phase: HandoffPhase
+    outcome: Optional[HandoffOutcome]
+    at: str
+    source_uid: Optional[str]
+    target_uid: Optional[str]
+    evidence: Dict[str, Any]
+    duration_ms: Optional[int]
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "schemaVersion": 2,
+            "operationId": self.operation_id,
+            "seq": self.seq,
+            "poolId": self.pool_id,
+            "epoch": self.epoch,
+            "phase": self.phase.value,
+            "outcome": self.outcome.value if self.outcome else None,
+            "at": self.at,
+            "sourceUid": self.source_uid,
+            "targetUid": self.target_uid,
+            "evidence": self.evidence,
+            "durationMs": self.duration_ms,
+        }
+
+    def compute_hash(self) -> str:
+        """Compute SHA256 hash of event content for deduplication."""
+        content = json.dumps(self.to_dict(), sort_keys=True)
+        return hashlib.sha256(content.encode()).hexdigest()
+
+
+@dataclass
+class HandoffOperation:
+    """Handoff operation state."""
+
+    operation_id: str
+    pool_id: str
+    night: str  # Business date in format YYYY-MM-DD
+    mode: str  # observe, shadow, active
+    source_uid: str
+    target_uid: str
+    policy_hash: str
+    phase: HandoffPhase
+    started_at: str
+    deadline: str
+    last_seq: int = 0
+    finished_at: Optional[str] = None
+    outcome: Optional[HandoffOutcome] = None
+    last_error: Optional[str] = None
+    pending_event: Optional[Dict] = None
+    # Issue 11: SOLUTION.md contract fields.
+    # expected_policy_revision: 客户端提交时声明的期望策略版本（乐观锁）。
+    # request_id: 受理回执中的请求标识。
+    expected_policy_revision: Optional[int] = None
+    request_id: Optional[str] = None
+    target: Optional[str] = None
+    reason: Optional[str] = None
+    expires_at: Optional[str] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "operationId": self.operation_id,
+            "poolId": self.pool_id,
+            "night": self.night,
+            "mode": self.mode,
+            "sourceUid": self.source_uid,
+            "targetUid": self.target_uid,
+            "policyHash": self.policy_hash,
+            "phase": self.phase.value,
+            "startedAt": self.started_at,
+            "deadline": self.deadline,
+            "lastSeq": self.last_seq,
+            "finishedAt": self.finished_at,
+            "outcome": self.outcome.value if self.outcome else None,
+            "lastError": self.last_error,
+            "expectedPolicyRevision": self.expected_policy_revision,
+            "requestId": self.request_id,
+            "target": self.target,
+            "reason": self.reason,
+            "expiresAt": self.expires_at,
+            "statusUrl": f"/api/v2/handoffs/{self.operation_id}",
+        }
+
+
+class HandoffExecutor:
+    """Executes handoff operations according to the state machine."""
+
+    # Phase transition rules
+    VALID_TRANSITIONS = {
+        HandoffPhase.PREFLIGHT: [HandoffPhase.QUIESCE, HandoffPhase.BLOCKED, HandoffPhase.FAILED],
+        HandoffPhase.QUIESCE: [HandoffPhase.DRAIN, HandoffPhase.BLOCKED, HandoffPhase.FAILED],
+        HandoffPhase.DRAIN: [HandoffPhase.RELEASE, HandoffPhase.BLOCKED, HandoffPhase.FAILED],
+        HandoffPhase.RELEASE: [HandoffPhase.START, HandoffPhase.BLOCKED, HandoffPhase.FAILED],
+        HandoffPhase.START: [HandoffPhase.VERIFY, HandoffPhase.ROLLED_BACK, HandoffPhase.FAILED],
+        HandoffPhase.VERIFY: [HandoffPhase.OPEN, HandoffPhase.ROLLED_BACK, HandoffPhase.FAILED],
+        HandoffPhase.OPEN: [HandoffPhase.SUCCEEDED, HandoffPhase.FAILED],
+        HandoffPhase.SUCCEEDED: [],  # Terminal
+        HandoffPhase.BLOCKED: [HandoffPhase.PREFLIGHT],  # Can retry
+        HandoffPhase.FAILED: [],  # Terminal
+        HandoffPhase.ROLLED_BACK: [],  # Terminal
+        HandoffPhase.CANCELLED: [],  # Terminal
+    }
+
+    def __init__(self, db_path: Optional[str] = None):
+        if db_path is None:
+            data_dir = os.environ.get("TRAININFER_DATA_DIR", "data")
+            os.makedirs(data_dir, exist_ok=True)
+            db_path = os.path.join(data_dir, "handoff_executor.db")
+        self.db_path = db_path
+        self._init_db()
+        # Issue 11: 兼容既有数据库（旧 schema 缺少契约列）。
+        self._migrate_contract_columns()
+
+    def _init_db(self):
+        """Initialize database schema."""
+        with sqlite3.connect(self.db_path) as conn:
+            # Handoff operations table
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS handoff_operations (
+                    operation_id TEXT PRIMARY KEY,
+                    pool_id TEXT NOT NULL,
+                    night TEXT NOT NULL,
+                    mode TEXT NOT NULL,
+                    source_uid TEXT NOT NULL,
+                    target_uid TEXT NOT NULL,
+                    policy_hash TEXT NOT NULL,
+                    phase TEXT NOT NULL,
+                    started_at TEXT NOT NULL,
+                    deadline TEXT NOT NULL,
+                    last_seq INTEGER NOT NULL DEFAULT 0,
+                    finished_at TEXT,
+                    outcome TEXT,
+                    last_error TEXT,
+                    pending_event TEXT,
+                    updated_at TEXT NOT NULL,
+                    expected_policy_revision INTEGER,
+                    request_id TEXT,
+                    target TEXT,
+                    reason TEXT,
+                    expires_at TEXT
+                )
+            """)
+
+            # Issue 11: 已用幂等键（Idempotency-Key）记录。
+            # 同一键重复提交返回同一 operationId，禁止生成新键盲试。
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS handoff_idempotency (
+                    idempotency_key TEXT PRIMARY KEY,
+                    pool_id TEXT NOT NULL,
+                    operation_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+            """)
+
+            # Handoff events table (append-only)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS handoff_events (
+                    operation_id TEXT NOT NULL,
+                    seq INTEGER NOT NULL,
+                    event_hash TEXT NOT NULL,
+                    event_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (operation_id, seq),
+                    UNIQUE (event_hash)
+                )
+            """)
+
+            # Pool state table
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS pool_states (
+                    pool_id TEXT PRIMARY KEY,
+                    current_operation_id TEXT,
+                    epoch INTEGER NOT NULL DEFAULT 1,
+                    desired_state TEXT,
+                    observed_state TEXT,
+                    gate_version TEXT,
+                    last_heartbeat TEXT,
+                    updated_at TEXT NOT NULL
+                )
+            """)
+
+            conn.commit()
+
+    def _migrate_contract_columns(self):
+        """Issue 11: add contract columns to pre-existing databases."""
+        with sqlite3.connect(self.db_path) as conn:
+            existing = {
+                row[1]
+                for row in conn.execute("PRAGMA table_info(handoff_operations)")
+            }
+            for column, ddl in (
+                ("expected_policy_revision", "INTEGER"),
+                ("request_id", "TEXT"),
+                ("target", "TEXT"),
+                ("reason", "TEXT"),
+                ("expires_at", "TEXT"),
+            ):
+                if column not in existing:
+                    conn.execute(
+                        f"ALTER TABLE handoff_operations ADD COLUMN {column} {ddl}"
+                    )
+            conn.commit()
+
+    def create_operation(
+        self,
+        pool_id: str,
+        night: str,
+        mode: str,
+        source_uid: str,
+        target_uid: str,
+        policy_hash: str,
+        deadline: str,
+        expected_policy_revision: Optional[int] = None,
+        request_id: Optional[str] = None,
+        target: Optional[str] = None,
+        reason: Optional[str] = None,
+        expires_at: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> HandoffOperation:
+        """Create a new handoff operation.
+
+        同一资源池同一晚只允许一个活动交接操作（PREFLIGHT 至 OPEN 之间视为活动）。
+        重复提交返回 None 并记录错误，不静默创建多个活动操作。
+
+        Issue 11: 支持 SOLUTION.md 契约字段（expectedPolicyRevision/requestId/
+        target/reason/expiresAt）。Idempotency-Key 重复提交返回同一操作，
+        禁止生成新键盲试。
+        """
+        # 检查该池当晚是否已有活动操作
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.execute(
+                """SELECT operation_id, phase FROM handoff_operations
+                   WHERE pool_id = ? AND night = ?
+                   AND phase NOT IN ('SUCCEEDED', 'FAILED', 'ROLLED_BACK', 'CANCELLED')""",
+                (pool_id, night),
+            )
+            existing = cursor.fetchone()
+
+        if existing:
+            # Issue 11: 同一 Idempotency-Key 重复提交 → 返回同一操作（200 重放语义），
+            # 而不是创建第二个操作或盲目生成新键。
+            if idempotency_key:
+                with sqlite3.connect(self.db_path) as conn:
+                    conn.row_factory = sqlite3.Row
+                    cursor = conn.execute(
+                        """SELECT operation_id FROM handoff_idempotency
+                           WHERE idempotency_key = ?""",
+                        (idempotency_key,),
+                    )
+                    key_row = cursor.fetchone()
+                if key_row:
+                    replayed = self.get_operation(key_row["operation_id"])
+                    if replayed is not None:
+                        return replayed
+            # 已有活动操作，拒绝重复提交
+            raise ValueError(
+                f"ACTIVE_OPERATION: 池 {pool_id} 当晚已有活动交接操作 "
+                f"{existing['operation_id']}（阶段 {existing['phase']}），"
+                f"拒绝重复提交"
+            )
+
+        operation_id = f"op-{uuid.uuid4().hex[:12]}"
+        now = datetime.utcnow().isoformat() + "Z"
+
+        operation = HandoffOperation(
+            operation_id=operation_id,
+            pool_id=pool_id,
+            night=night,
+            mode=mode,
+            source_uid=source_uid,
+            target_uid=target_uid,
+            policy_hash=policy_hash,
+            phase=HandoffPhase.PREFLIGHT,
+            started_at=now,
+            deadline=deadline,
+            last_seq=0,
+            expected_policy_revision=expected_policy_revision,
+            request_id=request_id,
+            target=target,
+            reason=reason,
+            expires_at=expires_at,
+        )
+
+        # Save to database
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                """
+                INSERT INTO handoff_operations
+                (operation_id, pool_id, night, mode, source_uid, target_uid,
+                 policy_hash, phase, started_at, deadline, last_seq, updated_at,
+                 expected_policy_revision, request_id, target, reason, expires_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    operation.operation_id,
+                    operation.pool_id,
+                    operation.night,
+                    operation.mode,
+                    operation.source_uid,
+                    operation.target_uid,
+                    operation.policy_hash,
+                    operation.phase.value,
+                    operation.started_at,
+                    operation.deadline,
+                    operation.last_seq,
+                    now,
+                    operation.expected_policy_revision,
+                    operation.request_id,
+                    operation.target,
+                    operation.reason,
+                    operation.expires_at,
+                ),
+            )
+            # 记录幂等键（若提供），使同键重试返回同一操作。
+            if idempotency_key:
+                conn.execute(
+                    """INSERT OR IGNORE INTO handoff_idempotency
+                       (idempotency_key, pool_id, operation_id, created_at)
+                       VALUES (?, ?, ?, ?)""",
+                    (idempotency_key, pool_id, operation_id, now),
+                )
+            conn.commit()
+
+        # Emit initial event
+        self._emit_event(operation, HandoffPhase.PREFLIGHT, None, {"reason": "operation_created"})
+
+        return operation
+
+    def transition_phase(
+        self,
+        operation_id: str,
+        new_phase: HandoffPhase,
+        evidence: Dict[str, Any],
+        outcome: Optional[HandoffOutcome] = None,
+        error: Optional[str] = None,
+    ) -> bool:
+        """Transition operation to a new phase.
+
+        进入 SUCCEEDED 必须携带非空证据（evidence），否则拒绝。
+        证据为空时不允许宣告业务执行成功——只有已受理/正在执行/验证通过
+        三种状态可以区分，缺证据一律视为未完成。
+        """
+        operation = self.get_operation(operation_id)
+        if not operation:
+            return False
+
+        # Validate transition
+        valid_next_phases = self.VALID_TRANSITIONS.get(operation.phase, [])
+        if new_phase not in valid_next_phases:
+            # Invalid transition
+            return False
+
+        # SUCCEEDED 必须携带非空证据
+        if new_phase == HandoffPhase.SUCCEEDED:
+            if not evidence or not any(v is not None and v != "" and v != [] and v != {} for v in evidence.values()):
+                # 无证据拒绝进入 SUCCEEDED，记录错误并保持当前阶段
+                with sqlite3.connect(self.db_path) as conn:
+                    conn.execute(
+                        """UPDATE handoff_operations
+                           SET last_error = ?, updated_at = ?
+                           WHERE operation_id = ?""",
+                        (
+                            "SUCCEEDED_REQUIRES_EVIDENCE: 进入 SUCCEEDED 必须携带非空证据",
+                            datetime.utcnow().isoformat() + "Z",
+                            operation_id,
+                        ),
+                    )
+                    conn.commit()
+                return False
+
+        # Update operation
+        old_phase = operation.phase
+        operation.phase = new_phase
+        operation.last_error = error
+
+        if new_phase in [HandoffPhase.SUCCEEDED, HandoffPhase.FAILED,
+                         HandoffPhase.ROLLED_BACK, HandoffPhase.CANCELLED]:
+            operation.finished_at = datetime.utcnow().isoformat() + "Z"
+            operation.outcome = outcome
+
+        # Save to database
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                """
+                UPDATE handoff_operations
+                SET phase = ?, finished_at = ?, outcome = ?, last_error = ?,
+                    updated_at = ?
+                WHERE operation_id = ?
+                """,
+                (
+                    new_phase.value,
+                    operation.finished_at,
+                    operation.outcome.value if operation.outcome else None,
+                    error,
+                    datetime.utcnow().isoformat() + "Z",
+                    operation_id,
+                ),
+            )
+            conn.commit()
+
+        # Emit event
+        self._emit_event(operation, new_phase, outcome, evidence, old_phase)
+
+        return True
+
+    def get_operation(self, operation_id: str) -> Optional[HandoffOperation]:
+        """Get operation by ID."""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.execute(
+                "SELECT * FROM handoff_operations WHERE operation_id = ?",
+                (operation_id,),
+            )
+            row = cursor.fetchone()
+            if row:
+                return self._row_to_operation(row)
+            return None
+
+    @staticmethod
+    def _row_to_operation(row) -> "HandoffOperation":
+        """Build a HandoffOperation from a sqlite Row, tolerating schemas
+        that predate the issue-11 contract columns."""
+        keys = set(row.keys()) if hasattr(row, "keys") else set()
+
+        def col(name):
+            return row[name] if name in keys else None
+
+        return HandoffOperation(
+            operation_id=row["operation_id"],
+            pool_id=row["pool_id"],
+            night=row["night"],
+            mode=row["mode"],
+            source_uid=row["source_uid"],
+            target_uid=row["target_uid"],
+            policy_hash=row["policy_hash"],
+            phase=HandoffPhase(row["phase"]),
+            started_at=row["started_at"],
+            deadline=row["deadline"],
+            last_seq=row["last_seq"],
+            finished_at=row["finished_at"],
+            outcome=HandoffOutcome(row["outcome"]) if row["outcome"] else None,
+            last_error=row["last_error"],
+            pending_event=json.loads(row["pending_event"]) if row["pending_event"] else None,
+            expected_policy_revision=col("expected_policy_revision"),
+            request_id=col("request_id"),
+            target=col("target"),
+            reason=col("reason"),
+            expires_at=col("expires_at"),
+        )
+
+    def get_operations(
+        self, pool_id: Optional[str] = None, night: Optional[str] = None
+    ) -> List[HandoffOperation]:
+        """Get operations, optionally filtered by pool and night."""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+
+            query = "SELECT * FROM handoff_operations WHERE 1=1"
+            params = []
+
+            if pool_id:
+                query += " AND pool_id = ?"
+                params.append(pool_id)
+
+            if night:
+                query += " AND night = ?"
+                params.append(night)
+
+            query += " ORDER BY started_at DESC"
+
+            cursor = conn.execute(query, params)
+            operations = []
+
+            for row in cursor.fetchall():
+                operations.append(self._row_to_operation(row))
+
+            return operations
+
+    def get_events(
+        self, operation_id: str, after_seq: Optional[int] = None, limit: int = 100
+    ) -> List[HandoffEvent]:
+        """Get events for an operation."""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+
+            query = "SELECT event_json FROM handoff_events WHERE operation_id = ?"
+            params = [operation_id]
+
+            if after_seq is not None:
+                query += " AND seq > ?"
+                params.append(after_seq)
+
+            query += " ORDER BY seq LIMIT ?"
+            params.append(limit)
+
+            cursor = conn.execute(query, params)
+            events = []
+
+            for row in cursor.fetchall():
+                event_dict = json.loads(row["event_json"])
+                events.append(
+                    HandoffEvent(
+                        operation_id=event_dict["operationId"],
+                        seq=event_dict["seq"],
+                        pool_id=event_dict["poolId"],
+                        epoch=event_dict["epoch"],
+                        phase=HandoffPhase(event_dict["phase"]),
+                        outcome=HandoffOutcome(event_dict["outcome"]) if event_dict["outcome"] else None,
+                        at=event_dict["at"],
+                        source_uid=event_dict["sourceUid"],
+                        target_uid=event_dict["targetUid"],
+                        evidence=event_dict["evidence"],
+                        duration_ms=event_dict["durationMs"],
+                    )
+                )
+
+            return events
+
+    def _emit_event(
+        self,
+        operation: HandoffOperation,
+        phase: HandoffPhase,
+        outcome: Optional[HandoffOutcome],
+        evidence: Dict[str, Any],
+        old_phase: Optional[HandoffPhase] = None,
+    ):
+        """Emit an event for the operation."""
+        operation.last_seq += 1
+        seq = operation.last_seq
+
+        # Calculate duration from previous phase if applicable
+        duration_ms = None
+        if old_phase:
+            # This is a simplified calculation - in practice, you'd track phase start times
+            duration_ms = int(time.time() * 1000) % 60000  # Mock duration
+
+        event = HandoffEvent(
+            operation_id=operation.operation_id,
+            seq=seq,
+            pool_id=operation.pool_id,
+            epoch=1,  # Simplified - in practice, get from pool state
+            phase=phase,
+            outcome=outcome,
+            at=datetime.utcnow().isoformat() + "Z",
+            source_uid=operation.source_uid,
+            target_uid=operation.target_uid,
+            evidence=evidence,
+            duration_ms=duration_ms,
+        )
+
+        event_hash = event.compute_hash()
+
+        # Save event to database
+        with sqlite3.connect(self.db_path) as conn:
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO handoff_events
+                    (operation_id, seq, event_hash, event_json, created_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (
+                        event.operation_id,
+                        event.seq,
+                        event_hash,
+                        json.dumps(event.to_dict()),
+                        datetime.utcnow().isoformat() + "Z",
+                    ),
+                )
+                conn.commit()
+            except sqlite3.IntegrityError:
+                # Duplicate event hash - ignore
+                pass
+
+        # Update operation's last_seq
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                "UPDATE handoff_operations SET last_seq = ?, updated_at = ? WHERE operation_id = ?",
+                (seq, datetime.utcnow().isoformat() + "Z", operation.operation_id),
+            )
+            conn.commit()
+
+    def get_pool_state(self, pool_id: str) -> Dict[str, Any]:
+        """Get pool state."""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.execute(
+                "SELECT * FROM pool_states WHERE pool_id = ?", (pool_id,)
+            )
+            row = cursor.fetchone()
+            if row:
+                return {
+                    "poolId": row["pool_id"],
+                    "currentOperationId": row["current_operation_id"],
+                    "epoch": row["epoch"],
+                    "desiredState": row["desired_state"],
+                    "observedState": row["observed_state"],
+                    "gateVersion": row["gate_version"],
+                    "lastHeartbeat": row["last_heartbeat"],
+                }
+            return {
+                "poolId": pool_id,
+                "currentOperationId": None,
+                "epoch": 1,
+                "desiredState": None,
+                "observedState": None,
+                "gateVersion": None,
+                "lastHeartbeat": None,
+            }
+
+    def update_pool_state(
+        self,
+        pool_id: str,
+        current_operation_id: Optional[str] = None,
+        desired_state: Optional[str] = None,
+        observed_state: Optional[str] = None,
+        gate_version: Optional[str] = None,
+    ) -> bool:
+        """Update pool state."""
+        now = datetime.utcnow().isoformat() + "Z"
+
+        with sqlite3.connect(self.db_path) as conn:
+            # Check if pool state exists
+            cursor = conn.execute(
+                "SELECT pool_id FROM pool_states WHERE pool_id = ?", (pool_id,)
+            )
+            exists = cursor.fetchone() is not None
+
+            if exists:
+                conn.execute(
+                    """
+                    UPDATE pool_states
+                    SET current_operation_id = COALESCE(?, current_operation_id),
+                        desired_state = COALESCE(?, desired_state),
+                        observed_state = COALESCE(?, observed_state),
+                        gate_version = COALESCE(?, gate_version),
+                        last_heartbeat = ?,
+                        updated_at = ?
+                    WHERE pool_id = ?
+                    """,
+                    (
+                        current_operation_id,
+                        desired_state,
+                        observed_state,
+                        gate_version,
+                        now,
+                        now,
+                        pool_id,
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO pool_states
+                    (pool_id, current_operation_id, epoch, desired_state,
+                     observed_state, gate_version, last_heartbeat, updated_at)
+                    VALUES (?, ?, 1, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        pool_id,
+                        current_operation_id,
+                        desired_state,
+                        observed_state,
+                        gate_version,
+                        now,
+                        now,
+                    ),
+                )
+
+            conn.commit()
+            return True
+
+
+# Global singleton
+_executor: Optional[HandoffExecutor] = None
+
+
+def get_handoff_executor(db_path: Optional[str] = None) -> HandoffExecutor:
+    """Get or create the global HandoffExecutor instance."""
+    global _executor
+    if _executor is None:
+        _executor = HandoffExecutor(db_path)
+    return _executor
