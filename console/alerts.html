@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>告警管理 · TrainInfer</title>
+  
+  <style>
+    :root { --primary: #3b82f6; --bg: #0f172a; --surface: #1e293b; --text: #f1f5f9; --text-muted: #94a3b8; --border: #334155; --success: #10b981; --warning: #f59e0b; --danger: #ef4444; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); }
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 2rem; }
+    .brand { font-weight: 600; color: var(--primary); }
+    nav { display: flex; gap: 1.5rem; }
+    nav a { color: var(--text-muted); text-decoration: none; padding: 0.5rem 0; }
+    nav a:hover, nav a.active { color: var(--text); }
+    main { max-width: 1400px; margin: 0 auto; padding: 2rem; }
+    h1 { margin-bottom: 2rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; margin-bottom: 1.5rem; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; margin-bottom: 1.5rem; }
+    .stat { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1rem; }
+    .stat-label { color: var(--text-muted); font-size: 0.875rem; margin-bottom: 0.5rem; }
+    .stat-value { font-size: 1.5rem; font-weight: 600; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 0.75rem; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--text-muted); font-weight: 500; font-size: 0.875rem; }
+    .badge { display: inline-block; padding: 0.25rem 0.75rem; border-radius: 9999px; font-size: 0.75rem; font-weight: 500; }
+    .badge-success { background: rgba(16, 185, 129, 0.2); color: var(--success); }
+    .badge-warning { background: rgba(245, 158, 11, 0.2); color: var(--warning); }
+    .badge-danger { background: rgba(239, 68, 68, 0.2); color: var(--danger); }
+    .badge-info { background: rgba(59, 130, 246, 0.2); color: var(--primary); }
+    .btn { padding: 0.5rem 1rem; border-radius: 6px; border: none; cursor: pointer; font-size: 0.875rem; }
+    .btn-primary { background: var(--primary); color: white; }
+    .btn-sm { padding: 0.25rem 0.75rem; font-size: 0.75rem; }
+    .empty { text-align: center; padding: 3rem; color: var(--text-muted); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">🚀 TrainInfer</span>
+    <nav>
+      <a href="/">工作台</a>
+      <a href="/monitoring">全链路监控</a>
+      <a href="/alerts" class="active">告警管理</a>
+      <a href="/audit-log">审计日志</a>
+    </nav>
+  </header>
+  
+  <main>
+    <h1>告警管理</h1>
+    
+    <div class="stats">
+      <div class="stat">
+        <div class="stat-label">活跃告警</div>
+        <div class="stat-value" id="active-alerts" style="color: var(--danger);">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">今日告警</div>
+        <div class="stat-value" id="today-alerts">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">已解决</div>
+        <div class="stat-value" id="resolved-alerts" style="color: var(--success);">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">告警规则</div>
+        <div class="stat-value" id="total-rules">-</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-bottom: 1rem;">活跃告警</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>告警名称</th>
+            <th>级别</th>
+            <th>状态</th>
+            <th>触发时间</th>
+            <th>持续时间</th>
+            <th>描述</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="alert-table">
+          <tr>
+            <td colspan="7" class="empty">加载中...</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-bottom: 1rem;">告警规则</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>规则名称</th>
+            <th>监控指标</th>
+            <th>阈值</th>
+            <th>级别</th>
+            <th>状态</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="rule-table">
+          <tr>
+            <td colspan="6" class="empty">加载中...</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </main>
+
+  <script>
+    async function loadAlerts() {
+      try {
+        // 模拟告警数据（实际应该从告警系统获取）
+        const alerts = [
+          {
+            name: 'CPU 使用率过高',
+            level: 'warning',
+            status: 'active',
+            triggered_at: new Date(Date.now() - 300000).toISOString(),
+            description: 'CPU 使用率超过 80% 持续 5 分钟'
+          },
+          {
+            name: 'GPU 内存不足',
+            level: 'danger',
+            status: 'active',
+            triggered_at: new Date(Date.now() - 180000).toISOString(),
+            description: 'GPU 内存使用率超过 90%'
+          }
+        ];
+        
+        const rules = [
+          {
+            name: 'CPU 使用率告警',
+            metric: 'cpu_usage',
+            threshold: '80%',
+            level: 'warning',
+            status: 'enabled'
+          },
+          {
+            name: '内存使用率告警',
+            metric: 'memory_usage',
+            threshold: '85%',
+            level: 'warning',
+            status: 'enabled'
+          },
+          {
+            name: 'GPU 内存告警',
+            metric: 'gpu_memory',
+            threshold: '90%',
+            level: 'danger',
+            status: 'enabled'
+          },
+          {
+            name: '服务不可用',
+            metric: 'service_status',
+            threshold: 'down',
+            level: 'danger',
+            status: 'enabled'
+          }
+        ];
+        
+        // 更新统计
+        const activeAlerts = alerts.filter(a => a.status === 'active').length;
+        document.getElementById('active-alerts').textContent = activeAlerts;
+        document.getElementById('today-alerts').textContent = alerts.length;
+        document.getElementById('resolved-alerts').textContent = '12';
+        document.getElementById('total-rules').textContent = rules.length;
+        
+        // 渲染告警表格
+        const alertTbody = document.getElementById('alert-table');
+        alertTbody.innerHTML = '';
+        
+        if (alerts.length === 0) {
+          alertTbody.innerHTML = '<tr><td colspan="7" class="empty">暂无活跃告警</td></tr>';
+        } else {
+          alerts.forEach(alert => {
+            const row = alertTbody.insertRow();
+            const levelBadge = alert.level === 'danger'
+              ? '<span class="badge badge-danger">严重</span>'
+              : '<span class="badge badge-warning">警告</span>';
+            
+            const statusBadge = alert.status === 'active'
+              ? '<span class="badge badge-danger">活跃</span>'
+              : '<span class="badge badge-success">已解决</span>';
+            
+            const duration = Math.floor((Date.now() - new Date(alert.triggered_at).getTime()) / 1000);
+            const durationStr = duration < 60 ? `${duration}秒` : `${Math.floor(duration / 60)}分钟`;
+            
+            row.innerHTML = `
+              <td><strong>${alert.name}</strong></td>
+              <td>${levelBadge}</td>
+              <td>${statusBadge}</td>
+              <td>${new Date(alert.triggered_at).toLocaleString('zh-CN')}</td>
+              <td>${durationStr}</td>
+              <td>${alert.description}</td>
+              <td>
+                <button class="btn btn-sm btn-primary" onclick="resolveAlert('${alert.name}')">解决</button>
+              </td>
+            `;
+          });
+        }
+        
+        // 渲染规则表格
+        const ruleTbody = document.getElementById('rule-table');
+        ruleTbody.innerHTML = '';
+        
+        rules.forEach(rule => {
+          const row = ruleTbody.insertRow();
+          const levelBadge = rule.level === 'danger'
+            ? '<span class="badge badge-danger">严重</span>'
+            : '<span class="badge badge-warning">警告</span>';
+          
+          const statusBadge = rule.status === 'enabled'
+            ? '<span class="badge badge-success">启用</span>'
+            : '<span class="badge badge-info">禁用</span>';
+          
+          row.innerHTML = `
+            <td><strong>${rule.name}</strong></td>
+            <td>${rule.metric}</td>
+            <td>${rule.threshold}</td>
+            <td>${levelBadge}</td>
+            <td>${statusBadge}</td>
+            <td>
+              <button class="btn btn-sm btn-primary" onclick="editRule('${rule.name}')">编辑</button>
+            </td>
+          `;
+        });
+        
+      } catch (error) {
+        console.error('加载告警数据失败:', error);
+      }
+    }
+    
+    function resolveAlert(name) {
+      if (confirm(`确定要解决告警 "${name}" 吗？`)) {
+        alert('告警已标记为已解决');
+        loadAlerts();
+      }
+    }
+    
+    function editRule(name) {
+      alert(`编辑告警规则: ${name}\n\n功能开发中...`);
+    }
+    
+    // 初始加载
+    loadAlerts();
+    
+    // 每 10 秒刷新
+    setInterval(loadAlerts, 10000);
+  </script>
+</body>
+</html>

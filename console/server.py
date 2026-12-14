@@ -1,5 +1,6 @@
 """Local job console. Run from the repository with python console/server.py."""
 
+from _timeutil import utc_now  # noqa: E402
 import argparse
 import hashlib
 import hmac
@@ -16,8 +17,10 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Optional
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import urlopen
+import urllib.error  # noqa: E402 - used to translate sidecar HTTP errors
 
 from capacity import CapacityRecord, utc_now_iso
 from capacity import validate as capacity_validate
@@ -711,7 +714,17 @@ def _kube_http_request(method, path, params=None, body=None, json_body=True):
     if params:
         query = "?" + urlencode({k: v for k, v in params.items() if v is not None})
     data = json.dumps(body).encode("utf-8") if json_body and body is not None else None
-    request = urlopen(KUBE_API_URL + path + query, data=data, timeout=15)
+    try:
+        request = urlopen(KUBE_API_URL + path + query, data=data, timeout=15)
+    except urllib.error.HTTPError as error:
+        # urlopen raises on 4xx/5xx instead of returning a response, so without
+        # this translation the documented KubeHTTPError contract never held and
+        # every status-aware caller (ignore_not_found, route fallback) was dead
+        # code.  KubeHTTPError subclasses OSError so the pre-existing
+        # ``except OSError`` call sites keep behaving exactly as before.
+        raise KubeHTTPError(
+            error.code, error.read().decode("utf-8", errors="replace")
+        ) from error
     if data is not None:
         request.add_header("Content-Type", "application/json")
     payload = request.read()
@@ -726,13 +739,31 @@ def _kube_http_request(method, path, params=None, body=None, json_body=True):
     return json.loads(payload)
 
 
-class KubeHTTPError(Exception):
-    """Sidecar returned a non-2xx status (carries status and body)."""
+class KubeHTTPError(OSError):
+    """Sidecar returned a non-2xx status (carries status and body).
+
+    Subclasses ``OSError`` on purpose: before the sidecar error translation
+    existed, callers saw ``urllib.error.HTTPError`` (itself an ``OSError``), so
+    every ``except OSError`` branch must keep catching a sidecar HTTP failure.
+    """
 
     def __init__(self, status, body):
         super().__init__(f"kube-api-server {status}: {body}")
         self.status = status
         self.body = body
+
+
+def sidecar_route_missing(error):
+    """True when the sidecar answered but does not implement the route.
+
+    The kube-api-server sidecar is deployed independently of the console, so a
+    reachable sidecar (``/api/kube/reachable`` -> 200) can still lack a resource
+    route such as ``/api/kube/traininferjobs``.  Treating that 404 as a hard
+    failure turns a perfectly working kubectl path into a 502 and breaks the
+    whole page, so callers fall back to kubectl instead.  Any other status is a
+    real sidecar answer and must be surfaced, never silently retried.
+    """
+    return isinstance(error, KubeHTTPError) and error.status == 404
 
 
 def kube_http_get(path, params=None):
@@ -966,6 +997,250 @@ def inference_reachable():
         return False
 
 
+# ---------------------------------------------------------------------------
+# 统一交接入口（single writer）
+# ---------------------------------------------------------------------------
+# 控制台、定时策略、CronJob 都只提交意图；真正修改副本数的只有
+# handoff_driver.HandoffDriver。历史实现里 /api/intents 写 intents.db、
+# /api/tidal/scheduler/handoff 写另一条链路，且没有任何执行器消费它们，
+# 现在全部收敛到 HandoffExecutor + HandoffDriver。
+
+
+def _handoff_deployments(target: str):
+    """Return (source_uid, target_uid) for a logical target ("text"/"video")."""
+    text_uid = os.environ.get("TRAININFER_TEXT_DEPLOYMENT", "sdmai-vllm")
+    video_uid = os.environ.get("TRAININFER_VIDEO_DEPLOYMENT", "sdmai-wan22")
+    if target == "video":
+        return text_uid, video_uid
+    if target == "text":
+        return video_uid, text_uid
+    raise ValueError("target 必须是 'text' 或 'video'")
+
+
+def _handoff_night(now: Optional[datetime] = None) -> str:
+    """调度日（东八区），用于池级唯一活动操作约束。"""
+    now = now or datetime.now(timezone.utc)
+    return now.astimezone(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+
+
+def _handoff_deadline(night: str, expires_at: Optional[str] = None) -> str:
+    """Deadline 必须对同一请求稳定，否则幂等键重试会被判成 KEY_REUSED。"""
+    if expires_at:
+        return expires_at
+    return f"{night}T23:59:59+08:00"
+
+
+def _submit_handoff_intent(
+    target: str,
+    pool_id: str = "default",
+    reason: str = "manual",
+    idempotency_key: Optional[str] = None,
+    mode: str = "active",
+    request_id: Optional[str] = None,
+    expires_at: Optional[str] = None,
+):
+    """Create (or return) a handoff operation. Never executes anything."""
+    import handoff_executor
+
+    source_uid, target_uid = _handoff_deployments(target)
+    night = _handoff_night()
+    executor = handoff_executor.get_handoff_executor()
+    operation = executor.create_operation(
+        pool_id=pool_id,
+        night=night,
+        mode=mode,
+        source_uid=source_uid,
+        target_uid=target_uid,
+        policy_hash=f"{mode}:{reason}",
+        deadline=_handoff_deadline(night, expires_at),
+        target=target,
+        reason=reason,
+        expires_at=expires_at,
+        request_id=request_id,
+        idempotency_key=idempotency_key,
+    )
+    return {
+        "operationId": operation.operation_id,
+        "phase": operation.phase.value,
+        "poolId": operation.pool_id,
+        "target": target,
+        "sourceUid": source_uid,
+        "targetUid": target_uid,
+        "night": night,
+        "accepted": True,
+        "statusUrl": f"/api/v2/handoffs/{operation.operation_id}",
+        "runUrl": f"/api/v2/handoffs/{operation.operation_id}/run",
+    }
+
+
+def _gate_hook(pool_id: str, uid: str, close: bool):
+    """Close/open the admission gate for a workload (platform-level quiesce)."""
+    import admission_controller
+
+    controller = admission_controller.get_admission_controller(DATA / "admission.db")
+    state = controller.set_gate(
+        workload_ref=uid,
+        is_open=not close,
+        reason=f"handoff:{pool_id}",
+    )
+    return {
+        "gateClosed": close,
+        "gateOpened": not close,
+        "gateVersion": state.gate_version,
+    }
+
+
+def _build_handoff_driver():
+    """Construct the single executor instance used by the console."""
+    import handoff_driver
+    import handoff_executor
+
+    if not KUBE_API_URL:
+        raise RuntimeError(
+            "交接执行器需要 kube-api-server sidecar（--kube-api-url / CONSOLE_KUBE_API_URL）"
+        )
+
+    backend = handoff_driver.KubernetesBackend(
+        sidecar_url=KUBE_API_URL,
+        workloads=handoff_driver.default_workloads(),
+        gate_hook=_gate_hook,
+    )
+    # sleep 模式会让源 Pod 常驻、只切 vLLM sleep，属于部署形态变更，
+    # 因此默认仍是 scale（缩容到 0 冷启动），必须显式打开。
+    config = handoff_driver.DriverConfig(
+        release_mode=os.environ.get(
+            "TRAININFER_HANDOFF_RELEASE_MODE", "scale"
+        ).strip().lower(),
+        sleep_level=int(os.environ.get("TRAININFER_HANDOFF_SLEEP_LEVEL", "1") or 1),
+    )
+    return handoff_driver.HandoffDriver(
+        executor=handoff_executor.get_handoff_executor(),
+        backend=backend,
+        gpu_probe=handoff_driver.build_gpu_probe(DATA / "profiling.db"),
+        config=config,
+    )
+
+
+def _handoff_execution_enabled() -> bool:
+    """Execution mutates a real cluster, so it is opt-in.
+
+    ``POST /api/v2/handoffs`` 只受理意图，任何环境都可以安全调用；真正驱动
+    PREFLIGHT → ... → SUCCEEDED 会缩容/扩容真实 Deployment，因此必须显式
+    打开 ``TRAININFER_HANDOFF_EXECUTION=1`` 才允许触发。
+    """
+    return os.environ.get("TRAININFER_HANDOFF_EXECUTION", "").strip().lower() in {
+        "1",
+        "true",
+        "enabled",
+        "yes",
+    }
+
+
+def _run_handoff_async(operation_id: str):
+    """Execute an operation in the background; failures land in the state machine."""
+    import handoff_executor
+
+    if not _handoff_execution_enabled():
+        raise RuntimeError(
+            "交接执行未启用：设置 TRAININFER_HANDOFF_EXECUTION=1 后才能驱动真实集群"
+        )
+
+    def run():
+        try:
+            _build_handoff_driver().run(operation_id)
+        except Exception as exc:  # noqa: BLE001 - 必须落到状态机，不能静默
+            log("error", "handoff execution crashed", operation_id=operation_id, error=str(exc))
+            try:
+                executor = handoff_executor.get_handoff_executor()
+                if executor.get_operation(operation_id) is not None:
+                    executor.transition_phase(
+                        operation_id,
+                        handoff_executor.HandoffPhase.FAILED,
+                        {"error": str(exc)},
+                        outcome=handoff_executor.HandoffOutcome.FAILED,
+                        error=str(exc),
+                    )
+            except Exception:  # noqa: BLE001
+                log("error", "failed to record handoff crash", operation_id=operation_id)
+
+    threading.Thread(target=run, daemon=True).start()
+
+
+NAV_TAG = b'<script src="/static/nav.js"></script>'
+
+
+_QUANTITY_SUFFIX = {
+    "Ki": 1024,
+    "Mi": 1024**2,
+    "Gi": 1024**3,
+    "Ti": 1024**4,
+    "K": 1000,
+    "M": 1000**2,
+    "G": 1000**3,
+    "T": 1000**4,
+}
+
+
+def _parse_quantity(value):
+    """Convert a Kubernetes quantity string (``40``, ``131114668Ki``) to a number.
+
+    Returns ``None`` for anything unparseable so callers render "unknown"
+    instead of a misleading zero.
+    """
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return value
+    text = str(value).strip()
+    if not text:
+        return None
+    for suffix, factor in _QUANTITY_SUFFIX.items():
+        if text.endswith(suffix):
+            try:
+                return int(float(text[: -len(suffix)]) * factor)
+            except ValueError:
+                return None
+    if text.endswith("m"):
+        try:
+            return int(float(text[:-1]) / 1000)
+        except ValueError:
+            return None
+    try:
+        return int(float(text))
+    except ValueError:
+        return None
+
+
+def inject_nav(body):
+    """Insert the shared navigation script into an HTML page.
+
+    Every page used to hand-write its own top bar, so the link set differed
+    from page to page and some pages had none at all.  Injecting here keeps a
+    single source of truth (console/static/nav.js) without touching 50+ files.
+
+    The tag is placed before ``</body>`` so the nav can rewrite the DOM it
+    finds.  Pages that already carry the tag, or that opt out with
+    ``data-tfnav="off"`` on ``<html>``, are left untouched.
+    """
+    if not isinstance(body, (bytes, bytearray)):
+        return body
+    data = bytes(body)
+    if NAV_TAG in data or b"data-tfnav" in data:
+        return data
+    lowered = data.lower()
+    index = lowered.rfind(b"</body>")
+    if index == -1:
+        return data
+    page = data[:index] + NAV_TAG + b"\n" + data[index:]
+    # Load shared layout before rendering the page, even in the older
+    # templates which omit an explicit <head>.
+    start = lowered.find(b"<body")
+    if start >= 0 and b"/static/nav.css" not in data:
+        start = lowered.rfind(b"</head>", 0, start) if b"</head>" in lowered[:start] else start
+        page = page[:start] + b'<link rel="stylesheet" href="/static/nav.css">\n' + page[start:]
+    return page
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         # Suppress BaseHTTPRequestHandler's default stderr access log. Request
@@ -981,6 +1256,8 @@ class Handler(BaseHTTPRequestHandler):
         headers=None,
         _audit=None,
     ):
+        if content_type.startswith("text/html"):
+            body = inject_nav(body)
         payload = (
             json.dumps(body, ensure_ascii=False).encode()
             if content_type.startswith("application/json")
@@ -1966,14 +2243,7 @@ class Handler(BaseHTTPRequestHandler):
             )
         context, namespace = CLUSTER
         resource = "traininferjobs.traininfer.io"
-        command = [
-            "kubectl",
-            "--context",
-            context,
-            "-n",
-            namespace,
-            "--request-timeout=10s",
-        ]
+        command = self.kube_command()
         body = None
         if submit:
             if self.headers.get_content_type() != "application/json":
@@ -2071,11 +2341,18 @@ class Handler(BaseHTTPRequestHandler):
                     },
                 )
             except KubeHTTPError as error:
-                log("error", f"cluster job {action} failed", name=cluster_job_name)
-                return self.send_error(502, str(error))
+                if not sidecar_route_missing(error):
+                    log("error", f"cluster job {action} failed", name=cluster_job_name)
+                    return self.send_error(502, str(error))
+                # Sidecar 没有该资源路由：退回 kubectl，而不是让整页 502。
+                log(
+                    "warn",
+                    "sidecar lacks traininferjobs route; falling back to kubectl",
+                    action=action,
+                )
         try:
             result = subprocess.run(
-                command, input=body, capture_output=True, timeout=15
+                command, input=body, capture_output=True, timeout=15, env=_kube_env()
             )
             if result.returncode:
                 action = (
@@ -2114,23 +2391,29 @@ class Handler(BaseHTTPRequestHandler):
                 503, "启动控制台时请配置 Kubernetes context 和命名空间"
             )
         context, namespace = CLUSTER
-        command = [
-            "kubectl",
-            "--context",
-            context,
-            "-n",
-            namespace,
-            "--request-timeout=10s",
+        command = self.kube_command() + [
             "get",
             "traininferjobs.traininfer.io",
             "-o",
             "json",
         ]
         try:
+            data = None
             if kube_http_available():
-                data = kube_http_traininferjobs()
-            else:
-                result = subprocess.run(command, capture_output=True, timeout=15)
+                try:
+                    data = kube_http_traininferjobs()
+                except KubeHTTPError as error:
+                    if not sidecar_route_missing(error):
+                        raise
+                    log(
+                        "warn",
+                        "sidecar lacks traininferjobs route; falling back to kubectl",
+                        action="list",
+                    )
+            if data is None:
+                result = subprocess.run(
+                    command, capture_output=True, timeout=15, env=_kube_env()
+                )
                 if result.returncode:
                     return self.send_error(
                         502, result.stderr.decode("utf-8", errors="replace").strip()
@@ -2165,7 +2448,17 @@ class Handler(BaseHTTPRequestHandler):
                 return json.loads(response.stdout)
 
             if http:
-                job = kube_http_traininferjob(name)
+                try:
+                    job = kube_http_traininferjob(name)
+                except KubeHTTPError as error:
+                    if not sidecar_route_missing(error):
+                        raise
+                    log(
+                        "warn",
+                        "sidecar lacks traininferjobs route; falling back to kubectl",
+                        action="detail",
+                    )
+                    job = get("traininferjobs.traininfer.io", name)
             else:
                 job = get("traininferjobs.traininfer.io", name)
             training = job["spec"].get("distributedTraining")
@@ -2447,8 +2740,69 @@ class Handler(BaseHTTPRequestHandler):
         content_type = {
             ".css": "text/css; charset=utf-8",
             ".js": "application/javascript; charset=utf-8",
+            ".html": "text/html; charset=utf-8",
         }.get(file.suffix, "application/octet-stream")
         return self.send(200, file.read_bytes(), content_type)
+
+    def cluster_nodes(self):
+        """Per-node inventory for the cluster pages.
+
+        Two pages fetched ``/api/v2/cluster/nodes``, which never existed, so
+        they always fell into their error branch.  Fields come straight from
+        ``kubectl get nodes``; anything the node does not report (GPU model,
+        disk) stays ``null`` rather than being filled with a placeholder.
+        """
+        if not CLUSTER:
+            return self.send(200, {"nodes": [], "nodeCount": 0, "status": "not_connected"})
+
+        import subprocess
+
+        env = {**os.environ, "KUBECONFIG": CLUSTER_CONFIG.get("kubeconfig") or ""}
+        try:
+            result = subprocess.run(
+                ["kubectl", "get", "nodes", "-o", "json"],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                env=env,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return self.send_error(502, f"节点查询失败: {exc}")
+        if result.returncode != 0:
+            return self.send_error(502, f"节点查询失败: {result.stderr.strip() or 'kubectl 非零退出'}")
+
+        try:
+            items = json.loads(result.stdout).get("items", [])
+        except ValueError as exc:
+            return self.send_error(502, f"节点查询结果无法解析: {exc}")
+
+        nodes = []
+        for item in items:
+            meta = item.get("metadata") or {}
+            status = item.get("status") or {}
+            capacity = status.get("capacity") or {}
+            node_info = status.get("nodeInfo") or {}
+            conditions = status.get("conditions") or []
+            ready = next(
+                (c.get("status") == "True" for c in conditions if c.get("type") == "Ready"),
+                None,
+            )
+            nodes.append(
+                {
+                    "name": meta.get("name"),
+                    "ready": ready,
+                    "gpuCount": _parse_quantity(capacity.get("nvidia.com/gpu")),
+                    "gpuModel": (meta.get("labels") or {}).get("nvidia.com/gpu.product"),
+                    "cpuCores": _parse_quantity(capacity.get("cpu")),
+                    "memory": _parse_quantity(capacity.get("memory")),
+                    "disk": _parse_quantity(capacity.get("ephemeral-storage")),
+                    "pods": _parse_quantity(capacity.get("pods")),
+                    "kubeletVersion": node_info.get("kubeletVersion"),
+                    "osImage": node_info.get("osImage"),
+                    "architecture": node_info.get("architecture"),
+                }
+            )
+        return self.send(200, {"nodes": nodes, "nodeCount": len(nodes), "status": "ok"})
 
     def handoff_status(self):
         """List in-progress tidal handoff checkpoints (read-only).
@@ -2735,7 +3089,9 @@ class Handler(BaseHTTPRequestHandler):
     # 模型版本仓库
     # ------------------------------------------------------------------
     def model_repo_list_handler(self):
+        print("[DEBUG] 调用 model_repo_list_handler")
         models = model_repo_list()
+        print(f"[DEBUG] model_repo_list 返回了 {len(models)} 个模型")
         self.send(200, {"items": models, "total": len(models)})
 
     def model_repo_detail(self, name):
@@ -3258,7 +3614,6 @@ class Handler(BaseHTTPRequestHandler):
         # Intent inbox API: GET /api/intents (list with filters)
         if path == "/api/intents":
             import intent_store
-            from urllib.parse import parse_qs
 
             store = intent_store.get_intent_store(DATA / "intents.db")
 
@@ -3322,15 +3677,38 @@ class Handler(BaseHTTPRequestHandler):
                 traceback.print_exc()
                 return self.send_error(502, f"潮汐调度状态查询失败: {e}")
         if path == "/api/tidal/scheduler/handoffs":
-            import tidal_scheduler
+            # 审计事件统一从数据库读取。
+            # 历史实现会临时创建一个 hostPID + hostNetwork + privileged 的
+            # Ubuntu Pod 去 tail 宿主机 jsonl，失败时返回空列表，用户无法区分
+            # "没有发生交接" 和 "读取失败"。该实现已删除。
+            import handoff_executor
 
             try:
                 query = parse_qs(urlsplit(self.path).query)
-                limit = int(query.get("limit", ["20"])[0])
-                events = tidal_scheduler.get_handoff_log(limit=limit)
-                return self.send(200, {"events": events, "count": len(events)})
+                limit = max(1, min(int(query.get("limit", ["20"])[0]), 200))
+                pool_id = query.get("poolId", [None])[0]
+                executor = handoff_executor.get_handoff_executor()
+                operations = executor.get_operations(pool_id=pool_id)
+                events = []
+                for operation in operations[:limit]:
+                    for event in executor.get_events(operation.operation_id, limit=50):
+                        record = event.to_dict()
+                        record["operationId"] = operation.operation_id
+                        record["target"] = operation.target
+                        record["reason"] = operation.reason
+                        events.append(record)
+                events.sort(key=lambda item: item.get("at") or "", reverse=True)
+                return self.send(
+                    200,
+                    {
+                        "events": events[:limit],
+                        "count": len(events[:limit]),
+                        "operations": len(operations),
+                        "status": "ok" if events else "no_handoff_recorded",
+                    },
+                )
             except Exception as e:
-                return self.send_error(502, f"交接日志查询失败: {e}")
+                return self.send_error(502, f"交接审计查询失败: {e}")
         if path == "/api/tidal/scheduler/cronjob":
             import tidal_scheduler
 
@@ -3392,7 +3770,6 @@ class Handler(BaseHTTPRequestHandler):
             import handoff_executor
             try:
                 executor = handoff_executor.get_handoff_executor()
-                from urllib.parse import parse_qs, urlsplit
 
                 query = parse_qs(urlsplit(self.path).query)
                 pool_id = query.get("poolId", [None])[0]
@@ -3402,6 +3779,325 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self.send_error(500, f"交接操作查询失败: {e}")
 
+        # 交接链路看门狗：CronJob 暂停 / 漏调度 / 交接失败 / 交接卡死。
+        if path == "/api/v2/tidal/watchdog":
+            import handoff_watchdog
+
+            try:
+                query = parse_qs(urlsplit(self.path).query)
+                missed = int(query.get("missedMinutes", ["10"])[0])
+                raise_alerts = query.get("raise", ["1"])[0] != "0"
+                report = handoff_watchdog.evaluate(
+                    missed_minutes=max(1, min(missed, 1440)),
+                    raise_alerts=raise_alerts,
+                    sampler_db=DATA / "device_sampler.db",
+                )
+                return self.send(200, report)
+            except Exception as e:
+                return self.send_error(500, f"看门狗评估失败: {e}")
+
+        # GPU 时间四分类（运行 / 切换 / 空闲 / 未归类），全部来自真实采样。
+        if path == "/api/v2/tidal/time-accounting":
+            import time_accounting
+
+            try:
+                query = parse_qs(urlsplit(self.path).query)
+                day = query.get("day", [datetime.now(timezone.utc).strftime("%Y-%m-%d")])[0]
+                pool = query.get("pool", [None])[0]
+                datetime.strptime(day, "%Y-%m-%d")  # 校验格式，避免注入式路径
+                result = time_accounting.daily_breakdown(day, DATA, pool)
+                return self.send(200, result)
+            except ValueError as e:
+                return self.send_error(400, f"day 参数需为 YYYY-MM-DD: {e}")
+            except Exception as e:
+                return self.send_error(500, f"时间核算失败: {e}")
+
+        # 24 小时实际归属时间轴（来自采样，不是来自时间表）。
+        if path == "/api/v2/tidal/timeline":
+            import time_accounting
+
+            try:
+                query = parse_qs(urlsplit(self.path).query)
+                day = query.get("day", [datetime.now(timezone.utc).strftime("%Y-%m-%d")])[0]
+                pool = query.get("pool", [None])[0]
+                datetime.strptime(day, "%Y-%m-%d")
+                return self.send(200, time_accounting.timeline(day, DATA, pool))
+            except ValueError as e:
+                return self.send_error(400, f"day 参数需为 YYYY-MM-DD: {e}")
+            except Exception as e:
+                return self.send_error(500, f"时间轴生成失败: {e}")
+
+        # 每日 GPU 复用收益报告：卡时 / 成本 / 交接 / 收入 / 节省。
+        if path == "/api/v2/reports/daily":
+            import daily_report
+
+            try:
+                query = parse_qs(urlsplit(self.path).query)
+                day = query.get("day", [datetime.now(timezone.utc).strftime("%Y-%m-%d")])[0]
+                pool = query.get("pool", [None])[0]
+                datetime.strptime(day, "%Y-%m-%d")
+
+                baseline = None
+                if "baselineCards" in query and "baselineWindowHours" in query:
+                    baseline = daily_report.BaselineAssumption(
+                        cards=int(query["baselineCards"][0]),
+                        window_hours=float(query["baselineWindowHours"][0]),
+                        note=query.get("baselineNote", [""])[0],
+                    )
+                report = daily_report.build_daily_report(day, DATA, pool, baseline)
+                return self.send(200, report)
+            except ValueError as e:
+                return self.send_error(400, f"参数错误: {e}")
+            except Exception as e:
+                return self.send_error(500, f"日报生成失败: {e}")
+
+        # ------------------------------------------------------------------
+        # P3 异构性能画像：标准请求集 / 实测运行 / 三层对照 / 选型推荐
+        # ------------------------------------------------------------------
+        if path == "/api/v2/perf/request-sets":
+            import benchmark_suite
+
+            try:
+                sets = []
+                for item in benchmark_suite.list_request_sets():
+                    item["hash"] = benchmark_suite.request_set_hash(item["setId"])
+                    sets.append(item)
+                return self.send(200, {"requestSets": sets, "count": len(sets)})
+            except Exception as e:  # noqa: BLE001
+                return self.send_error(500, f"请求集查询失败: {e}")
+
+        # P5-4 启动成本：只读已实测的 profile，不在请求里触发真实启停
+        if path == "/api/v2/startup/profiles":
+            import profiling_store
+            import startup_profile
+
+            try:
+                query = parse_qs(urlsplit(self.path).query)
+                workload = query.get("workload", [None])[0]
+                arm = query.get("arm", [None])[0]
+                limit = int(query.get("limit", ["20"])[0])
+                rows = profiling_store.read_startup_profiles(
+                    DATA / "profiling.db", workload=workload, arm=arm, limit=limit
+                )
+                cold = next((r for r in rows if r.get("arm") == "cold"), None)
+                warm = next((r for r in rows if r.get("arm") == "warm"), None)
+                comparison = startup_profile.compare_arms(
+                    json.loads(cold["profile_json"]) if cold and cold.get("profile_json") else None,
+                    json.loads(warm["profile_json"]) if warm and warm.get("profile_json") else None,
+                )
+                return self.send(
+                    200,
+                    {
+                        "status": "ok" if rows else "no_startup_profiles",
+                        "profiles": rows,
+                        "count": len(rows),
+                        "comparison": comparison,
+                    },
+                )
+            except ValueError as e:
+                return self.send_error(400, f"参数错误: {e}")
+            except Exception as e:  # noqa: BLE001
+                return self.send_error(500, f"启动成本查询失败: {e}")
+
+        if path == "/api/v2/perf/runs":
+            import perf_profile
+            import profiling_store
+
+            try:
+                query = parse_qs(urlsplit(self.path).query)
+                model = query.get("model", [None])[0]
+                set_id = query.get("set", [None])[0]
+                rows = profiling_store.read_perf_runs(
+                    DATA / "profiling.db", model=model, request_set_id=set_id
+                )
+                runs = [perf_profile.row_to_run(row) for row in rows]
+                evaluations = [perf_profile.evaluate_run(run) for run in runs]
+                graded = perf_profile.selectable_runs(runs)
+                return self.send(
+                    200,
+                    {
+                        "status": "ok" if runs else "no_perf_runs",
+                        "runs": runs,
+                        "evaluations": evaluations,
+                        "selectable": len(graded["usable"]),
+                        "excluded": graded["excluded"],
+                        "count": len(runs),
+                    },
+                )
+            except ValueError as e:
+                return self.send_error(400, f"参数错误: {e}")
+            except Exception as e:  # noqa: BLE001
+                return self.send_error(500, f"性能运行查询失败: {e}")
+
+        if path == "/api/v2/perf/compare":
+            import perf_profile
+            import profiling_store
+
+            try:
+                query = parse_qs(urlsplit(self.path).query)
+                layer = query.get("layer", ["device"])[0]
+                model = query.get("model", [None])[0]
+                set_id = query.get("set", [None])[0]
+                if layer not in perf_profile.LAYERS:
+                    return self.send_error(
+                        400, f"layer 只支持 {' / '.join(perf_profile.LAYERS)}"
+                    )
+                rows = profiling_store.read_perf_runs(
+                    DATA / "profiling.db", model=model, request_set_id=set_id
+                )
+                result = perf_profile.compare(layer, [perf_profile.row_to_run(r) for r in rows])
+                return self.send(200, result)
+            except Exception as e:  # noqa: BLE001
+                return self.send_error(500, f"性能对照失败: {e}")
+
+        if path == "/api/v2/perf/recommend":
+            import perf_profile
+            import profiling_store
+
+            try:
+                query = parse_qs(urlsplit(self.path).query)
+
+                def _num(name):
+                    raw = query.get(name, [None])[0]
+                    return None if raw in (None, "") else float(raw)
+
+                model = query.get("model", [None])[0]
+                set_id = query.get("set", ["text-standard-v1"])[0]
+                concurrency = _num("concurrency")
+                if concurrency is None:
+                    return self.send_error(400, "缺少 concurrency")
+                slo = {
+                    key: _num(key)
+                    for key in ("ttftP95Ms", "ttftP99Ms", "tpotP95Ms", "tpotP99Ms", "errorRatePct")
+                    if _num(key) is not None
+                } or None
+                reserve = _num("reserve")
+                rows = profiling_store.read_perf_runs(
+                    DATA / "profiling.db", model=model, request_set_id=set_id
+                )
+                result = perf_profile.recommend(
+                    [perf_profile.row_to_run(r) for r in rows],
+                    concurrency=int(concurrency),
+                    slo=slo,
+                    request_set_id=set_id,
+                    model=model,
+                    reserve=1.0 if reserve is None else reserve,
+                    ttft_percentile=query.get("pct", ["p95"])[0],
+                )
+                return self.send(200, result)
+            except ValueError as e:
+                return self.send_error(400, f"参数错误: {e}")
+            except Exception as e:  # noqa: BLE001
+                return self.send_error(500, f"选型推荐失败: {e}")
+
+        if path == "/api/v2/perf/domestic":
+            import domestic_gpu
+            import profiling_store
+
+            try:
+                recorded = profiling_store.read_device_capabilities(DATA / "profiling.db")
+                by_adapter = {row["adapter_id"]: row for row in recorded}
+                adapters = []
+                for item in domestic_gpu.list_adapters():
+                    row = by_adapter.get(item["adapterId"])
+                    item["lastProbe"] = (
+                        {
+                            "status": row["status"],
+                            "recordedAt": row["recorded_at"],
+                            "perfMeasured": bool(row["perf_measured"]),
+                            "checks": json.loads(row["checks_json"])
+                            if row.get("checks_json")
+                            else [],
+                        }
+                        if row
+                        else None
+                    )
+                    item["perfMeasured"] = bool(row["perf_measured"]) if row else False
+                    adapters.append(item)
+                return self.send(
+                    200,
+                    {
+                        "adapters": adapters,
+                        "message": "适配状态只表示可运行性；未取得真机跑通证据前不输出任何性能数字",
+                    },
+                )
+            except Exception as e:  # noqa: BLE001
+                return self.send_error(500, f"国产卡适配状态查询失败: {e}")
+
+        # ------------------------------------------------------------------
+        # P4 智能调度：运行时长预测 / 截止时间准入 / 动态交接时刻
+        # ------------------------------------------------------------------
+        if path == "/api/v2/scheduling/runtime-prediction":
+            import run_time_predictor
+
+            try:
+                query = parse_qs(urlsplit(self.path).query)
+                work_type = query.get("type", ["video"])[0]
+                payload = {}
+                for key in ("resolution", "frames", "steps", "model", "precision", "gpuModel"):
+                    raw = query.get(key, [None])[0]
+                    if raw is not None:
+                        payload[key] = int(raw) if raw.isdigit() else raw
+                min_samples = int(query.get("minSamples", ["3"])[0])
+                result = run_time_predictor.predict(
+                    work_type, payload, DATA / "queue.db", min_samples=min_samples
+                )
+                return self.send(200, result)
+            except ValueError as e:
+                return self.send_error(400, f"参数错误: {e}")
+            except Exception as e:  # noqa: BLE001
+                return self.send_error(500, f"运行时长预测失败: {e}")
+
+        if path == "/api/v2/scheduling/deadline-estimate":
+            import deadline_admission
+
+            try:
+                query = parse_qs(urlsplit(self.path).query)
+                work_type = query.get("type", ["video"])[0]
+                pool_id = query.get("pool", ["default"])[0]
+                payload = {}
+                for key in ("resolution", "frames", "steps", "model", "precision"):
+                    raw = query.get(key, [None])[0]
+                    if raw is not None:
+                        payload[key] = int(raw) if raw.isdigit() else raw
+                result = deadline_admission.estimate_completion(
+                    work_type,
+                    payload,
+                    pool_id=pool_id,
+                    priority=int(query.get("priority", ["5"])[0]),
+                    deadline_at=query.get("deadline", [None])[0],
+                    queue_db=DATA / "queue.db",
+                    handoff_db=DATA / "handoff_executor.db",
+                    safety_margin_seconds=float(query.get("margin", ["180"])[0]),
+                )
+                return self.send(200, result)
+            except ValueError as e:
+                return self.send_error(400, f"参数错误: {e}")
+            except Exception as e:  # noqa: BLE001
+                return self.send_error(500, f"截止时间估算失败: {e}")
+
+        if path == "/api/v2/scheduling/switch-timing":
+            import handoff_timing
+
+            try:
+                query = parse_qs(urlsplit(self.path).query)
+                raw_ready = query.get("readyAt", [None])[0]
+                if raw_ready:
+                    ready_at = datetime.fromisoformat(raw_ready.replace("Z", "+00:00"))
+                else:
+                    today = datetime.now(timezone.utc)
+                    ready_at = today.replace(hour=8, minute=0, second=0, microsecond=0)
+                result = handoff_timing.compute_switch_at(
+                    ready_at,
+                    DATA / "handoff_executor.db",
+                    margin_seconds=float(query.get("margin", ["120"])[0]),
+                )
+                return self.send(200, result)
+            except ValueError as e:
+                return self.send_error(400, f"参数错误: {e}")
+            except Exception as e:  # noqa: BLE001
+                return self.send_error(500, f"交接时刻计算失败: {e}")
+
         # Issue 11: GET /api/v2/handoffs/{id} — 当前阶段、最新观测、截止时间、
         # 可重试性、events、nextSeq（SOLUTION.md 契约）。
         handoff_detail_match = re.fullmatch(r"/api/v2/handoffs/([a-z0-9-]+)", path)
@@ -3409,7 +4105,6 @@ class Handler(BaseHTTPRequestHandler):
             import handoff_executor
             operation_id = handoff_detail_match.group(1)
             try:
-                from urllib.parse import parse_qs, urlsplit
 
                 executor = handoff_executor.get_handoff_executor()
                 operation = executor.get_operation(operation_id)
@@ -3431,12 +4126,21 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 return self.send(200, {
                     "operationId": operation.operation_id,
+                    "poolId": operation.pool_id,
+                    "night": operation.night,
+                    "target": operation.target,
+                    "reason": operation.reason,
+                    "sourceUid": operation.source_uid,
+                    "targetUid": operation.target_uid,
                     "phase": operation.phase.value,
-                    "phaseStartedAt": operation.started_at,
+                    "phaseStartedAt": operation.phase_started_at or operation.started_at,
+                    "startedAt": operation.started_at,
+                    "finishedAt": operation.finished_at,
                     "deadline": operation.deadline,
                     "outcome": operation.outcome.value if operation.outcome else None,
                     "lastError": operation.last_error,
                     "retryable": not terminal,
+                    "runUrl": f"/api/v2/handoffs/{operation.operation_id}/run",
                     "lastSeq": operation.last_seq,
                     "nextSeq": operation.last_seq + 1,
                     "events": [e.to_dict() for e in events],
@@ -3456,10 +4160,216 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self.send_error(500, f"样本查询失败: {e}")
 
+        # Dashboard APIs - cluster node inventory
+        if path == "/api/v2/cluster/nodes":
+            return self.cluster_nodes()
+
+        # Dashboard APIs - cluster status
+        if path == "/api/v2/cluster/status":
+            try:
+                from urllib.parse import urlsplit
+                import os
+
+                cluster_info = {
+                    "connected": CLUSTER is not None,
+                    "context": CLUSTER[0] if CLUSTER else None,
+                    "namespace": CLUSTER[1] if CLUSTER else None,
+                    "nodeCount": 0,
+                    "totalGpus": 0,
+                    "totalCpus": 0,
+                    "totalMemory": 0,
+                    "gpusInUse": 0,
+                    "gpuUtilization": 0,
+                }
+
+                # Try to get real cluster data if connected
+                if CLUSTER:
+                    try:
+                        import subprocess
+                        import json as json_mod
+
+                        # Get nodes
+                        result = subprocess.run(
+                            ["kubectl", "get", "nodes", "-o", "json"],
+                            capture_output=True,
+                            text=True,
+                            timeout=5,
+                            env={**os.environ, "KUBECONFIG": CLUSTER_CONFIG.get("kubeconfig", "")},
+                        )
+                        if result.returncode == 0:
+                            data = json_mod.loads(result.stdout)
+                            nodes = data.get("items", [])
+                            cluster_info["nodeCount"] = len(nodes)
+
+                            # Count GPUs and resources
+                            for node in nodes:
+                                capacity = node.get("status", {}).get("capacity", {})
+                                # GPU count
+                                gpu_key = "nvidia.com/gpu"
+                                if gpu_key in capacity:
+                                    cluster_info["totalGpus"] += int(capacity[gpu_key])
+                                # CPU cores
+                                cpu = capacity.get("cpu", "0")
+                                if cpu.endswith("m"):
+                                    cluster_info["totalCpus"] += int(cpu[:-1]) // 1000
+                                else:
+                                    cluster_info["totalCpus"] += int(cpu)
+                                # Memory
+                                mem = capacity.get("memory", "0")
+                                if mem.endswith("Ki"):
+                                    cluster_info["totalMemory"] += int(mem[:-2]) * 1024
+                                elif mem.endswith("Mi"):
+                                    cluster_info["totalMemory"] += int(mem[:-2]) * 1024 * 1024
+                                elif mem.endswith("Gi"):
+                                    cluster_info["totalMemory"] += int(mem[:-2]) * 1024 * 1024 * 1024
+                    except Exception as e:
+                        log("warn", "failed to get cluster status", error=str(e))
+
+                return self.send(200, cluster_info)
+            except Exception as e:
+                return self.send_error(500, f"集群状态查询失败: {e}")
+
+        # Dashboard APIs - GPU usage
+        if path == "/api/v2/devices/gpu-usage":
+            # 真实采样序列：与 /api/gpu/usage 同源（scripts/collect/gpu_sampler.py）。
+            import profiling_store
+
+            try:
+                rows = profiling_store.read_gpu_usage(DATA / "profiling.db", limit=100)
+                read_status = "ok"
+            except Exception as exc:  # noqa: BLE001
+                log("warn", "device gpu usage read failed", error=str(exc))
+                rows, read_status = [], "read_failed"
+
+            gpus = [
+                {
+                    "gpuId": row["gpu_id"],
+                    "gpuModel": row["gpu_model"],
+                    "timestamp": row["timestamp"],
+                    "utilization": row["utilization"],
+                    "memoryUsed": row["memory_used_gb"],
+                    "memoryTotal": row["memory_total_gb"],
+                    "temperature": row["temperature"],
+                    "power": row["power_w"],
+                    "source": row.get("source", "measured"),
+                }
+                for row in rows
+            ]
+            return self.send(
+                200,
+                {
+                    "gpus": gpus,
+                    "count": len(gpus),
+                    "status": read_status if gpus or read_status == "read_failed" else "no_samples_recorded",
+                    "sources": sorted({row.get("source", "measured") for row in rows}),
+                    "hasDemoData": any(row.get("source") == "demo" for row in rows),
+                },
+            )
+
+        # Dashboard APIs - training status
+        if path == "/api/v2/training/active":
+            try:
+                # Get active training jobs from GRPO runs
+                try:
+                    import grpo_orchestrator
+                    runs = grpo_orchestrator.get_all_runs()
+                    active_runs = [r for r in runs if r.status in ("running", "pending")]
+                except ImportError:
+                    # Fallback: return empty data if module not available
+                    runs = []
+                    active_runs = []
+
+                return self.send(
+                    200,
+                    {
+                        "activeJobs": len(active_runs),
+                        "completedJobs": len([r for r in runs if r.status == "completed"]),
+                        "failedJobs": len([r for r in runs if r.status == "failed"]),
+                    },
+                )
+            except Exception as e:
+                return self.send_error(500, f"训练状态查询失败: {e}")
+
+        # Dashboard APIs - revenue today
+        if path == "/api/v2/revenue/today":
+            try:
+                import cost_calculator
+                import profiling_store
+
+                calculator = cost_calculator.get_cost_calculator()
+                today = _handoff_night()
+
+                # 成本来自 cost_calculator 的真实卡时报告。
+                # Reports are newest first. Recalculating one pool must not double its cost.
+                latest = {}
+                for report in calculator.get_value_reports(night=today):
+                    latest.setdefault(report.pool_id, report)
+                reports = list(latest.values())
+                priced = bool(reports) and all(
+                    r.currency == "CNY" and r.coverage_percentage > 0 for r in reports
+                )
+                total_cost = sum(r.total_cost for r in reports) if priced else None
+                card_hours = (
+                    sum(r.card_hours for r in reports)
+                    if reports and all(r.card_hours is not None for r in reports) else None
+                )
+                request_count = (
+                    sum(r.request_count for r in reports)
+                    if reports and all(r.request_count is not None for r in reports) else None
+                )
+
+                # 收入与成本是两个不同口径：没有真实收入来源时必须为 null，
+                # 绝不能拿成本当收入，也不再按 65/35 假设拆分。
+                revenue_row = next(
+                    (
+                        row
+                        for row in profiling_store.read_revenue_series(DATA / "profiling.db")
+                        if row["date"] == today
+                    ),
+                    None,
+                )
+                measured_revenue = (
+                    revenue_row["total_revenue"]
+                    if revenue_row and revenue_row.get("source") == "measured"
+                    else None
+                )
+
+                return self.send(
+                    200,
+                    {
+                        "date": today,
+                        "totalCost": round(total_cost, 2) if total_cost is not None else None,
+                        "totalRevenue": (
+                            round(measured_revenue, 2) if measured_revenue is not None else None
+                        ),
+                        "inferenceRevenue": None,
+                        "trainingRevenue": None,
+                        "cardHours": round(card_hours, 2) if card_hours is not None else None,
+                        "apiCalls": request_count if reports else None,
+                        "details": [
+                            {
+                                "serviceType": r.pool_id,
+                                "callCount": r.request_count,
+                                "cardHours": r.card_hours,
+                                "cost": r.total_cost if r.currency == "CNY" and r.coverage_percentage > 0 else None,
+                            }
+                            for r in reports
+                        ],
+                        "source": "measured" if reports else "not_collected",
+                        "status": "ok" if reports else "no_cost_report_today",
+                        "note": (
+                            "收入缺少真实来源时为 null；成本来自卡时报告。"
+                            if measured_revenue is None
+                            else None
+                        ),
+                    },
+                )
+            except Exception as e:
+                return self.send_error(500, f"收益数据查询失败: {e}")
+
         # v2.1 Cost calculation API
         if path == "/api/v2/cost/reports":
             import cost_calculator
-            from urllib.parse import parse_qs, urlsplit
             try:
                 calculator = cost_calculator.get_cost_calculator()
 
@@ -3475,7 +4385,6 @@ class Handler(BaseHTTPRequestHandler):
         # v2.1 Video workflow API
         if path == "/api/v2/video/jobs":
             import video_workflow
-            from urllib.parse import parse_qs, urlsplit
             try:
                 manager = video_workflow.get_video_workflow_manager()
 
@@ -3493,7 +4402,6 @@ class Handler(BaseHTTPRequestHandler):
         # v2.1 Policy evaluation API
         if path == "/api/v2/policies/evaluations":
             import policy_evaluator
-            from urllib.parse import parse_qs, urlsplit
             try:
                 evaluator = policy_evaluator.get_policy_evaluator()
 
@@ -3509,7 +4417,6 @@ class Handler(BaseHTTPRequestHandler):
         # v2.1 Shadow mode API
         if path == "/api/v2/shadow/sessions":
             import shadow_mode
-            from urllib.parse import parse_qs, urlsplit
             try:
                 shadow = shadow_mode.get_shadow_mode()
 
@@ -3522,10 +4429,49 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self.send_error(500, f"影子会话查询失败: {e}")
 
+        # P4-7 分歧报告：影子决策 vs 实际决策
+        shadow_report_match = re.fullmatch(
+            r"/api/v2/shadow/sessions/([A-Za-z0-9-]+)/divergence-report", path
+        )
+        if shadow_report_match:
+            import shadow_scheduler
+
+            session_id = shadow_report_match.group(1)
+            try:
+                scheduler = shadow_scheduler.get_shadow_scheduler()
+                report = scheduler.report(session_id)
+                return self.send(200, report)
+            except ValueError as e:
+                return self.send_error(404, str(e))
+            except Exception as e:
+                return self.send_error(500, f"分歧报告生成失败: {e}")
+
+        shadow_decisions_match = re.fullmatch(
+            r"/api/v2/shadow/sessions/([A-Za-z0-9-]+)/decisions", path
+        )
+        if shadow_decisions_match:
+            import shadow_scheduler
+
+            session_id = shadow_decisions_match.group(1)
+            try:
+                query = parse_qs(urlsplit(self.path).query)
+                limit = int(query.get("limit", ["200"])[0])
+                scheduler = shadow_scheduler.get_shadow_scheduler()
+                decisions = scheduler.shadow.get_decisions(session_id, limit=limit)
+                return self.send(
+                    200,
+                    {
+                        "decisions": [d.to_dict() for d in decisions],
+                        "count": len(decisions),
+                        "executed": False,
+                    },
+                )
+            except Exception as e:
+                return self.send_error(500, f"影子决策查询失败: {e}")
+
         # v2.1 Version management API
         if path == "/api/v2/versions/models":
             import version_manager
-            from urllib.parse import parse_qs, urlsplit
             try:
                 manager = version_manager.get_version_manager()
 
@@ -3552,7 +4498,6 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/v2/monitoring/alerts":
             import monitoring_alerts
-            from urllib.parse import parse_qs, urlsplit
             try:
                 monitoring = monitoring_alerts.get_monitoring_alerts()
 
@@ -3591,7 +4536,6 @@ class Handler(BaseHTTPRequestHandler):
         # Event store APIs (v2.0 B02)
         if path == "/api/v2/events":
             import event_store
-            from urllib.parse import parse_qs
 
             store = event_store.get_event_store(DATA / "events.db")
 
@@ -3638,7 +4582,6 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/v2/operations":
             import event_store
-            from urllib.parse import parse_qs
 
             store = event_store.get_event_store(DATA / "events.db")
 
@@ -3689,6 +4632,32 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_error(500, f"池状态查询失败: {e}")
 
         # Device telemetry APIs (v2.0 B04)
+        # P5-6 节点级 GPU Agent
+        if path == "/api/v2/nodes/gpu-agent/summary":
+            import node_gpu_agent
+
+            agent = node_gpu_agent.NodeGpuAgent(DATA / "node_gpu_agent.db")
+            try:
+                return self.send(
+                    200,
+                    {
+                        "summary": agent.summary(),
+                        "reports": agent.latest_per_gpu(),
+                    },
+                )
+            except Exception as e:
+                return self.send_error(500, f"节点 GPU 汇总失败: {e}")
+
+        if path == "/api/v2/nodes/gpu-agent/reclaim-candidates":
+            import node_gpu_agent
+
+            agent = node_gpu_agent.NodeGpuAgent(DATA / "node_gpu_agent.db")
+            try:
+                candidates = agent.reclaim_candidates()
+                return self.send(200, {"candidates": candidates, "count": len(candidates)})
+            except Exception as e:
+                return self.send_error(500, f"可回收容量查询失败: {e}")
+
         if path == "/api/v2/devices":
             import device_telemetry
 
@@ -3777,7 +4746,6 @@ class Handler(BaseHTTPRequestHandler):
             trigger = unified_trigger.get_unified_trigger(DATA / "triggers.db")
 
             try:
-                from urllib.parse import parse_qs
                 query = parse_qs(urlsplit(self.path).query)
                 pool_id = query.get("poolId", [None])[0]
 
@@ -3797,7 +4765,6 @@ class Handler(BaseHTTPRequestHandler):
             trigger = unified_trigger.get_unified_trigger(DATA / "triggers.db")
 
             try:
-                from urllib.parse import parse_qs
                 query = parse_qs(urlsplit(self.path).query)
                 pool_id = query.get("poolId", [None])[0]
 
@@ -3818,7 +4785,6 @@ class Handler(BaseHTTPRequestHandler):
             metrics = throughput_metrics.get_throughput_metrics(DATA / "throughput.db")
 
             try:
-                from urllib.parse import parse_qs
                 query = parse_qs(urlsplit(self.path).query)
                 pool_id = query.get("poolId", [None])[0]
                 model = query.get("model", [None])[0]
@@ -3841,7 +4807,6 @@ class Handler(BaseHTTPRequestHandler):
             metrics = throughput_metrics.get_throughput_metrics(DATA / "throughput.db")
 
             try:
-                from urllib.parse import parse_qs
                 query = parse_qs(urlsplit(self.path).query)
                 run_id = query.get("runId", [None])[0]
                 is_legacy = query.get("isLegacy", [None])[0]
@@ -3866,7 +4831,6 @@ class Handler(BaseHTTPRequestHandler):
             profiler = device_profiling.get_device_profiler(DATA / "profiling.db")
 
             try:
-                from urllib.parse import parse_qs
                 query = parse_qs(urlsplit(self.path).query)
                 vendor = query.get("vendor", [None])[0]
 
@@ -3881,7 +4845,6 @@ class Handler(BaseHTTPRequestHandler):
             profiler = device_profiling.get_device_profiler(DATA / "profiling.db")
 
             try:
-                from urllib.parse import parse_qs
                 query = parse_qs(urlsplit(self.path).query)
                 model = query.get("model", [None])[0]
                 device_model = query.get("deviceModel", [None])[0]
@@ -3906,7 +4869,6 @@ class Handler(BaseHTTPRequestHandler):
             queue = persistent_queue.get_persistent_queue(DATA / "queue.db")
 
             try:
-                from urllib.parse import parse_qs
                 query = parse_qs(urlsplit(self.path).query)
                 tenant = query.get("tenant", [None])[0]
                 pool_id = query.get("poolId", [None])[0]
@@ -3929,7 +4891,6 @@ class Handler(BaseHTTPRequestHandler):
             queue = persistent_queue.get_persistent_queue(DATA / "queue.db")
 
             try:
-                from urllib.parse import parse_qs
                 query = parse_qs(urlsplit(self.path).query)
                 pool_id = query.get("poolId", [None])[0]
 
@@ -3945,7 +4906,6 @@ class Handler(BaseHTTPRequestHandler):
             replay = historical_replay.get_historical_replay(DATA / "replay.db")
 
             try:
-                from urllib.parse import parse_qs
                 query = parse_qs(urlsplit(self.path).query)
                 limit = int(query.get("limit", ["50"])[0])
 
@@ -3975,7 +4935,6 @@ class Handler(BaseHTTPRequestHandler):
             replay = historical_replay.get_historical_replay(DATA / "replay.db")
 
             try:
-                from urllib.parse import parse_qs
                 query = parse_qs(urlsplit(self.path).query)
                 session_id = query.get("sessionId", [None])[0]
 
@@ -3989,6 +4948,23 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self.send_error(500, f"分歧报告查询失败: {e}")
 
+        # P4-6 真回放：返回该会话最近一次模拟结果
+        replay_sim_match = re.fullmatch(
+            r"/api/v2/replay/sessions/([a-zA-Z0-9-]+)/simulation", path
+        )
+        if replay_sim_match:
+            import historical_replay
+
+            replay = historical_replay.get_historical_replay(DATA / "replay.db")
+            session_id = replay_sim_match.group(1)
+            try:
+                simulation = replay.get_simulation(session_id)
+                if simulation is None:
+                    return self.send_error(404, "该会话尚无模拟结果")
+                return self.send(200, simulation)
+            except Exception as e:
+                return self.send_error(500, f"回放模拟结果查询失败: {e}")
+
         # Training checkpoint APIs (v2.0 B12) - GET methods
         if path == "/api/v2/training/sessions":
             import training_checkpoint
@@ -3996,7 +4972,6 @@ class Handler(BaseHTTPRequestHandler):
             ckpt = training_checkpoint.get_training_checkpoint(DATA / "checkpoints.db")
 
             try:
-                from urllib.parse import parse_qs
                 query = parse_qs(urlsplit(self.path).query)
                 status = query.get("status", [None])[0]
                 limit = int(query.get("limit", ["50"])[0])
@@ -4027,7 +5002,6 @@ class Handler(BaseHTTPRequestHandler):
             ckpt = training_checkpoint.get_training_checkpoint(DATA / "checkpoints.db")
 
             try:
-                from urllib.parse import parse_qs
                 query = parse_qs(urlsplit(self.path).query)
                 session_id = query.get("sessionId", [None])[0]
 
@@ -4047,7 +5021,6 @@ class Handler(BaseHTTPRequestHandler):
             ckpt = training_checkpoint.get_training_checkpoint(DATA / "checkpoints.db")
 
             try:
-                from urllib.parse import parse_qs
                 query = parse_qs(urlsplit(self.path).query)
                 session_id = query.get("sessionId", [None])[0]
 
@@ -4068,7 +5041,6 @@ class Handler(BaseHTTPRequestHandler):
             traj = grpo_trajectory.get_grpo_trajectory(DATA / "grpo.db")
 
             try:
-                from urllib.parse import parse_qs
                 query = parse_qs(urlsplit(self.path).query)
                 limit = int(query.get("limit", ["50"])[0])
 
@@ -4098,7 +5070,6 @@ class Handler(BaseHTTPRequestHandler):
             traj = grpo_trajectory.get_grpo_trajectory(DATA / "grpo.db")
 
             try:
-                from urllib.parse import parse_qs
                 query = parse_qs(urlsplit(self.path).query)
                 run_id = query.get("runId", [None])[0]
 
@@ -4112,6 +5083,39 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self.send_error(500, f"轨迹查询失败: {e}")
 
+        # P5-2 三模式实验：按 run 汇总（只汇总实测指标）
+        if path == "/api/v2/grpo/modes/summary":
+            import grpo_mode_experiment
+
+            exp = grpo_mode_experiment.get_mode_experiment(DATA / "grpo_modes.db")
+            try:
+                query = parse_qs(urlsplit(self.path).query)
+                run_id = query.get("runId", [None])[0]
+                if not run_id:
+                    raise ValueError("runId 参数必填")
+                return self.send(200, exp.summarize_run(run_id))
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"三模式汇总失败: {e}")
+
+        # P5-3: 采样/训练/推理版本一致性审计
+        if path == "/api/v2/grpo/version-consistency":
+            import grpo_trajectory
+
+            traj = grpo_trajectory.get_grpo_trajectory(DATA / "grpo.db")
+
+            try:
+                query = parse_qs(urlsplit(self.path).query)
+                run_id = query.get("runId", [None])[0]
+                if not run_id:
+                    raise ValueError("runId 参数必填")
+                return self.send(200, traj.version_consistency_report(run_id))
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"版本一致性审计失败: {e}")
+
         # Memory profiling APIs (v2.0 B14) - GET methods
         if path == "/api/v2/memory/experiments":
             import memory_profiling
@@ -4119,7 +5123,6 @@ class Handler(BaseHTTPRequestHandler):
             profiler = memory_profiling.get_memory_profiler(DATA / "memory.db")
 
             try:
-                from urllib.parse import parse_qs
                 query = parse_qs(urlsplit(self.path).query)
                 limit = int(query.get("limit", ["50"])[0])
 
@@ -4149,7 +5152,6 @@ class Handler(BaseHTTPRequestHandler):
             profiler = memory_profiling.get_memory_profiler(DATA / "memory.db")
 
             try:
-                from urllib.parse import parse_qs
                 query = parse_qs(urlsplit(self.path).query)
                 profile_id = query.get("profileId", [None])[0]
                 limit = int(query.get("limit", ["1000"])[0])
@@ -4171,7 +5173,6 @@ class Handler(BaseHTTPRequestHandler):
             rehearsal = go_live_rehearsal.get_go_live_rehearsal(DATA / "rehearsal.db")
 
             try:
-                from urllib.parse import parse_qs
                 query = parse_qs(urlsplit(self.path).query)
                 limit = int(query.get("limit", ["50"])[0])
 
@@ -4201,7 +5202,6 @@ class Handler(BaseHTTPRequestHandler):
             rehearsal = go_live_rehearsal.get_go_live_rehearsal(DATA / "rehearsal.db")
 
             try:
-                from urllib.parse import parse_qs
                 query = parse_qs(urlsplit(self.path).query)
                 plan_id = query.get("planId", [None])[0]
 
@@ -4221,7 +5221,6 @@ class Handler(BaseHTTPRequestHandler):
             rehearsal = go_live_rehearsal.get_go_live_rehearsal(DATA / "rehearsal.db")
 
             try:
-                from urllib.parse import parse_qs
                 query = parse_qs(urlsplit(self.path).query)
                 plan_id = query.get("planId", [None])[0]
 
@@ -4242,7 +5241,6 @@ class Handler(BaseHTTPRequestHandler):
             verifier = nightly_verification.get_nightly_verification(DATA / "nightly.db")
 
             try:
-                from urllib.parse import parse_qs
                 query = parse_qs(urlsplit(self.path).query)
                 pool_id = query.get("poolId", [None])[0]
                 limit = int(query.get("limit", ["30"])[0])
@@ -4356,6 +5354,233 @@ class Handler(BaseHTTPRequestHandler):
             history.reverse()  # list_benchmarks() is created_at asc; newest first as before
             page, page_size = self.page()
             return self.send(200, self.paginate(history, page, page_size))
+        if path == "/api/benchmark/results":
+            # 引擎对比 / 同卡分卡对照。
+            # 契约：只返回数据库中已记录的行；没有记录时返回空结构 + status，
+            # 绝不返回兜底数字（历史实现会在库缺失时返回硬编码的 180 RPS / 38ms）。
+            import profiling_store
+
+            db_path = DATA / "profiling.db"
+            try:
+                engines = profiling_store.read_engine_comparison(db_path)
+                cards = profiling_store.read_card_comparison(db_path)
+                read_status = "ok"
+            except Exception as exc:  # noqa: BLE001 - 读取失败必须与"无记录"区分
+                log("warn", "benchmark results read failed", error=str(exc))
+                engines, cards, read_status = [], [], "read_failed"
+
+            rows = engines + cards
+            sources = sorted({row.get("source", "measured") for row in rows})
+            results = {
+                "engine_comparison": {
+                    row["engine_name"].lower().replace(" ", "_").replace("-", ""): {
+                        "name": row["engine_name"],
+                        "throughput": row["throughput"],
+                        "avgLatency": row["avg_latency"],
+                        "p95Latency": row["p95_latency"],
+                        "p99Latency": row["p99_latency"],
+                        "memory": row["memory_gb"],
+                        "value": row["cost_value"],
+                        "rating": row["rating"],
+                        "testDate": row["test_date"],
+                        "model": row["model_name"],
+                        "device": row["gpu_model"],
+                        "source": row.get("source", "measured"),
+                    }
+                    for row in engines
+                },
+                "card_comparison": {
+                    (
+                        "same_card"
+                        if ("同卡" in row["mode"] or "same" in row["mode"].lower())
+                        else "diff_card"
+                    ): {
+                        "name": row["mode"],
+                        "gpuCount": row["gpu_count"],
+                        "throughput": row["throughput"],
+                        "avgLatency": row["avg_latency"],
+                        "p95Latency": row["p95_latency"],
+                        "memory": row["memory_gb"],
+                        "power": row["power_w"],
+                        "costEfficiency": row["cost_efficiency"],
+                        "testDate": row["test_date"],
+                        "model": row["model_name"],
+                        "device": row["gpu_model"],
+                        "source": row.get("source", "measured"),
+                    }
+                    for row in cards
+                },
+                "test_summary": (
+                    {"recordCount": len(rows), "sources": sources} if rows else None
+                ),
+                "status": read_status if rows or read_status == "read_failed" else "no_benchmark_recorded",
+                "sources": sources,
+                "hasDemoData": "demo" in sources,
+            }
+            return self.send(200, results)
+        if path == "/api/revenue/data":
+            # 收益/成本序列：只返回已记录的行，缺失字段保持 null。
+            import profiling_store
+
+            db_path = DATA / "profiling.db"
+            try:
+                rows = profiling_store.read_revenue_series(db_path)
+                read_status = "ok"
+            except Exception as exc:  # noqa: BLE001
+                log("warn", "revenue series read failed", error=str(exc))
+                rows, read_status = [], "read_failed"
+
+            results = {
+                "revenue_data": [
+                    {
+                        "date": row["date"],
+                        "totalRevenue": row["total_revenue"],
+                        "inferenceRevenue": row["inference_revenue"],
+                        "trainingRevenue": row["training_revenue"],
+                        "totalCost": row["total_cost"],
+                        "gpuCost": row["gpu_cost"],
+                        "storageCost": row["storage_cost"],
+                        "networkCost": row["network_cost"],
+                        "profit": row["profit"],
+                        "gpuHours": row["gpu_hours"],
+                        "requestsCount": row["requests_count"],
+                        "source": row.get("source", "measured"),
+                    }
+                    for row in rows
+                ],
+                "status": read_status if rows or read_status == "read_failed" else "no_data_recorded",
+                "sources": sorted({row.get("source", "measured") for row in rows}),
+                "hasDemoData": any(row.get("source") == "demo" for row in rows),
+            }
+            return self.send(200, results)
+        if path == "/api/gpu/usage":
+            # GPU 使用序列：来自真实采样器（scripts/collect/gpu_sampler.py）。
+            import profiling_store
+
+            db_path = DATA / "profiling.db"
+            try:
+                rows = profiling_store.read_gpu_usage(db_path, limit=100)
+                read_status = "ok"
+            except Exception as exc:  # noqa: BLE001
+                log("warn", "gpu usage read failed", error=str(exc))
+                rows, read_status = [], "read_failed"
+
+            results = {
+                "gpu_usage": [
+                    {
+                        "timestamp": row["timestamp"],
+                        "gpuId": row["gpu_id"],
+                        "gpuModel": row["gpu_model"],
+                        "utilization": row["utilization"],
+                        "memoryUsedGb": row["memory_used_gb"],
+                        "memoryTotalGb": row["memory_total_gb"],
+                        "temperature": row["temperature"],
+                        "powerW": row["power_w"],
+                        "source": row.get("source", "measured"),
+                    }
+                    for row in rows
+                ],
+                "status": read_status if rows or read_status == "read_failed" else "no_samples_recorded",
+                "sources": sorted({row.get("source", "measured") for row in rows}),
+                "hasDemoData": any(row.get("source") == "demo" for row in rows),
+            }
+            return self.send(200, results)
+        if path == "/api/training/jobs":
+            # 训练任务列表：只返回已记录的行。
+            import profiling_store
+
+            db_path = DATA / "profiling.db"
+            try:
+                rows = profiling_store.read_training_jobs(db_path)
+                read_status = "ok"
+            except Exception as exc:  # noqa: BLE001
+                log("warn", "training jobs read failed", error=str(exc))
+                rows, read_status = [], "read_failed"
+
+            results = {
+                "training_jobs": [
+                    {
+                        "jobName": row["job_name"],
+                        "status": row["status"],
+                        "progress": row["progress"],
+                        "currentStep": row["current_step"],
+                        "totalSteps": row["total_steps"],
+                        "loss": row["loss"],
+                        "reward": row["reward"],
+                        "entropy": row["entropy"],
+                        "learningRate": row["learning_rate"],
+                        "startTime": row["start_time"],
+                        "endTime": row["end_time"],
+                        "modelName": row["model_name"],
+                        "baseModel": row["base_model"],
+                        "source": row.get("source", "measured"),
+                    }
+                    for row in rows
+                ],
+                "status": read_status if rows or read_status == "read_failed" else "no_jobs_recorded",
+                "sources": sorted({row.get("source", "measured") for row in rows}),
+                "hasDemoData": any(row.get("source") == "demo" for row in rows),
+            }
+            return self.send(200, results)
+        if path == "/api/v2/data-sources":
+            # 数据可信度审计：每张表按 source 统计行数，并把外部数据源状态摊开。
+            import profiling_store
+
+            try:
+                counts = profiling_store.count_by_source(DATA / "profiling.db")
+            except Exception as exc:  # noqa: BLE001
+                return self.send_error(500, f"数据可信度查询失败: {exc}")
+
+            upstream = {}
+            # GPU 采样器：device_sampler.db 的最新采样时间。
+            sampler_db = DATA / "device_sampler.db"
+            if sampler_db.exists():
+                try:
+                    import sqlite3
+
+                    with sqlite3.connect(str(sampler_db)) as conn:
+                        row = conn.execute("SELECT MAX(sample_at) FROM device_samples").fetchone()
+                    upstream["gpuSampler"] = {
+                        "status": "ok" if row and row[0] else "no_samples",
+                        "latestSampleAt": row[0] if row else None,
+                    }
+                except sqlite3.Error as exc:
+                    upstream["gpuSampler"] = {"status": "read_failed", "error": str(exc)}
+            else:
+                upstream["gpuSampler"] = {"status": "not_deployed"}
+
+            # 业务侧采集：service_metrics 最新时间与来源端点。
+            try:
+                metrics = profiling_store.read_service_metrics(DATA / "profiling.db", limit=1)
+            except Exception as exc:  # noqa: BLE001
+                metrics, upstream["businessSampler"] = [], {"status": "read_failed", "error": str(exc)}
+            if "businessSampler" not in upstream:
+                upstream["businessSampler"] = (
+                    {
+                        "status": "ok",
+                        "latestSampleAt": metrics[0]["measured_at"],
+                        "endpoint": metrics[0].get("endpoint"),
+                        "workload": metrics[0].get("workload"),
+                    }
+                    if metrics
+                    else {"status": "no_samples", "message": "未接入业务侧指标源"}
+                )
+
+            # 独占部署基线：card_comparison 中 mode 前缀。
+            try:
+                import sqlite3
+
+                with sqlite3.connect(str(DATA / "profiling.db")) as conn:
+                    rows = conn.execute(
+                        "SELECT mode, source, COUNT(*) FROM card_comparison GROUP BY mode, source"
+                    ).fetchall()
+                upstream["baseline"] = [
+                    {"mode": row[0], "source": row[1], "rows": row[2]} for row in rows
+                ] or [{"status": "no_baseline_measured"}]
+            except sqlite3.Error as exc:
+                upstream["baseline"] = [{"status": "read_failed", "error": str(exc)}]
+
+            return self.send(200, {"tables": counts, "upstream": upstream, "status": "ok"})
         if path == "/api/model-services":
             return self.model_services_list()
         if path == "/models":
@@ -4418,6 +5643,18 @@ class Handler(BaseHTTPRequestHandler):
                 Path(__file__).with_name("monitoring.html").read_bytes(),
                 "text/html; charset=utf-8",
             )
+        if path == "/alerts":
+            return self.send(
+                200,
+                Path(__file__).with_name("alerts.html").read_bytes(),
+                "text/html; charset=utf-8",
+            )
+        if path == "/audit-log":
+            return self.send(
+                200,
+                Path(__file__).with_name("audit-log.html").read_bytes(),
+                "text/html; charset=utf-8",
+            )
         if path == "/nodes":
             return self.send(
                 200,
@@ -4430,6 +5667,94 @@ class Handler(BaseHTTPRequestHandler):
                 (Path(__file__).with_name("static") / "model-chain.html").read_bytes(),
                 "text/html; charset=utf-8",
             )
+        # 新增页面路由 - 算力总览模块
+        if path == "/cluster-resources":
+            return self.send(200, Path(__file__).with_name("cluster-resources.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/gpu-monitor":
+            return self.send(200, Path(__file__).with_name("gpu-monitor.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/revenue":
+            return self.send(200, Path(__file__).with_name("revenue.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/cluster-access":
+            return self.send(200, Path(__file__).with_name("cluster-access.html").read_bytes(), "text/html; charset=utf-8")
+        # 异构算力中心模块
+        if path == "/devices-nodes":
+            return self.send(200, Path(__file__).with_name("devices-nodes.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/gpu-topology":
+            return self.send(200, Path(__file__).with_name("gpu-topology.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/device-compatibility":
+            return self.send(200, Path(__file__).with_name("device-compatibility.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/performance-profiles":
+            return self.send(200, Path(__file__).with_name("performance-profiles.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/perf-profile":
+            return self.send(200, Path(__file__).with_name("perf-profile.html").read_bytes(), "text/html; charset=utf-8")
+        # 模型服务模块
+        if path == "/model-list":
+            return self.send(200, Path(__file__).with_name("model-list.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/model-deploy":
+            return self.send(200, Path(__file__).with_name("model-deploy.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/model-inference":
+            return self.send(200, Path(__file__).with_name("model-inference.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/model-monitor":
+            return self.send(200, Path(__file__).with_name("model-monitor.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/model-versions":
+            return self.send(200, Path(__file__).with_name("model-versions.html").read_bytes(), "text/html; charset=utf-8")
+        # 训练中心模块
+        if path == "/training-jobs":
+            return self.send(200, Path(__file__).with_name("training-jobs.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/training-monitor":
+            return self.send(200, Path(__file__).with_name("training-monitor.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/training-log":
+            return self.send(200, Path(__file__).with_name("training-log.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/training-evaluation":
+            return self.send(200, Path(__file__).with_name("training-evaluation.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/training-models":
+            return self.send(200, Path(__file__).with_name("training-models.html").read_bytes(), "text/html; charset=utf-8")
+        # 智能调度中心模块
+        if path == "/tidal-scheduler":
+            return self.send(200, Path(__file__).with_name("tidal-scheduler.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/tidal-policies":
+            return self.send(200, Path(__file__).with_name("tidal-policies.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/tidal-handoff":
+            return self.send(200, Path(__file__).with_name("tidal-handoff.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/tidal-monitoring":
+            return self.send(200, Path(__file__).with_name("tidal-monitoring.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/tidal-rollback":
+            return self.send(200, Path(__file__).with_name("tidal-rollback.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/tidal-events":
+            return self.send(200, Path(__file__).with_name("tidal-events.html").read_bytes(), "text/html; charset=utf-8")
+        # 性能实验室模块
+        if path == "/benchmark-config":
+            return self.send(200, Path(__file__).with_name("benchmark-config.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/benchmark-jobs":
+            return self.send(200, Path(__file__).with_name("benchmark-jobs.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/benchmark-results":
+            return self.send(200, Path(__file__).with_name("benchmark-results.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/benchmark-comparison":
+            return self.send(200, Path(__file__).with_name("benchmark-comparison.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/benchmark-engine-comparison":
+            return self.send(200, Path(__file__).with_name("benchmark-engine-comparison.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/benchmark-card-comparison":
+            return self.send(200, Path(__file__).with_name("benchmark-card-comparison.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/benchmark-report":
+            return self.send(200, Path(__file__).with_name("benchmark-report.html").read_bytes(), "text/html; charset=utf-8")
+        # 成本与收益模块
+        if path == "/revenue-overview":
+            return self.send(200, Path(__file__).with_name("revenue-overview.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/revenue-trend":
+            return self.send(200, Path(__file__).with_name("revenue-trend.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/revenue-cost":
+            return self.send(200, Path(__file__).with_name("revenue-cost.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/revenue-report":
+            return self.send(200, Path(__file__).with_name("revenue-report.html").read_bytes(), "text/html; charset=utf-8")
+        # 运维中心模块
+        if path == "/system-monitor":
+            return self.send(200, Path(__file__).with_name("system-monitor.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/alert-rules":
+            return self.send(200, Path(__file__).with_name("alert-rules.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/audit-log":
+            return self.send(200, Path(__file__).with_name("audit-log.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/system-settings":
+            return self.send(200, Path(__file__).with_name("system-settings.html").read_bytes(), "text/html; charset=utf-8")
         if path == "/":
             return self.send(
                 200,
@@ -4505,15 +5830,18 @@ class Handler(BaseHTTPRequestHandler):
                 "text/html; charset=utf-8",
             )
         if path == "/inference":
-            data = (Path(__file__).with_name("static") / "inference.html").read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
-            self.send_header("Pragma", "no-cache")
-            self.send_header("Expires", "0")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+            # Routed through send() so the shared nav is injected like every
+            # other page; this handler used to write the socket directly and
+            # therefore shipped the page without navigation.
+            return self.send(
+                200,
+                (Path(__file__).with_name("static") / "inference.html").read_bytes(),
+                "text/html; charset=utf-8",
+                headers={
+                    "Pragma": "no-cache",
+                    "Expires": "0",
+                },
+            )
         if path == "/trace":
             return self.send(
                 200,
@@ -4654,7 +5982,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(502, str(error))
 
     def model_services_list(self):
-        """List deployments wrapped in the pagination envelope."""
+        """List deployments wrapped in the pagination envelope.
+
+        只从 Kubernetes 读取。历史实现在集群不可用时会回退到
+        ``console/data/model_services.db``（seed_model_data.py 造的假服务，
+        还会显示 status=running），已移除——集群不可用时如实返回 503。
+        """
         from model_service import LABEL, cluster_service, service_matches_deployment
 
         if not CLUSTER:
@@ -5371,6 +6704,101 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(403, "仅限本机控制台提交", _audit=path)
         if path == "/api/cluster/config":
             return self.cluster_config_post()
+        if path == "/api/v2/scheduling/debounce":
+            import switch_debounce
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 4096:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+                config = switch_debounce.DebounceConfig(
+                    low_threshold=float(body.get("lowThreshold", 0.30)),
+                    high_threshold=float(body.get("highThreshold", 0.75)),
+                    confirm_windows=int(body.get("confirmWindows", 3)),
+                    max_observation_age_seconds=float(
+                        body.get("maxObservationAgeSeconds", 180)
+                    ),
+                )
+                debouncer = switch_debounce.SwitchDebouncer(
+                    config, DATA / "switch_debounce.db"
+                )
+                sampled_at = body.get("sampledAt")
+                result = debouncer.observe(
+                    pool_id=body.get("poolId", "default"),
+                    utilization=body.get("utilization"),
+                    sampled_at=datetime.fromisoformat(sampled_at.replace("Z", "+00:00"))
+                    if sampled_at
+                    else None,
+                    current_workload=body.get("currentWorkload", "text"),
+                    queue_length=body.get("queueLength"),
+                    switch_cost_seconds=body.get(
+                        "switchCostSeconds",
+                        switch_debounce.switch_cost_seconds(DATA / "handoff_executor.db"),
+                    ),
+                )
+                return self.send(200, result, _audit=path)
+            except ValueError as e:
+                return self.send_error(400, f"参数错误: {e}")
+            except Exception as e:  # noqa: BLE001
+                return self.send_error(500, f"防抖评估失败: {e}")
+
+        if path == "/api/v2/scheduling/replay":
+            import replay_engine
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 65536:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+
+                jobs = [
+                    replay_engine.VideoJob(
+                        job_id=str(item.get("jobId") or f"job-{i}"),
+                        arrival_seconds=float(item.get("arrivalSeconds", 0)),
+                        duration_seconds=float(item["durationSeconds"]),
+                    )
+                    for i, item in enumerate(body.get("videoJobs") or [])
+                ]
+                text_demand = [float(v) for v in (body.get("textDemand") or [])]
+
+                switch_cost = body.get("switchCostSeconds")
+                if switch_cost is None:
+                    import switch_debounce
+
+                    switch_cost = switch_debounce.switch_cost_seconds(
+                        DATA / "handoff_executor.db"
+                    )
+                if switch_cost is None:
+                    return self.send(
+                        409,
+                        {
+                            "status": "no_switch_cost",
+                            "message": "没有实测切换成本（已完成交接的阶段耗时），拒绝模拟",
+                        },
+                    )
+
+                config = replay_engine.ReplayConfig(
+                    switch_cost_seconds=float(switch_cost),
+                    card_hour_rate=body.get("cardHourRate"),
+                )
+                text_hours = [int(h) for h in (body.get("textHours") or list(range(24)))]
+                video_hours = [int(h) for h in (body.get("videoHours") or [])]
+                policies = {
+                    "fixed_window": replay_engine.fixed_window_policy(text_hours, video_hours),
+                    "load_watermark": replay_engine.threshold_policy(
+                        float(body.get("lowThreshold", 0.30)),
+                        float(body.get("highThreshold", 0.75)),
+                        text_demand or [0.0],
+                    ),
+                }
+                result = replay_engine.compare_policies(jobs, text_demand, policies, config)
+                return self.send(200, result, _audit=path)
+            except ValueError as e:
+                return self.send_error(400, f"参数错误: {e}")
+            except Exception as e:  # noqa: BLE001
+                return self.send_error(500, f"回放失败: {e}")
+
         if path == "/api/cluster/verl-jobs":
             return self.submit_verl()
         verl_stop = re.fullmatch(r"/api/cluster/verl-jobs/([^/]+)/stop", path)
@@ -5559,13 +6987,17 @@ class Handler(BaseHTTPRequestHandler):
                     )
 
                 # 兼容字段：允许旧字段直接提交（sourceUid/targetUid/policyHash）。
-                source_uid = body.get("sourceUid") or f"src-{pool_id}"
-                target_uid = body.get("targetUid") or f"tgt-{pool_id}"
+                # 缺省时必须推导真实 Deployment 名称——执行器按 uid 找 Deployment，
+                # 历史的 "src-<pool>" 占位名会让 PREFLIGHT 直接失败。
+                default_source, default_target = _handoff_deployments(target)
+                source_uid = body.get("sourceUid") or default_source
+                target_uid = body.get("targetUid") or default_target
                 policy_hash = body.get("policyHash") or f"sha256:{policy.revision}"
-                night = body.get("night") or datetime.now().strftime("%Y-%m-%d")
-                deadline = expires_at or body.get("deadline") or (
-                    datetime.now() + timedelta(hours=2)
-                ).isoformat() + "Z"
+                night = body.get("night") or _handoff_night()
+                # deadline 参与幂等键比对，缺省时必须稳定，否则同键重试会被判 KEY_REUSED。
+                deadline = _handoff_deadline(
+                    night, expires_at or body.get("deadline")
+                )
 
                 request_id = f"req-{uuid.uuid4().hex[:12]}"
 
@@ -5588,6 +7020,7 @@ class Handler(BaseHTTPRequestHandler):
                 )
 
                 status_url = f"/api/v2/handoffs/{operation.operation_id}"
+                run_url = f"/api/v2/handoffs/{operation.operation_id}/run"
                 # 终态重放 200（同键重试返回已存在操作）。
                 if operation.phase in (
                     handoff_executor.HandoffPhase.SUCCEEDED,
@@ -5603,9 +7036,24 @@ class Handler(BaseHTTPRequestHandler):
                             "poolId": operation.pool_id,
                             "requestId": operation.request_id or request_id,
                             "statusUrl": status_url,
+                            "runUrl": run_url,
                         },
                         headers={"Location": status_url},
                     )
+                # 受理型写入：只落意图，不改副本数。真正执行由 HandoffDriver 负责，
+                # 由 POST /api/v2/handoffs/{id}/run 或 body.run=true 触发。
+                execution = "not_started"
+                if body.get("run", False):
+                    if not _handoff_execution_enabled():
+                        return self._handoff_error(
+                            403,
+                            "EXECUTION_DISABLED",
+                            "意图已受理，但执行未启用：设置 TRAININFER_HANDOFF_EXECUTION=1 后"
+                            f"再调用 POST /api/v2/handoffs/{operation.operation_id}/run",
+                            retryable=False,
+                        )
+                    _run_handoff_async(operation.operation_id)
+                    execution = "started"
                 return self.send(
                     202,
                     {
@@ -5614,6 +7062,8 @@ class Handler(BaseHTTPRequestHandler):
                         "poolId": operation.pool_id,
                         "requestId": operation.request_id or request_id,
                         "statusUrl": status_url,
+                        "runUrl": run_url,
+                        "execution": execution,
                     },
                     headers={"Location": status_url},
                 )
@@ -5635,6 +7085,67 @@ class Handler(BaseHTTPRequestHandler):
                 return self._handoff_error(400, "BAD_REQUEST", str(e), retryable=False)
             except Exception as e:
                 return self.send_error(500, f"交接操作创建失败: {e}")
+
+        # 统一执行入口：POST /api/v2/handoffs/{id}/run
+        # 受理（POST /api/v2/handoffs）与执行（/run）分离：受理只落意图，
+        # 这里才真正驱动 PREFLIGHT -> ... -> SUCCEEDED，并在后台线程里跑，
+        # 请求立即返回 202，状态通过 statusUrl 轮询。
+        handoff_run_match = re.fullmatch(r"/api/v2/handoffs/([a-z0-9-]+)/run", path)
+        if handoff_run_match:
+            import handoff_executor
+
+            operation_id = handoff_run_match.group(1)
+            try:
+                if not _handoff_execution_enabled():
+                    return self._handoff_error(
+                        403,
+                        "EXECUTION_DISABLED",
+                        "交接执行未启用：设置 TRAININFER_HANDOFF_EXECUTION=1 后才能驱动真实集群",
+                        retryable=False,
+                    )
+                executor = handoff_executor.get_handoff_executor()
+                operation = executor.get_operation(operation_id)
+                if operation is None:
+                    return self._handoff_error(
+                        404, "NOT_FOUND", f"交接操作不存在: {operation_id}"
+                    )
+                terminal = (
+                    handoff_executor.HandoffPhase.SUCCEEDED,
+                    handoff_executor.HandoffPhase.FAILED,
+                    handoff_executor.HandoffPhase.ROLLED_BACK,
+                    handoff_executor.HandoffPhase.CANCELLED,
+                )
+                if operation.phase in terminal:
+                    return self._handoff_error(
+                        409,
+                        "ALREADY_TERMINAL",
+                        f"操作已处于终态 {operation.phase.value}，不可重复执行",
+                        retryable=False,
+                    )
+                if operation.phase not in (
+                    handoff_executor.HandoffPhase.PREFLIGHT,
+                    handoff_executor.HandoffPhase.BLOCKED,
+                ):
+                    return self._handoff_error(
+                        409,
+                        "NOT_RUNNABLE",
+                        f"操作当前阶段 {operation.phase.value} 不可启动执行（可能已在执行中）",
+                        retryable=True,
+                    )
+                _run_handoff_async(operation_id)
+                return self.send(
+                    202,
+                    {
+                        "operationId": operation_id,
+                        "execution": "started",
+                        "phase": operation.phase.value,
+                        "statusUrl": f"/api/v2/handoffs/{operation_id}",
+                    },
+                    headers={"Location": f"/api/v2/handoffs/{operation_id}"},
+                    _audit=path,
+                )
+            except Exception as e:
+                return self.send_error(500, f"交接执行启动失败: {e}")
 
         # v2.1 Device sampling API (POST)
         if path == "/api/v2/devices/samples":
@@ -5664,7 +7175,7 @@ class Handler(BaseHTTPRequestHandler):
                     sample_id=f"sample-{uuid.uuid4().hex[:12]}",
                     device_uuid=device_uuid,
                     node_uid=node_uid,
-                    sample_at=datetime.utcnow().isoformat() + "Z",
+                    sample_at=utc_now().isoformat() + "Z",
                     collector_id="api",
                     busy_pct=float(busy_pct),
                     memory_bytes=int(memory_bytes),
@@ -5933,6 +7444,88 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self.send_error(500, f"影子会话创建失败: {e}")
 
+        # 影子会话生命周期：start / complete（幂等）
+        shadow_lifecycle_match = re.fullmatch(
+            r"/api/v2/shadow/sessions/([A-Za-z0-9-]+)/(start|complete)", path
+        )
+        if shadow_lifecycle_match:
+            import shadow_mode
+
+            session_id, action = shadow_lifecycle_match.group(1), shadow_lifecycle_match.group(2)
+            try:
+                shadow = shadow_mode.get_shadow_mode()
+                changed = (
+                    shadow.start_session(session_id)
+                    if action == "start"
+                    else shadow.complete_session(session_id)
+                )
+                session = shadow.get_session(session_id)
+                if session is None:
+                    return self.send_error(404, f"影子会话不存在: {session_id}")
+                return self.send(200, {"changed": changed, "session": session.to_dict()})
+            except Exception as e:
+                return self.send_error(500, f"影子会话状态更新失败: {e}")
+
+        # P4-7 影子调度：用真实策略算“如果按该策略会怎么做”，但绝不执行。
+        shadow_observe_match = re.fullmatch(
+            r"/api/v2/shadow/sessions/([A-Za-z0-9-]+)/observe", path
+        )
+        if shadow_observe_match:
+            import shadow_scheduler
+
+            session_id = shadow_observe_match.group(1)
+            try:
+                size = int(self.headers.get("Content-Length", "0") or 0)
+                body = {}
+                if 0 < size <= 16384:
+                    body = json.loads(self.rfile.read(size))
+                scheduler = shadow_scheduler.get_shadow_scheduler()
+                state = body.get("currentState")
+                if state is not None and not isinstance(state, dict):
+                    raise ValueError("currentState 必须是对象")
+                result = scheduler.observe(
+                    session_id=session_id,
+                    current_state=state,
+                    policy_id=body.get("policyId"),
+                )
+                return self.send(200, result, _audit=path)
+            except shadow_scheduler.ShadowSchedulingError as e:
+                return self.send_error(400, str(e))
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"影子决策计算失败: {e}")
+
+        shadow_actual_match = re.fullmatch(
+            r"/api/v2/shadow/decisions/([A-Za-z0-9-]+)/actual", path
+        )
+        if shadow_actual_match:
+            import shadow_scheduler
+
+            decision_id = shadow_actual_match.group(1)
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 8192:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+                actual_action = body.get("actualAction")
+                if not actual_action:
+                    raise ValueError("actualAction 必填")
+                scheduler = shadow_scheduler.get_shadow_scheduler()
+                decision = scheduler.record_actual(
+                    decision_id=decision_id,
+                    actual_action=actual_action,
+                    actual_reason=body.get("actualReason"),
+                    actual_benefit=body.get("actualBenefit"),
+                )
+                return self.send(200, {"decision": decision}, _audit=path)
+            except shadow_scheduler.ShadowSchedulingError as e:
+                return self.send_error(400, str(e))
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"实际决策记录失败: {e}")
+
         # v2.1 Version management API (POST)
         if path == "/api/v2/versions/models":
             import version_manager
@@ -5971,7 +7564,7 @@ class Handler(BaseHTTPRequestHandler):
                     tokenizer_path=body.get("tokenizerPath"),
                     template_path=body.get("templatePath"),
                     parent_version=body.get("parentVersion"),
-                    created_at=datetime.utcnow().isoformat() + "Z",
+                    created_at=utc_now().isoformat() + "Z",
                 )
 
                 # Register version
@@ -6471,7 +8064,9 @@ class Handler(BaseHTTPRequestHandler):
 
             try:
                 size = int(self.headers.get("Content-Length", "0"))
-                if not 0 < size <= 65536:  # 64KB for event lists
+                # 一天的分钟级文本需求样本 + 视频任务事件通常 100-300KB，
+                # 64KB 会把真实回放输入直接挡在门外。
+                if not 0 < size <= 4 * 1024 * 1024:
                     raise ValueError("请求体过大或为空")
                 body = json.loads(self.rfile.read(size))
 
@@ -6546,6 +8141,30 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_error(400, str(e))
             except Exception as e:
                 return self.send_error(500, f"回放完成失败: {e}")
+
+        # P4-6 真回放：用 replay_engine 在导入事件上推进时间线
+        if path == "/api/v2/replay/simulate":
+            import historical_replay
+
+            replay = historical_replay.get_historical_replay(DATA / "replay.db")
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 8192:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+                session_id = body.get("sessionId")
+                if not session_id:
+                    raise ValueError("sessionId 必填")
+                result = replay.simulate_session(
+                    session_id=session_id,
+                    switch_cost_seconds=body.get("switchCostSeconds"),
+                    card_hour_rate=body.get("cardHourRate"),
+                )
+                return self.send(200, result, _audit=path)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"回放模拟失败: {e}")
 
         # Training checkpoint APIs (v2.0 B12) - POST methods
         if path == "/api/v2/training/sessions":
@@ -6726,6 +8345,101 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self.send_error(500, f"GRPO 运行创建失败: {e}")
 
+        if path == "/api/v2/nodes/gpu-agent/reports":
+            import node_gpu_agent
+
+            agent = node_gpu_agent.NodeGpuAgent(DATA / "node_gpu_agent.db")
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 16384:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+                node = body.get("node")
+                gpu_id = body.get("gpuId")
+                if not node or not gpu_id:
+                    raise ValueError("node 和 gpuId 必填")
+                report = agent.record_report(
+                    node=node,
+                    gpu_id=gpu_id,
+                    k8s_allocated_gb=body.get("k8sAllocatedGb"),
+                    vram_used_gb=body.get("vramUsedGb"),
+                    vram_total_gb=body.get("vramTotalGb"),
+                    sleep_state=body.get("sleepState", "unknown"),
+                    resume_cost_seconds=body.get("resumeCostSeconds"),
+                    processes=body.get("processes"),
+                    source=body.get("source", "measured"),
+                    reported_at=body.get("reportedAt"),
+                )
+                return self.send(201, report, _audit=path)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"节点 GPU 上报失败: {e}")
+
+        if path == "/api/v2/grpo/modes/runs":
+            import grpo_mode_experiment
+
+            exp = grpo_mode_experiment.get_mode_experiment(DATA / "grpo_modes.db")
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 8192:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+                run = exp.create_run(
+                    mode=body.get("mode"),
+                    model_name=body.get("modelName"),
+                    gpu_count=body.get("gpuCount"),
+                    card_hour_rate=body.get("cardHourRate"),
+                    policy_version=body.get("policyVersion"),
+                    run_id=body.get("runId"),
+                )
+                return self.send(201, run, _audit=path)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"三模式 run 创建失败: {e}")
+
+        if path == "/api/v2/grpo/modes/steps":
+            import grpo_mode_experiment
+
+            exp = grpo_mode_experiment.get_mode_experiment(DATA / "grpo_modes.db")
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 8192:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+                run_id = body.get("runId")
+                step = body.get("step")
+                if not run_id or step is None:
+                    raise ValueError("runId 和 step 必填")
+                metrics = {
+                    key: body[key]
+                    for key in grpo_mode_experiment.STEP_METRICS
+                    if key in body
+                }
+                result = exp.record_step(run_id, step, **metrics)
+                return self.send(201, result, _audit=path)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"三模式步骤记录失败: {e}")
+
+        if path == "/api/v2/grpo/modes/compare":
+            import grpo_mode_experiment
+
+            exp = grpo_mode_experiment.get_mode_experiment(DATA / "grpo_modes.db")
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 8192:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+                run_ids = body.get("runIds") or []
+                return self.send(200, exp.compare_modes(run_ids), _audit=path)
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            except Exception as e:
+                return self.send_error(500, f"三模式对比失败: {e}")
+
         if path == "/api/v2/grpo/step":
             import grpo_trajectory
 
@@ -6755,6 +8469,10 @@ class Handler(BaseHTTPRequestHandler):
                     batch_size=body.get("batchSize"),
                     generation_stats=body.get("generationStats"),
                     metadata=body.get("metadata"),
+                    sampling_version=body.get("samplingVersion"),
+                    training_version=body.get("trainingVersion"),
+                    inference_version=body.get("inferenceVersion"),
+                    weight_sync_seconds=body.get("weightSyncSeconds"),
                 )
                 return self.send(201, result)
             except ValueError as e:
@@ -7339,6 +9057,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_error(500, f"SLO 注册失败: {e}")
 
         # Intent inbox API: POST /api/intents (submit intent)
+        # 兼容入口：历史实现把意图写进 intents.db 后没有任何组件消费它。
+        # 现在 handoff 类意图同时落一条 HandoffOperation，真正执行只由
+        # HandoffDriver 完成（single writer）。
         if path == "/api/intents":
             import intent_store
 
@@ -7369,30 +9090,81 @@ class Handler(BaseHTTPRequestHandler):
                     metadata=metadata,
                 )
 
-                log("info", "intent submitted", intent_id=intent['id'], type=intent_type, target=target)
+                if intent_type == "handoff":
+                    if target not in ("text", "video"):
+                        raise ValueError("handoff 意图的 target 必须是 'text' 或 'video'")
+                    handoff = _submit_handoff_intent(
+                        target=target,
+                        pool_id=pool,
+                        reason=(metadata or {}).get("reason", "intent_api"),
+                        idempotency_key=idempotency_key,
+                        expires_at=(metadata or {}).get("expiresAt"),
+                    )
+                    intent = dict(intent)
+                    intent.update(
+                        {
+                            "operationId": handoff["operationId"],
+                            "statusUrl": handoff["statusUrl"],
+                            "runUrl": handoff["runUrl"],
+                            "deprecated": "use POST /api/v2/handoffs",
+                        }
+                    )
+                    log(
+                        "info",
+                        "handoff intent submitted",
+                        intent_id=intent["id"],
+                        operation_id=handoff["operationId"],
+                        target=target,
+                    )
+                else:
+                    log("info", "intent submitted", intent_id=intent["id"], type=intent_type, target=target)
                 return self.send(201, intent, _audit=path)
 
             except ValueError as e:
-                return self.send_error(400, str(e))
+                if "ACTIVE_OPERATION" in str(e) or "KEY_REUSED" in str(e):
+                    return self.send_error(409, str(e), _audit=path)
+                return self.send_error(400, str(e), _audit=path)
             except Exception as e:
                 return self.send_error(500, f"意图提交失败: {e}")
 
         # K3s-based tidal scheduling (text/video GPU switching)
         if path == "/api/tidal/scheduler/handoff":
-            import tidal_scheduler
-
+            # 兼容入口：统一走 _submit_handoff_intent（只受理，不执行）。
             try:
                 size = int(self.headers.get("Content-Length", "0"))
-                if not 0 < size <= 1024:
+                if not 0 < size <= 4096:
                     raise ValueError("请求体过大或为空")
                 body = json.loads(self.rfile.read(size))
                 target = body.get("target", "video")
-                result = tidal_scheduler.trigger_manual_handoff(target)
-                if "error" in result:
-                    return self.send_error(400, result["error"])
-                return self.send(200, result, _audit=path)
+                result = _submit_handoff_intent(
+                    target=target,
+                    pool_id=body.get("poolId", "default"),
+                    reason=body.get("reason", "manual_console"),
+                    idempotency_key=body.get("idempotencyKey")
+                    or self.headers.get("Idempotency-Key"),
+                    expires_at=body.get("expiresAt"),
+                )
+                result["deprecated"] = "use POST /api/v2/handoffs"
+                result["message"] = f"交接意图已受理：{result['sourceUid']} -> {result['targetUid']}"
+                if body.get("run", False):
+                    if not _handoff_execution_enabled():
+                        return self.send_error(
+                            403,
+                            "意图已受理，但执行未启用：设置 TRAININFER_HANDOFF_EXECUTION=1 "
+                            f"后再调用 {result['runUrl']}",
+                            _audit=path,
+                        )
+                    _run_handoff_async(result["operationId"])
+                    result["execution"] = "started"
+                return self.send(202, result, _audit=path)
+            except ValueError as e:
+                if "ACTIVE_OPERATION" in str(e):
+                    return self.send_error(409, str(e), _audit=path)
+                if "KEY_REUSED" in str(e):
+                    return self.send_error(409, str(e), _audit=path)
+                return self.send_error(400, str(e), _audit=path)
             except Exception as e:
-                return self.send_error(502, f"手动切换失败: {e}")
+                return self.send_error(502, f"交接意图提交失败: {e}")
         # 推理转发代理（SSE 流式透传，页面同源访问）
         if path in ("/v1/chat/completions", "/v1/completions"):
             return self.proxy_inference(path)
@@ -7689,7 +9461,12 @@ VALID_MODEL_STATUSES = {"candidate", "verified", "deprecated"}
 
 
 def model_repo_list():
-    """Return all models with version counts."""
+    """Return all models with version counts.
+
+    只读取真实的模型版本仓库（DATA/models/<name>/manifest.json）。
+    历史实现会优先读取 ``console/data/models.db`` 中的测试数据，那是
+    seed_model_data.py 造出来的假模型清单，已移除。
+    """
     return [
         {
             "name": manifest.get("name"),
@@ -7982,7 +9759,7 @@ def template_delete(name):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--data", type=Path, default=ROOT / "tmp" / "console")
     parser.add_argument("--kube-context")
     parser.add_argument("--namespace")
@@ -8133,6 +9910,15 @@ if __name__ == "__main__":
                 "Set --auth-mode rbac for production.",
             )
         print(f"http://127.0.0.1:{server.server_port}", flush=True)
+        # 交接链路看门狗：每 60 秒评估一次 CronJob/交接健康度并写入告警。
+        if os.environ.get("TRAININFER_WATCHDOG", "1") != "0":
+            try:
+                import handoff_watchdog
+
+                handoff_watchdog.watch(interval_seconds=60)
+                log("info", "handoff watchdog started", interval_seconds=60)
+            except Exception as exc:  # noqa: BLE001 - 看门狗失败不能阻止控制台启动
+                log("error", "handoff watchdog failed to start", error=str(exc))
         try:
             server.serve_forever()
         except KeyboardInterrupt:

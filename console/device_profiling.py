@@ -39,10 +39,19 @@ class DeviceProfiler:
                     power_watts REAL,
                     normalized_score REAL,
                     benchmark_data TEXT,
+                    source TEXT NOT NULL DEFAULT 'measured',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 )
             """)
+
+            # 迁移：旧库缺少 source 列时补齐（历史行按 measured 处理，
+            # 但 seed 脚本写入的行必须显式标注，见 register_device_profile）。
+            existing = {row[1] for row in conn.execute("PRAGMA table_info(device_profiles)")}
+            if "source" not in existing:
+                conn.execute(
+                    "ALTER TABLE device_profiles ADD COLUMN source TEXT NOT NULL DEFAULT 'measured'"
+                )
 
             # Capacity recommendations
             conn.execute("""
@@ -97,8 +106,15 @@ class DeviceProfiler:
         latency_p99_ms: Optional[float] = None,
         power_watts: Optional[float] = None,
         benchmark_data: Optional[Dict] = None,
+        source: str = "measured",
     ) -> Dict:
-        """Register a device profile with performance characteristics."""
+        """Register a device profile with performance characteristics.
+
+        ``source`` must be one of ``measured`` / ``estimated`` / ``demo``.
+        Only ``measured`` profiles may enter capacity recommendation.
+        """
+        if source not in ("measured", "estimated", "demo"):
+            raise ValueError(f"invalid source {source!r}")
         now = datetime.now(timezone.utc).isoformat()
 
         # Calculate normalized score (relative to baseline)
@@ -114,13 +130,14 @@ class DeviceProfiler:
                 """INSERT OR REPLACE INTO device_profiles
                    (profile_id, device_model, vendor, vram_gb, compute_capability,
                     peak_rps, qualified_rps, latency_p50_ms, latency_p99_ms,
-                    power_watts, normalized_score, benchmark_data, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    power_watts, normalized_score, benchmark_data, source,
+                    created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (profile_id, device_model, vendor, vram_gb, compute_capability,
                  peak_rps, qualified_rps, latency_p50_ms, latency_p99_ms,
                  power_watts, normalized_score,
                  json.dumps(benchmark_data) if benchmark_data else None,
-                 now, now)
+                 source, now, now)
             )
 
         return {
@@ -129,6 +146,7 @@ class DeviceProfiler:
             "vendor": vendor,
             "vramGb": vram_gb,
             "normalizedScore": normalized_score,
+            "source": source,
         }
 
     def _calculate_normalized_score(
@@ -137,44 +155,24 @@ class DeviceProfiler:
         peak_rps: Optional[float],
         qualified_rps: Optional[float],
         vram_gb: float,
-    ) -> float:
-        """Calculate normalized performance score.
+    ) -> Optional[float]:
+        """Score a device from measured attributes only.
 
-        Normalization factors:
-        - Vendor: NVIDIA baseline = 1.0, Hygon = 0.7 (estimated)
-        - VRAM: Larger is better (diminishing returns)
-        - Throughput: Higher qualified RPS is better
-
-        Returns:
-            Normalized score (0-10 scale)
+        Earlier versions multiplied the score by a vendor coefficient
+        (``nvidia`` 1.0, ``hygon`` 0.7, others 0.8). That is a fabricated
+        performance claim for hardware nobody had measured — exactly what
+        P3-6 forbids. The score now uses throughput and VRAM only, and returns
+        ``None`` when no throughput has been measured, because "no evidence"
+        must not look like "slow".
         """
-        score = 5.0  # Base score
-
-        # Vendor adjustment
-        if vendor.lower() == "nvidia":
-            score *= 1.0
-        elif vendor.lower() == "hygon":
-            score *= 0.7
-        else:
-            score *= 0.8  # Unknown vendor
-
-        # VRAM adjustment (diminishing returns)
-        if vram_gb >= 80:
-            score *= 1.3
-        elif vram_gb >= 40:
-            score *= 1.15
-        elif vram_gb >= 24:
-            score *= 1.0
-        else:
-            score *= 0.8
-
-        # Throughput adjustment
-        if qualified_rps:
-            # Assume 10 RPS is baseline
-            throughput_factor = min(qualified_rps / 10.0, 2.0)
-            score *= throughput_factor
-
-        return min(score, 10.0)  # Cap at 10.0
+        throughput = qualified_rps if qualified_rps is not None else peak_rps
+        if throughput is None:
+            return None
+        # 50 req/s of qualified throughput and 80GB are the reference points;
+        # both factors saturate at 1.0 so the score stays in 0..10.
+        throughput_factor = min(max(float(throughput), 0.0) / 50.0, 1.0)
+        vram_factor = min(max(float(vram_gb), 0.0) / 80.0, 1.0)
+        return round(10.0 * (0.7 * throughput_factor + 0.3 * vram_factor), 3)
 
     def list_device_profiles(self, vendor: Optional[str] = None) -> List[Dict]:
         """List device profiles with optional vendor filter."""
@@ -282,6 +280,24 @@ class DeviceProfiler:
                 "reason": f"No profiles found for devices: {device_pool}",
             }
 
+        # 数据可信度门禁：只有实测画像可以进入自动选型。demo / estimated
+        # 画像（典型来源：seed 脚本、厂商系数估算）一律排除，并在返回值中
+        # 说明被排除的设备，避免"缺少证据"被静默当成"不推荐"。
+        excluded = [
+            {"deviceModel": p["device_model"], "source": p.get("source", "measured")}
+            for p in available_profiles
+            if p.get("source", "measured") != "measured"
+        ]
+        available_profiles = [
+            p for p in available_profiles if p.get("source", "measured") == "measured"
+        ]
+        if not available_profiles:
+            return {
+                "recommendation": None,
+                "reason": "缺少实测证据：候选设备画像均非 measured，禁止自动选型",
+                "excluded": excluded,
+            }
+
         # Get baselines for each device
         candidates = []
         for profile in available_profiles:
@@ -325,12 +341,15 @@ class DeviceProfiler:
             return {
                 "recommendation": None,
                 "reason": f"No baselines found for model {model} on devices {device_pool}",
+                "excluded": excluded,
             }
 
         # Sort by efficiency (replicas * score)
+        # None score means "no measured throughput", which sorts last rather
+        # than crashing or pretending to be 0.
         candidates.sort(key=lambda x: (
             x["estimatedReplicas"] or 999,
-            -x["normalizedScore"],
+            -(x["normalizedScore"] if x["normalizedScore"] is not None else -1.0),
         ))
 
         # Generate recommendation
@@ -346,6 +365,8 @@ class DeviceProfiler:
             "confidence": best["confidence"],
             "reasoning": reasoning,
             "alternatives": candidates[1:4],  # Top 3 alternatives
+            "excluded": excluded,
+            "source": "measured",
         }
 
         # Store recommendation
@@ -383,7 +404,8 @@ class DeviceProfiler:
         replicas = candidate["estimatedReplicas"]
         confidence = candidate["confidence"]
 
-        reasoning = f"推荐 {device} ({vendor})，归一化评分 {score:.1f}/10。"
+        score_text = f"归一化评分 {score:.1f}/10" if score is not None else "归一化评分不可用（缺少实测吞吐）"
+        reasoning = f"推荐 {device} ({vendor})，{score_text}。"
         reasoning += f" 达标吞吐 {qualified_rps:.1f} req/s，"
         reasoning += f"预留比例 {reserve_ratio*100:.0f}% 下需要 {replicas} 个副本。"
         reasoning += f" 置信度 {confidence*100:.0f}%（基于 {candidate['sampleCount']} 个样本）。"
@@ -436,8 +458,13 @@ _device_profiler: Optional[DeviceProfiler] = None
 
 
 def get_device_profiler(db_path: Path) -> DeviceProfiler:
-    """Get or create the global device profiler instance."""
+    """Get or create the global device profiler instance.
+
+    The cached instance is rebuilt when a different ``db_path`` is requested;
+    silently keeping the first path made secondary databases read as empty.
+    """
     global _device_profiler
-    if _device_profiler is None:
-        _device_profiler = DeviceProfiler(db_path)
+    target = Path(db_path)
+    if _device_profiler is None or Path(_device_profiler.db_path) != target:
+        _device_profiler = DeviceProfiler(target)
     return _device_profiler

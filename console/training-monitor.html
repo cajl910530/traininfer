@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>训练监控 · TrainInfer</title>
+  <script src="/static/chart.umd.js"></script>
+  <style>
+    :root { --primary: #3b82f6; --bg: #0f172a; --surface: #1e293b; --text: #f1f5f9; --text-muted: #94a3b8; --border: #334155; --success: #10b981; --warning: #f59e0b; --danger: #ef4444; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); }
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 2rem; }
+    .brand { font-weight: 600; color: var(--primary); }
+    nav { display: flex; gap: 1.5rem; }
+    nav a { color: var(--text-muted); text-decoration: none; padding: 0.5rem 0; }
+    nav a:hover, nav a.active { color: var(--text); }
+    main { max-width: 1400px; margin: 0 auto; padding: 2rem; }
+    h1 { margin-bottom: 2rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; margin-bottom: 1.5rem; }
+    .chart-container { position: relative; height: 300px; margin-bottom: 1.5rem; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; margin-bottom: 1.5rem; }
+    .stat { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1rem; }
+    .stat-label { color: var(--text-muted); font-size: 0.875rem; margin-bottom: 0.5rem; }
+    .stat-value { font-size: 1.5rem; font-weight: 600; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); gap: 1.5rem; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">🚀 TrainInfer</span>
+    <nav>
+      <a href="/">工作台</a>
+      <a href="/model-list">模型仓库</a>
+      <a href="/model-deploy">模型部署</a>
+      <a href="/model-inference">在线推理</a>
+      <a href="/training-jobs" class="active">训练任务</a>
+      <a href="/tidal-policies">潮汐调度</a>
+    </nav>
+  </header>
+  
+  <main>
+    <h1>训练监控</h1>
+    
+    <div class="stats">
+      <div class="stat">
+        <div class="stat-label">当前步数</div>
+        <div class="stat-value" id="current-step">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">总步数</div>
+        <div class="stat-value" id="total-steps">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">当前 Loss</div>
+        <div class="stat-value" id="current-loss">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">当前 Reward</div>
+        <div class="stat-value" id="current-reward">-</div>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h2 style="margin-bottom: 1rem;">Loss 曲线</h2>
+        <div class="chart-container">
+          <canvas id="loss-chart"></canvas>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 style="margin-bottom: 1rem;">Reward 曲线</h2>
+        <div class="chart-container">
+          <canvas id="reward-chart"></canvas>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 style="margin-bottom: 1rem;">Entropy 曲线</h2>
+        <div class="chart-container">
+          <canvas id="entropy-chart"></canvas>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 style="margin-bottom: 1rem;">学习率</h2>
+        <div class="chart-container">
+          <canvas id="lr-chart"></canvas>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    let lossChart, rewardChart, entropyChart, lrChart;
+    
+    async function loadMetrics() {
+      try {
+        const resp = await fetch('/api/tidal/metrics');
+        const data = await resp.json();
+        
+        const metrics = data.metrics || [];
+        
+        if (metrics.length === 0) {
+          console.log('暂无训练指标数据');
+          return;
+        }
+        
+        // 提取数据
+        const steps = metrics.map(m => m.step);
+        const losses = metrics.map(m => m.loss);
+        const rewards = metrics.map(m => m.reward);
+        const entropies = metrics.map(m => m.entropy);
+        const learningRates = metrics.map(m => m.learning_rate);
+        
+        // 更新统计
+        const lastMetric = metrics[metrics.length - 1];
+        document.getElementById('current-step').textContent = lastMetric.step;
+        document.getElementById('total-steps').textContent = metrics.length;
+        document.getElementById('current-loss').textContent = lastMetric.loss?.toFixed(4) || 'N/A';
+        document.getElementById('current-reward').textContent = lastMetric.reward?.toFixed(4) || 'N/A';
+        
+        // Loss 图表
+        const lossCtx = document.getElementById('loss-chart').getContext('2d');
+        if (lossChart) lossChart.destroy();
+        lossChart = new Chart(lossCtx, {
+          type: 'line',
+          data: {
+            labels: steps,
+            datasets: [{
+              label: 'Loss',
+              data: losses,
+              borderColor: 'rgb(239, 68, 68)',
+              backgroundColor: 'rgba(239, 68, 68, 0.1)',
+              tension: 0.4
+            }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+              legend: { display: false }
+            },
+            scales: {
+              y: { beginAtZero: true }
+            }
+          }
+        });
+        
+        // Reward 图表
+        const rewardCtx = document.getElementById('reward-chart').getContext('2d');
+        if (rewardChart) rewardChart.destroy();
+        rewardChart = new Chart(rewardCtx, {
+          type: 'line',
+          data: {
+            labels: steps,
+            datasets: [{
+              label: 'Reward',
+              data: rewards,
+              borderColor: 'rgb(16, 185, 129)',
+              backgroundColor: 'rgba(16, 185, 129, 0.1)',
+              tension: 0.4
+            }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+              legend: { display: false }
+            },
+            scales: {
+              y: { beginAtZero: true }
+            }
+          }
+        });
+        
+        // Entropy 图表
+        const entropyCtx = document.getElementById('entropy-chart').getContext('2d');
+        if (entropyChart) entropyChart.destroy();
+        entropyChart = new Chart(entropyCtx, {
+          type: 'line',
+          data: {
+            labels: steps,
+            datasets: [{
+              label: 'Entropy',
+              data: entropies,
+              borderColor: 'rgb(245, 158, 11)',
+              backgroundColor: 'rgba(245, 158, 11, 0.1)',
+              tension: 0.4
+            }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+              legend: { display: false }
+            },
+            scales: {
+              y: { beginAtZero: true }
+            }
+          }
+        });
+        
+        // 学习率图表
+        const lrCtx = document.getElementById('lr-chart').getContext('2d');
+        if (lrChart) lrChart.destroy();
+        lrChart = new Chart(lrCtx, {
+          type: 'line',
+          data: {
+            labels: steps,
+            datasets: [{
+              label: 'Learning Rate',
+              data: learningRates,
+              borderColor: 'rgb(59, 130, 246)',
+              backgroundColor: 'rgba(59, 130, 246, 0.1)',
+              tension: 0.4
+            }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+              legend: { display: false }
+            },
+            scales: {
+              y: { beginAtZero: true }
+            }
+          }
+        });
+        
+      } catch (error) {
+        console.error('加载训练指标失败:', error);
+      }
+    }
+    
+    // 初始加载
+    loadMetrics();
+    
+    // 每 5 秒刷新
+    setInterval(loadMetrics, 5000);
+  </script>
+</body>
+</html>

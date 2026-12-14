@@ -1,0 +1,83 @@
+# GPU 采样器（DaemonSet）
+#
+# 这是整个平台的数据入口：没有它，卡时 / 收益 / 画像全部为空。
+#
+# 部署前必须确认三件事：
+#   1. 镜像里能执行 `nvidia-smi`（需要驱动库注入，runtimeClassName=nvidia）；
+#   2. /var/lib/traininfer/data 与控制台使用同一份数据目录
+#      （控制台进程需设置 TRAININFER_DATA_DIR=/var/lib/traininfer/data），
+#      否则采样写进 A 库、控制台读 B 库，页面会一直显示“未采集”；
+#   3. hostNetwork=true 是为了访问宿主机上的 kube sidecar（127.0.0.1:8090）。
+#      这里没有 privileged、没有 hostPID，只多了网络命名空间。
+#
+# 采样器不会伪造数据：nvidia-smi 不可用时不写任何行，并以非 0 退出，
+# Pod 会进入 CrashLoopBackOff —— 这是期望的可见失败。
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: traininfer-gpu-sampler
+  namespace: default
+  labels:
+    app: traininfer-gpu-sampler
+spec:
+  selector:
+    matchLabels:
+      app: traininfer-gpu-sampler
+  template:
+    metadata:
+      labels:
+        app: traininfer-gpu-sampler
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: sdmai
+      hostNetwork: true
+      runtimeClassName: nvidia
+      containers:
+        - name: sampler
+          image: nvidia/cuda:12.2.0-base-ubuntu22.04
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/bash", "-c"]
+          args:
+            - >
+              python3 /app/scripts/collect/gpu_sampler.py
+              --data-dir /data
+              --sidecar-url http://127.0.0.1:8090
+              --pool-id "${TRAININFER_POOL_ID:-sdmai-physical-0}"
+              --node-uid "${NODE_NAME:-sdmai}"
+              --interval 60
+          env:
+            - name: TRAININFER_POOL_ID
+              value: "sdmai-physical-0"
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          volumeMounts:
+            - name: repo
+              mountPath: /app
+              readOnly: true
+            - name: data
+              mountPath: /data
+            - name: nvidia-smi
+              mountPath: /usr/bin/nvidia-smi
+              readOnly: true
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+      volumes:
+        - name: repo
+          hostPath:
+            path: /opt/traininfer
+            type: Directory
+        - name: data
+          hostPath:
+            path: /var/lib/traininfer/data
+            type: DirectoryOrCreate
+        - name: nvidia-smi
+          hostPath:
+            path: /usr/bin/nvidia-smi
+            type: File

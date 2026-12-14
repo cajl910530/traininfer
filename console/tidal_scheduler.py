@@ -4,6 +4,7 @@ This module integrates the K3s-based tidal scheduling (text/video GPU switching)
 into the trainInfer platform API using the K8s sidecar API.
 """
 
+from _timeutil import utc_now  # noqa: E402
 import json
 from datetime import datetime
 from pathlib import Path
@@ -13,12 +14,6 @@ from zoneinfo import ZoneInfo
 from tidal_orchestrator import (
     _log,
     _sidecar_request,
-    list_pods,
-    get_pod,
-    pod_phase,
-    create_pod_from_manifest,
-    pod_logs,
-    delete_pod,
 )
 
 ZONE = ZoneInfo("Asia/Shanghai")
@@ -60,20 +55,6 @@ def _get_mock_state() -> Dict:
         "is_night_time": is_night_time,
         "status_match": True,
     }
-
-
-def _get_mock_handoffs(limit: int = 20) -> List[Dict]:
-    """Return mock handoff events for simulation mode."""
-    base_time = datetime.now(ZONE)
-    events = []
-    for i in range(min(limit, 5)):
-        events.append({
-            "at": base_time.isoformat(),
-            "phase": "verified" if i % 2 == 0 else "handoff_started",
-            "workload": "sdmai-vllm" if i % 2 == 0 else "sdmai-wan22",
-            "note": f"Mock event {i+1}",
-        })
-    return events
 
 
 def _k8s_get(path: str) -> Dict:
@@ -228,60 +209,27 @@ def get_tidal_state() -> Dict:
 
 
 def get_handoff_log(limit: int = 20) -> List[Dict]:
-    """Read the handoff audit log from the node via a Pod."""
-    if SIMULATION_MODE:
-        return _get_mock_handoffs(limit)
+    """Read the handoff audit trail from the executor database.
 
-    pod_name = f"read-audit-{int(datetime.now().timestamp())}"
+    历史实现会临时创建一个 hostPID + hostNetwork + privileged 的 Ubuntu Pod
+    去 tail 宿主机 /var/log/traininfer/sdmai-tidal/handoffs.jsonl：
+    既需要集群最高权限，失败时又静默返回空列表——用户无法区分"没有发生交接"
+    和"读取失败"。该实现已删除，审计事件统一来自 HandoffExecutor 的
+    append-only 事件表（与控制台 /api/v2/handoffs 同源）。
+    """
+    from handoff_executor import get_handoff_executor
 
-    manifest = {
-        "apiVersion": "v1",
-        "kind": "Pod",
-        "metadata": {"name": pod_name, "labels": {"app": "audit-reader"}},
-        "spec": {
-            "restartPolicy": "Never",
-            "hostPID": True,
-            "hostNetwork": True,
-            "nodeSelector": {"kubernetes.io/hostname": "sdmai"},
-            "containers": [{
-                "name": "reader",
-                "image": "docker.io/library/ubuntu:24.04",
-                "securityContext": {"privileged": True},
-                "command": ["/bin/bash", "-c"],
-                "args": [
-                    f"tail -n {limit} /var/log/traininfer/sdmai-tidal/handoffs.jsonl 2>/dev/null || echo '[]'"
-                ],
-            }],
-        },
-    }
-
-    try:
-        create_pod_from_manifest(manifest)
-
-        import time
-        time.sleep(3)
-
-        logs = pod_logs(pod_name, container="reader", tail=100)
-
-        try:
-            delete_pod(pod_name)
-        except Exception:
-            pass
-
-        # Parse JSONL
-        lines = [line.strip() for line in logs.split("\n") if line.strip()]
-        events = []
-        for line in lines:
-            try:
-                events.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
-
-        return events[-limit:] if len(events) > limit else events
-
-    except Exception as e:
-        _log(f"Failed to read audit log: {e}")
-        return []
+    executor = get_handoff_executor()
+    events: List[Dict] = []
+    for operation in executor.get_operations():
+        for event in executor.get_events(operation.operation_id, limit=50):
+            record = event.to_dict()
+            record["operationId"] = operation.operation_id
+            record["target"] = operation.target
+            record["reason"] = operation.reason
+            events.append(record)
+    events.sort(key=lambda item: item.get("at") or "", reverse=True)
+    return events[:limit]
 
 
 def trigger_manual_handoff(target: str = "video", pool_id: str = "default") -> Dict:
@@ -312,10 +260,10 @@ def trigger_manual_handoff(target: str = "video", pool_id: str = "default") -> D
 
     # Issue 12: 通过统一 HandoffExecutor 创建操作（只提交意图，不执行）
     try:
-        from handoff_executor import HandoffExecutor
-        executor = HandoffExecutor()
+        from handoff_executor import get_handoff_executor
+        executor = get_handoff_executor()
 
-        now = datetime.utcnow()
+        now = utc_now()
         tonight = now.strftime("%Y-%m-%d")
         deadline = (now + timedelta(hours=2)).isoformat() + "Z"
         source = "text" if target == "video" else "video"
@@ -382,7 +330,12 @@ def trigger_manual_handoff(target: str = "video", pool_id: str = "default") -> D
 
 
 def verify_night_cycle(night_date: str) -> Dict:
-    """Verify that a night cycle completed successfully.
+    """Verify that a night cycle completed successfully, from the database.
+
+    历史实现会创建一个 privileged + hostPID 的 Pod，用 nsenter 进入宿主机
+    跑 sdmai-tidal-verify.py 读 jsonl。该路径已删除：现在直接读
+    HandoffExecutor 的操作与事件表，判定标准是"有真实业务验证证据"，
+    而不是"日志里有某行字"。
 
     Args:
         night_date: Date in YYYY-MM-DD format
@@ -390,57 +343,58 @@ def verify_night_cycle(night_date: str) -> Dict:
     Returns:
         Verification result
     """
-    pod_name = f"verify-tidal-{int(datetime.now().timestamp())}"
-
-    manifest = {
-        "apiVersion": "v1",
-        "kind": "Pod",
-        "metadata": {"name": pod_name, "labels": {"app": "tidal-verifier"}},
-        "spec": {
-            "restartPolicy": "Never",
-            "hostPID": True,
-            "hostNetwork": True,
-            "nodeSelector": {"kubernetes.io/hostname": "sdmai"},
-            "containers": [{
-                "name": "verifier",
-                "image": "docker.io/library/python:3.12-slim",
-                "securityContext": {"privileged": True},
-                "command": ["/bin/bash", "-c"],
-                "args": [
-                    f"nsenter --target 1 --mount --uts --ipc --net --pid -- "
-                    f"python3 /controller/sdmai-tidal-verify.py {night_date} --audit /var/log/traininfer/sdmai-tidal/handoffs.jsonl"
-                ],
-            }],
-        },
-    }
+    from handoff_executor import HandoffPhase, get_handoff_executor
 
     try:
-        create_pod_from_manifest(manifest)
+        executor = get_handoff_executor()
+        operations = executor.get_operations(night=night_date)
+    except Exception as e:  # noqa: BLE001 - 读取失败必须显式暴露
+        return {"passed": False, "night": night_date, "status": "read_failed", "error": str(e)}
 
-        import time
-        # Wait for completion (max 30s)
-        for _ in range(10):
-            time.sleep(3)
-            pod = get_pod(pod_name)
-            if pod and pod_phase(pod) in ["Succeeded", "Failed"]:
-                break
+    if not operations:
+        return {
+            "passed": False,
+            "night": night_date,
+            "status": "no_handoff_recorded",
+            "operations": [],
+            "message": "该调度日没有任何交接记录，无法判定夜间周期是否完成",
+        }
 
-        logs = pod_logs(pod_name, container="verifier", tail=100)
+    summary = []
+    verified_targets = set()
+    for operation in operations:
+        events = executor.get_events(operation.operation_id, limit=100)
+        business_validated = any(
+            (event.evidence or {}).get("businessValidated") for event in events
+        )
+        succeeded = operation.phase == HandoffPhase.SUCCEEDED
+        if succeeded and business_validated:
+            verified_targets.add(operation.target or "")
+        summary.append({
+            "operationId": operation.operation_id,
+            "target": operation.target,
+            "phase": operation.phase.value,
+            "outcome": operation.outcome.value if operation.outcome else None,
+            "startedAt": operation.started_at,
+            "finishedAt": operation.finished_at,
+            "businessValidated": business_validated,
+            "lastError": operation.last_error,
+            "events": len(events),
+        })
 
-        try:
-            delete_pod(pod_name)
-        except Exception:
-            pass
-
-        # Parse result
-        try:
-            result = json.loads(logs)
-            return result
-        except json.JSONDecodeError:
-            return {"passed": False, "error": "Failed to parse verification output", "raw": logs}
-
-    except Exception as e:
-        return {"passed": False, "error": str(e)}
+    checks = {
+        "videoServed": "video" in verified_targets,
+        "textRestored": "text" in verified_targets,
+        "noFailedOperation": all(item["phase"] != "FAILED" for item in summary),
+    }
+    return {
+        "passed": all(checks.values()),
+        "night": night_date,
+        "status": "ok",
+        "checks": checks,
+        "operations": summary,
+        "source": "handoff_executor",
+    }
 
 
 def get_pod_resources() -> Dict:

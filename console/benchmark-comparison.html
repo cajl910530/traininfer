@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>跨设备对比 · TrainInfer</title>
+  <script src="/static/chart.umd.js"></script>
+  <script src="/static/datasource.js"></script>
+  <style>
+    :root { --primary: #3b82f6; --success: #10b981; --warning: #f59e0b; --danger: #ef4444; --bg: #0f172a; --surface: #1e293b; --text: #f1f5f9; --text-muted: #94a3b8; --border: #334155; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); }
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 2rem; }
+    .brand { font-weight: 600; color: var(--primary); }
+    nav { display: flex; gap: 1.5rem; }
+    nav a { color: var(--text-muted); text-decoration: none; padding: 0.5rem 0; }
+    nav a:hover, nav a.active { color: var(--text); border-bottom: 2px solid var(--primary); }
+    main { max-width: 1400px; margin: 0 auto; padding: 2rem; }
+    h1 { margin-bottom: 0.5rem; }
+    .subtitle { color: var(--text-muted); margin-bottom: 2rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; margin-bottom: 1.5rem; }
+    .card-header { margin-bottom: 1rem; padding-bottom: 0.75rem; border-bottom: 1px solid var(--border); }
+    .chart-container { position: relative; height: 400px; margin-top: 1rem; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 0.75rem; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--text-muted); font-size: 0.875rem; text-transform: uppercase; }
+    .badge { display: inline-block; padding: 0.25rem 0.75rem; border-radius: 12px; font-size: 0.75rem; font-weight: 600; }
+    .badge-best { background: rgba(16,185,129,0.2); color: var(--success); }
+    .btn { padding: 0.625rem 1.25rem; border-radius: 6px; border: none; font-weight: 500; cursor: pointer; }
+    .btn-primary { background: var(--primary); color: white; }
+    .device-list { display: flex; gap: 1rem; flex-wrap: wrap; }
+    .device-item { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.75rem; border: 1px solid var(--border); border-radius: 6px; }
+    .empty { text-align: center; padding: 2rem; color: var(--text-muted); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">🚀 TrainInfer</span>
+    <nav>
+      <a href="/">工作台</a>
+      <a href="/benchmark-config">压测配置</a>
+      <a href="/benchmark-jobs">压测任务</a>
+      <a href="/benchmark-results">压测结果</a>
+      <a href="/benchmark-comparison" class="active">跨设备对比</a>
+    </nav>
+  </header>
+
+  <main>
+    <h1>跨设备性能对比</h1>
+    <p class="subtitle">设备列表来自真实压测画像；非实测（估算/演示）画像只展示、不参与推荐。</p>
+
+    <div class="card">
+      <div class="card-header"><h3 class="card-title">选择对比设备</h3></div>
+      <div class="device-list" id="device-list">
+        <span class="empty">加载中...</span>
+      </div>
+      <div style="margin-top: 1rem;">
+        <button class="btn btn-primary" onclick="compareSelected()">对比所选设备</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header"><h3 class="card-title">性能对比图</h3></div>
+      <div class="chart-container"><canvas id="comparison-chart"></canvas></div>
+    </div>
+
+    <div class="card">
+      <div class="card-header"><h3 class="card-title">详细对比数据</h3></div>
+      <table>
+        <thead>
+          <tr>
+            <th>设备</th>
+            <th>厂商</th>
+            <th>显存</th>
+            <th>峰值 RPS</th>
+            <th>达标 RPS</th>
+            <th>P50 延迟</th>
+            <th>P99 延迟</th>
+            <th>功耗</th>
+            <th>性价比</th>
+            <th>数据来源</th>
+          </tr>
+        </thead>
+        <tbody id="comparison-tbody">
+          <tr><td colspan="10" class="empty">请选择对比设备</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <div class="card-header"><h3 class="card-title">自动推荐</h3></div>
+      <div id="recommendation" style="padding: 1rem; background: var(--bg); border-radius: 6px; border: 1px solid var(--border);">
+        <p style="color: var(--text-muted);">选择设备进行对比后，这里将显示自动推荐结果</p>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    var comparisonChart = null;
+    var allProfiles = [];
+
+    async function loadDevices() {
+      var list = document.getElementById('device-list');
+      try {
+        var response = await fetch('/api/v2/profiling/devices');
+        var data = await response.json();
+        allProfiles = data.profiles || [];
+        if (!allProfiles.length) {
+          list.innerHTML = '<span class="empty">未采集：还没有设备画像（需先运行压测）</span>';
+          return;
+        }
+        list.innerHTML = allProfiles.map(function (p, index) {
+          return '<label class="device-item">' +
+            '<input type="checkbox" class="device-check" value="' + p.profile_id + '"' +
+            (index < 2 ? ' checked' : '') + '>' +
+            '<span>' + p.device_model + '</span>' +
+            DataSource.badge(p.source).outerHTML +
+            '</label>';
+        }).join('');
+      } catch (error) {
+        list.innerHTML = '<span class="empty">读取失败</span>';
+      }
+    }
+
+    function selectedIds() {
+      return Array.prototype.slice
+        .call(document.querySelectorAll('.device-check:checked'))
+        .map(function (el) { return el.value; });
+    }
+
+    function compareSelected() {
+      var ids = selectedIds();
+      var profiles = allProfiles.filter(function (p) { return ids.indexOf(p.profile_id) >= 0; });
+      if (!profiles.length) {
+        document.getElementById('comparison-tbody').innerHTML =
+          '<tr><td colspan="10" class="empty">请至少选择一个设备</td></tr>';
+        return;
+      }
+      updateComparisonChart(profiles);
+      updateComparisonTable(profiles);
+      generateRecommendation(profiles);
+    }
+
+    function updateComparisonChart(profiles) {
+      var ctx = document.getElementById('comparison-chart').getContext('2d');
+      if (comparisonChart) comparisonChart.destroy();
+      comparisonChart = new Chart(ctx, {
+        type: 'bar',
+        data: {
+          labels: profiles.map(function (p) { return p.device_model; }),
+          datasets: [
+            { label: '峰值 RPS', data: profiles.map(function (p) { return p.peak_rps; }), backgroundColor: '#3b82f6' },
+            { label: '达标 RPS', data: profiles.map(function (p) { return p.qualified_rps; }), backgroundColor: '#10b981' },
+            { label: 'P99 延迟 (ms)', data: profiles.map(function (p) { return p.latency_p99_ms; }), backgroundColor: '#f59e0b', yAxisID: 'y1' }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: {
+            y: { type: 'linear', display: true, position: 'left' },
+            y1: { type: 'linear', display: true, position: 'right', grid: { drawOnChartArea: false } }
+          }
+        }
+      });
+    }
+
+    function updateComparisonTable(profiles) {
+      var tbody = document.getElementById('comparison-tbody');
+      var measured = profiles.filter(function (p) { return p.source === 'measured'; });
+      var bestRPS = measured.length ? Math.max.apply(null, measured.map(function (p) { return p.qualified_rps || 0; })) : null;
+      var bestLatency = measured.length ? Math.min.apply(null, measured.map(function (p) { return p.latency_p99_ms || Infinity; })) : null;
+
+      tbody.innerHTML = profiles.map(function (p) {
+        var isBestRPS = p.source === 'measured' && p.qualified_rps === bestRPS;
+        var isBestLatency = p.source === 'measured' && p.latency_p99_ms === bestLatency;
+        var costPerf = (p.qualified_rps || 0) / (p.power_watts || 1);
+        return '<tr>' +
+          '<td><strong>' + p.device_model + '</strong></td>' +
+          '<td>' + p.vendor + '</td>' +
+          '<td>' + DataSource.metric(p.vram_gb, { unit: ' GB' }) + '</td>' +
+          '<td>' + DataSource.metric(p.peak_rps, { decimals: 1 }) + '</td>' +
+          '<td>' + (isBestRPS
+            ? '<span class="badge badge-best">' + p.qualified_rps.toFixed(1) + ' ★</span>'
+            : DataSource.metric(p.qualified_rps, { decimals: 1 })) + '</td>' +
+          '<td>' + DataSource.metric(p.latency_p50_ms, { decimals: 1, unit: ' ms' }) + '</td>' +
+          '<td>' + (isBestLatency
+            ? '<span class="badge badge-best">' + p.latency_p99_ms.toFixed(1) + ' ms ★</span>'
+            : DataSource.metric(p.latency_p99_ms, { decimals: 1, unit: ' ms' })) + '</td>' +
+          '<td>' + DataSource.metric(p.power_watts, { unit: ' W' }) + '</td>' +
+          '<td>' + (p.qualified_rps && p.power_watts ? costPerf.toFixed(2) + ' RPS/W' : '—') + '</td>' +
+          '<td>' + DataSource.badge(p.source).outerHTML + '</td>' +
+          '</tr>';
+      }).join('');
+    }
+
+    function generateRecommendation(profiles) {
+      var box = document.getElementById('recommendation');
+      var measured = profiles.filter(function (p) { return p.source === 'measured'; });
+      var excluded = profiles.filter(function (p) { return p.source !== 'measured'; });
+
+      if (!measured.length) {
+        box.innerHTML = '<p style="color:var(--warning);">缺少实测证据：所选设备画像均非 measured，禁止自动推荐。</p>' +
+          (excluded.length
+            ? '<p style="color:var(--text-muted);margin-top:.5rem;">被排除：' +
+              excluded.map(function (p) { return p.device_model + '（' + DataSource.LABELS[p.source] + '）'; }).join('、') +
+              '</p>'
+            : '');
+        return;
+      }
+
+      var best = measured.slice().sort(function (a, b) {
+        return (b.qualified_rps || 0) - (a.qualified_rps || 0);
+      })[0];
+
+      box.innerHTML =
+        '<p><strong>推荐设备：' + best.device_model + '</strong></p>' +
+        '<p style="color:var(--text-muted);margin-top:.5rem;">依据：达标 RPS ' +
+        DataSource.metric(best.qualified_rps, { decimals: 1 }) + '，P99 ' +
+        DataSource.metric(best.latency_p99_ms, { decimals: 1, unit: ' ms' }) +
+        '，仅在实测画像中比较。</p>' +
+        (excluded.length
+          ? '<p style="color:var(--text-muted);margin-top:.5rem;">未参与推荐：' +
+            excluded.map(function (p) { return p.device_model + '（' + DataSource.LABELS[p.source] + '）'; }).join('、') +
+            '</p>'
+          : '');
+    }
+
+    loadDevices();
+  </script>
+</body>
+</html>

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>模型链路 · TrainInfer</title>
+  
+  <style>
+    :root { --primary: #3b82f6; --bg: #0f172a; --surface: #1e293b; --text: #f1f5f9; --text-muted: #94a3b8; --border: #334155; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); }
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 2rem; }
+    .brand { font-weight: 600; color: var(--primary); }
+    nav { display: flex; gap: 1.5rem; }
+    nav a { color: var(--text-muted); text-decoration: none; padding: 0.5rem 0; }
+    main { max-width: 1400px; margin: 0 auto; padding: 2rem; }
+    h1 { margin-bottom: 2rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; margin-bottom: 1.5rem; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">🚀 TrainInfer</span>
+    <nav><a href="/">工作台</a><a href="/models">模型</a><a href="/cluster">集群</a></nav>
+  </header>
+  <main>
+    <h1>模型链路</h1>
+    <div class="card">
+      <p>未实现。实际可用的链路追踪页面在 <a href="/trace">/trace</a>，
+        模型链路视图在 <a href="/model-chain">/model-chain</a>（由 static 目录提供）。</p>
+    </div>
+  </main>
+</body>
+</html>

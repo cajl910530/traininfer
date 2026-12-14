@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>异构性能画像 · TrainInfer</title>
+  <script src="/static/datasource.js"></script>
+  <style>
+    :root { --primary:#3b82f6; --success:#10b981; --warning:#f59e0b; --danger:#ef4444; --bg:#0f172a; --surface:#1e293b; --text:#f1f5f9; --text-muted:#94a3b8; --border:#334155; }
+    * { box-sizing:border-box; margin:0; padding:0; }
+    body { font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; background:var(--bg); color:var(--text); }
+    .topbar { background:var(--surface); border-bottom:1px solid var(--border); padding:.75rem 1.5rem; display:flex; align-items:center; gap:2rem; }
+    .brand { font-weight:600; color:var(--primary); }
+    nav { display:flex; gap:1.5rem; }
+    nav a { color:var(--text-muted); text-decoration:none; padding:.5rem 0; }
+    nav a:hover, nav a.active { color:var(--text); border-bottom:2px solid var(--primary); }
+    main { max-width:1400px; margin:0 auto; padding:2rem; }
+    h1 { margin-bottom:.5rem; font-size:1.65rem; }
+    h2 { font-size:1.1rem; margin-bottom:1rem; }
+    .subtitle { color:var(--text-muted); font-size:.9rem; margin-bottom:2rem; }
+    .card { background:var(--surface); border:1px solid var(--border); border-radius:8px; padding:1.5rem; margin-bottom:1.5rem; }
+    table { width:100%; border-collapse:collapse; font-size:.875rem; }
+    th, td { padding:.6rem .75rem; text-align:left; border-bottom:1px solid var(--border); }
+    th { color:var(--text-muted); font-size:.75rem; text-transform:uppercase; letter-spacing:.04em; }
+    td.num { text-align:right; font-variant-numeric:tabular-nums; }
+    .badge { display:inline-block; padding:.15rem .55rem; border-radius:10px; font-size:.7rem; font-weight:600; }
+    .badge-ok { background:rgba(16,185,129,.18); color:var(--success); }
+    .badge-warn { background:rgba(245,158,11,.18); color:var(--warning); }
+    .badge-bad { background:rgba(239,68,68,.18); color:var(--danger); }
+    .badge-muted { background:rgba(148,163,184,.18); color:var(--text-muted); }
+    .btn { padding:.55rem 1.1rem; border-radius:6px; border:none; font-weight:500; cursor:pointer; background:var(--primary); color:#fff; }
+    .btn:disabled { opacity:.5; cursor:not-allowed; }
+    .row { display:flex; gap:.75rem; flex-wrap:wrap; align-items:flex-end; }
+    .field { display:flex; flex-direction:column; gap:.3rem; }
+    .field label { font-size:.75rem; color:var(--text-muted); }
+    input, select { background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:.45rem .6rem; font-size:.875rem; }
+    .muted { color:var(--text-muted); font-size:.8rem; }
+    .note { background:rgba(245,158,11,.08); border-left:3px solid var(--warning); padding:.75rem 1rem; border-radius:4px; font-size:.8rem; color:#fcd34d; margin-top:1rem; }
+    .rec { border:1px solid var(--success); border-radius:8px; padding:1rem; margin-top:1rem; }
+    .evidence { font-size:.78rem; color:var(--text-muted); margin-top:.5rem; line-height:1.6; }
+    .empty { color:var(--text-muted); padding:1.5rem; text-align:center; font-size:.875rem; }
+    .tabs { display:flex; gap:.5rem; margin-bottom:1rem; }
+    .tab { padding:.4rem .9rem; border-radius:6px; border:1px solid var(--border); background:transparent; color:var(--text-muted); cursor:pointer; font-size:.8rem; }
+    .tab.active { background:var(--primary); color:#fff; border-color:var(--primary); }
+    pre { background:var(--bg); border:1px solid var(--border); border-radius:6px; padding:.75rem; overflow:auto; font-size:.75rem; max-height:260px; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">🚀 TrainInfer</span>
+    <nav>
+      <a href="/">工作台</a>
+      <a href="/performance-profiles">性能画像库</a>
+      <a href="/perf-profile" class="active">异构性能画像</a>
+      <a href="/tidal-scheduler">潮汐调度</a>
+    </nav>
+  </header>
+
+  <main>
+    <h1>异构性能画像</h1>
+    <p class="subtitle">
+      只使用实测数据。总吞吐与有效吞吐分开统计，任一项关键指标缺失即标注「无法评估」，不进入自动选型。
+    </p>
+
+    <div class="card">
+      <h2>标准请求集</h2>
+      <div id="sets"><div class="empty">加载中…</div></div>
+    </div>
+
+    <div class="card">
+      <h2>实测运行记录</h2>
+      <div id="runs"><div class="empty">加载中…</div></div>
+    </div>
+
+    <div class="card">
+      <h2>三层对照</h2>
+      <div class="tabs" id="layer-tabs">
+        <button class="tab active" data-layer="device">硬件性能</button>
+        <button class="tab" data-layer="engine">推理引擎</button>
+        <button class="tab" data-layer="business">业务成本</button>
+      </div>
+      <div id="compare"><div class="empty">选择层级后加载</div></div>
+    </div>
+
+    <div class="card">
+      <h2>选型推荐</h2>
+      <div class="row">
+        <div class="field"><label>模型</label><input id="rec-model" placeholder="qwen3-coder:30b"></div>
+        <div class="field"><label>目标并发</label><input id="rec-concurrency" type="number" value="16" min="1"></div>
+        <div class="field"><label>TTFT 阈值 (ms)</label><input id="rec-ttft" type="number" value="1000" min="1"></div>
+        <div class="field"><label>TPOT 阈值 (ms)</label><input id="rec-tpot" type="number" value="50" min="1"></div>
+        <div class="field"><label>延迟分位</label>
+          <select id="rec-pct"><option value="p95">P95</option><option value="p99">P99（需单独给 P99 阈值）</option></select>
+        </div>
+        <div class="field"><label>请求集</label><select id="rec-set"></select></div>
+        <button class="btn" id="rec-run">生成推荐</button>
+      </div>
+      <div id="recommend"></div>
+    </div>
+
+    <div class="card">
+      <h2>国产卡适配状态</h2>
+      <div class="muted">只表示可运行性。未取得真机跑通证据前，不输出任何昇腾 / 海光性能数字。</div>
+      <div id="domestic" style="margin-top:1rem"></div>
+    </div>
+  </main>
+
+  <script>
+    const fmt = (v, digits = 1) => (v === null || v === undefined) ? '—' : Number(v).toFixed(digits);
+    const badge = (text, cls) => `<span class="badge ${cls}">${text}</span>`;
+
+    function sourceBadge(source) {
+      if (source === 'measured') return badge('实测', 'badge-ok');
+      if (source === 'estimated') return badge('估算', 'badge-warn');
+      if (source === 'demo') return badge('演示', 'badge-bad');
+      return badge('未采集', 'badge-muted');
+    }
+
+    async function getJSON(url) {
+      const resp = await fetch(url);
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      return data;
+    }
+
+    async function loadSets() {
+      const box = document.getElementById('sets');
+      try {
+        const data = await getJSON('/api/v2/perf/request-sets');
+        const select = document.getElementById('rec-set');
+        select.innerHTML = data.requestSets.map(s =>
+          `<option value="${s.setId}">${s.setId}</option>`).join('');
+        box.innerHTML = `<table><thead><tr>
+            <th>请求集</th><th>工作负载</th><th>输入 token</th><th>输出 token</th><th>并发阶梯</th><th>哈希</th>
+          </tr></thead><tbody>` + data.requestSets.map(s => `
+            <tr>
+              <td><strong>${s.setId}</strong><div class="muted">${s.description || ''}</div></td>
+              <td>${s.workload}</td>
+              <td>${s.inputTokens ? `p50 ${s.inputTokens.p50} / p95 ${s.inputTokens.p95}` : '—'}</td>
+              <td>${s.outputTokens ? `p50 ${s.outputTokens.p50} / p95 ${s.outputTokens.p95}` : (s.frames ? `${s.frames} 帧 / ${s.steps} 步` : '—')}</td>
+              <td>${(s.concurrencyLadder || []).join(' / ')}</td>
+              <td class="muted">${(s.hash || '').slice(0, 12)}</td>
+            </tr>`).join('') + '</tbody></table>';
+      } catch (err) {
+        box.innerHTML = `<div class="empty">请求集加载失败：${err.message}</div>`;
+      }
+    }
+
+    async function loadRuns() {
+      const box = document.getElementById('runs');
+      try {
+        const data = await getJSON('/api/v2/perf/runs');
+        if (!data.runs || data.runs.length === 0) {
+          box.innerHTML = '<div class="empty">暂无实测运行记录。用 scripts/collect/perf_run.py 采集后此处才会出现数据。</div>';
+          return;
+        }
+        box.innerHTML = `<div class="muted" style="margin-bottom:.75rem">
+            共 ${data.count} 条，其中可进入选型 ${data.selectable} 条
+          </div>
+          <table><thead><tr>
+            <th>运行</th><th>设备</th><th>并发</th><th class="num">总吞吐 req/s</th><th class="num">有效 tok/s</th>
+            <th class="num">达标率</th><th class="num">TTFT P95</th><th class="num">TPOT P95</th><th class="num">排队 P95</th><th>证据</th>
+          </tr></thead><tbody>` + data.runs.map((r, i) => {
+            const verdict = (data.evaluations || [])[i] || {};
+            const ok = verdict.status === 'ok';
+            const missing = (verdict.missing || []).map(m => m.field).join(', ');
+            return `<tr>
+              <td><strong>${r.runId || '—'}</strong><div class="muted">${r.engine || ''} ${r.engineVersion || ''}</div></td>
+              <td>${r.deviceModel || '—'}<div class="muted">${r.model || ''} ${r.precision || ''}</div></td>
+              <td class="num">${r.concurrency ?? '—'}</td>
+              <td class="num">${fmt(r.throughputRps, 2)}</td>
+              <td class="num">${fmt(r.goodputTokensPerSecond, 1)}</td>
+              <td class="num">${r.sloAttainment === null || r.sloAttainment === undefined ? '—' : fmt(r.sloAttainment * 100, 1) + '%'}</td>
+              <td class="num">${fmt(r.ttftP95Ms, 1)}</td>
+              <td class="num">${fmt(r.tpotP95Ms, 2)}</td>
+              <td class="num">${fmt(r.queueP95Ms, 1)}</td>
+              <td>${ok ? badge('可用于选型', 'badge-ok') : badge('无法评估', 'badge-warn')}
+                  ${r.source ? sourceBadge(r.source) : ''}
+                  ${!ok && missing ? `<div class="muted">缺：${missing}</div>` : ''}</td>
+            </tr>`;
+          }).join('') + '</tbody></table>';
+      } catch (err) {
+        box.innerHTML = `<div class="empty">运行记录加载失败：${err.message}</div>`;
+      }
+    }
+
+    async function loadCompare(layer) {
+      const box = document.getElementById('compare');
+      box.innerHTML = '<div class="empty">加载中…</div>';
+      try {
+        const data = await getJSON(`/api/v2/perf/compare?layer=${encodeURIComponent(layer)}`);
+        if (data.status === 'no_evidence') {
+          box.innerHTML = `<div class="empty">${data.message}</div>`;
+          return;
+        }
+        if (data.status === 'incomparable') {
+          box.innerHTML = `<div class="empty">${data.message}</div>` +
+            `<table><thead><tr><th>字段</th><th>原因</th><th>取值</th></tr></thead><tbody>` +
+            data.incomparable.map(i => `<tr><td>${i.field || '—'}</td><td>${i.message}</td>
+              <td class="muted">${(i.values || []).join(' / ') || '—'}</td></tr>`).join('') +
+            '</tbody></table>';
+          return;
+        }
+        if (data.status === 'single_group') {
+          box.innerHTML = `<div class="empty">${data.message}</div>` +
+            `<table><thead><tr><th>组</th><th class="num">有效 tok/s</th><th class="num">达标率</th><th>运行</th></tr></thead><tbody>` +
+            data.groups.map(g => `<tr><td>${g.group}</td>
+              <td class="num">${fmt(g.metrics.goodputTokensPerSecond, 1)}</td>
+              <td class="num">${fmt((g.metrics.sloAttainment || 0) * 100, 1)}%</td>
+              <td class="muted">${g.runId}</td></tr>`).join('') + '</tbody></table>';
+          return;
+        }
+        box.innerHTML = `<div class="muted" style="margin-bottom:.75rem">${data.label}｜指标：${data.metric}</div>
+          <table><thead><tr><th>组</th><th class="num">指标值</th><th class="num">相对差值</th>
+          <th class="num">总吞吐</th><th class="num">达标率</th><th>证据运行</th></tr></thead><tbody>` +
+          data.groups.map(g => `<tr>
+            <td>${g.group}${g.group === data.best ? ' ' + badge('最优', 'badge-ok') : ''}</td>
+            <td class="num">${fmt(g.value, 2)}</td>
+            <td class="num">${g.deltaPct > 0 ? '+' : ''}${fmt(g.deltaPct, 1)}%</td>
+            <td class="num">${fmt(g.metrics.throughputRps, 2)}</td>
+            <td class="num">${fmt((g.metrics.sloAttainment || 0) * 100, 1)}%</td>
+            <td class="muted">${g.runId}</td></tr>`).join('') + '</tbody></table>' +
+          `<div class="note">差值以最差组为基准，仅代表同请求集、同模型、同精度下的实测差异。</div>`;
+      } catch (err) {
+        box.innerHTML = `<div class="empty">对照失败：${err.message}</div>`;
+      }
+    }
+
+    async function runRecommend() {
+      const box = document.getElementById('recommend');
+      const params = new URLSearchParams({
+        model: document.getElementById('rec-model').value.trim(),
+        concurrency: document.getElementById('rec-concurrency').value,
+        ttftP95Ms: document.getElementById('rec-ttft').value,
+        tpotP95Ms: document.getElementById('rec-tpot').value,
+        set: document.getElementById('rec-set').value,
+        pct: document.getElementById('rec-pct').value,
+      });
+      box.innerHTML = '<div class="empty">计算中…</div>';
+      try {
+        const data = await getJSON(`/api/v2/perf/recommend?${params.toString()}`);
+        if (data.status !== 'ok') {
+          box.innerHTML = `<div class="empty">${data.message || '无法给出推荐'}</div>` +
+            (data.excluded && data.excluded.length
+              ? `<table><thead><tr><th>被排除的运行</th><th>原因</th><th>说明</th></tr></thead><tbody>` +
+                data.excluded.map(e => `<tr><td class="muted">${e.runId || '—'}</td><td>${e.reason}</td>
+                  <td class="muted">${e.message || (e.missing || []).join(', ')}</td></tr>`).join('') + '</tbody></table>'
+              : '');
+          return;
+        }
+        const rec = data.recommendation;
+        const ev = rec.evidence || {};
+        box.innerHTML = `<div class="rec">
+            <div style="font-size:1.05rem;font-weight:600;margin-bottom:.5rem">
+              ${rec.deviceModel} × ${rec.replicas} 副本（${rec.totalGpus} 卡）· ${rec.engine || ''} ${rec.engineVersion || ''}
+            </div>
+            <div class="muted">${rec.reasoning}</div>
+            <div class="evidence">
+              实测依据：并发 ${rec.basisConcurrency} 下有效吞吐 ${fmt(ev.goodputTokensPerSecond, 1)} tok/s，
+              TTFT P95 ${fmt(ev.ttftP95Ms, 1)}ms / P99 ${fmt(ev.ttftP99Ms, 1)}ms，
+              TPOT P95 ${fmt(ev.tpotP95Ms, 2)}ms，达标率 ${fmt((ev.sloAttainment || 0) * 100, 1)}%，
+              错误率 ${fmt(ev.errorRatePct, 2)}%，排队 P95 ${fmt(ev.queueP95Ms, 1)}ms。<br>
+              环境指纹 ${(ev.fingerprintHash || '').slice(0, 12)}，请求集 ${(ev.requestSetHash || '').slice(0, 12)}，
+              置信度 ${fmt(rec.confidence * 100, 0)}%。
+            </div>
+          </div>
+          ${(data.alternatives || []).length ? `<table style="margin-top:1rem"><thead><tr>
+              <th>备选</th><th class="num">副本</th><th class="num">总卡数</th><th class="num">置信度</th></tr></thead><tbody>` +
+            data.alternatives.map(a => `<tr><td>${a.deviceModel} · ${a.engine || ''}</td>
+              <td class="num">${a.replicas}</td><td class="num">${a.totalGpus}</td>
+              <td class="num">${fmt(a.confidence * 100, 0)}%</td></tr>`).join('') + '</tbody></table>' : ''}
+          <div class="note">${(data.notes || []).join('；')}</div>`;
+      } catch (err) {
+        box.innerHTML = `<div class="empty">推荐失败：${err.message}</div>`;
+      }
+    }
+
+    async function loadDomestic() {
+      const box = document.getElementById('domestic');
+      try {
+        const data = await getJSON('/api/v2/perf/domestic');
+        box.innerHTML = `<table><thead><tr><th>适配器</th><th>设备</th><th>状态</th><th>最近探测</th><th>性能数据</th></tr></thead><tbody>` +
+          data.adapters.map(a => {
+            const st = a.lastProbe ? a.lastProbe.status : 'unprobed';
+            const cls = st === 'ready' ? 'badge-ok' : (st === 'blocked' ? 'badge-warn' : 'badge-muted');
+            return `<tr>
+              <td><strong>${a.adapterId}</strong><div class="muted">${a.note || ''}</div></td>
+              <td>${a.deviceModel}</td>
+              <td>${badge(st, cls)}</td>
+              <td class="muted">${a.lastProbe ? (a.lastProbe.recordedAt || '') : '尚未探测'}</td>
+              <td>${a.perfMeasured ? badge('已有实测', 'badge-ok') : badge('无（禁止外推）', 'badge-muted')}</td>
+            </tr>`;
+          }).join('') + '</tbody></table>' +
+          `<div class="note">${data.message}</div>`;
+      } catch (err) {
+        box.innerHTML = `<div class="empty">适配状态加载失败：${err.message}</div>`;
+      }
+    }
+
+    document.querySelectorAll('#layer-tabs .tab').forEach(tab => {
+      tab.addEventListener('click', () => {
+        document.querySelectorAll('#layer-tabs .tab').forEach(t => t.classList.remove('active'));
+        tab.classList.add('active');
+        loadCompare(tab.dataset.layer);
+      });
+    });
+    document.getElementById('rec-run').addEventListener('click', runRecommend);
+
+    loadSets();
+    loadRuns();
+    loadCompare('device');
+    loadDomestic();
+  </script>
+</body>
+</html>

@@ -27,7 +27,12 @@
   <!-- 页头 -->
   <div class="page-head">
     <h1>集群作业管理</h1>
-    <p>管理 TrainInferJob 分布式训练作业，支持 Volcano gang 调度、潮汐协作与检查点恢复</p>
+    <p>管理分布式训练作业，查看调度状态和检查点。</p>
+    <div class="row" style="margin-top:14px">
+      <a class="btn btn-ghost" href="#grpo">提交 verl GRPO 作业 ↓</a>
+      <a class="btn btn-ghost" href="/training-monitor">训练监控</a>
+      <a class="btn btn-ghost" href="/cluster-access">检查集群连接</a>
+    </div>
   </div>
 
   <!-- 潮汐准入门禁：当前被冻结、暂停接收 Silver 作业的设备池 -->
@@ -333,7 +338,9 @@
         return false;
       }
       // 其它错误：保留现有列表，仅在通知条提示
-      setNotice("cluster-notice", "error", "刷新失败：" + error.message);
+      if (!el("jobs").children.length) el("jobs-empty").style.display = "none";
+      setNotice("cluster-notice", "error", "无法读取 TrainInferJob 列表。" +
+        (error.message.includes("404") ? "请检查集群接口和 TrainInferJob 资源是否已安装（HTTP 404）。" : error.message));
       return false;
     }
   }

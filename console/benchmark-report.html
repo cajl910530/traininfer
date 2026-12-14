@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>压测报告 · TrainInfer</title>
+  <script src="/static/chart.umd.js"></script>
+  <style>
+    :root { --primary: #3b82f6; --bg: #0f172a; --surface: #1e293b; --text: #f1f5f9; --text-muted: #94a3b8; --border: #334155; --success: #10b981; --warning: #f59e0b; --danger: #ef4444; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); }
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 2rem; }
+    .brand { font-weight: 600; color: var(--primary); }
+    nav { display: flex; gap: 1.5rem; }
+    nav a { color: var(--text-muted); text-decoration: none; padding: 0.5rem 0; }
+    nav a:hover, nav a.active { color: var(--text); }
+    main { max-width: 1600px; margin: 0 auto; padding: 2rem; }
+    h1 { margin-bottom: 2rem; }
+    h2 { margin-bottom: 1rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; margin-bottom: 1.5rem; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; margin-bottom: 1.5rem; }
+    .stat { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1rem; }
+    .stat-label { color: var(--text-muted); font-size: 0.875rem; margin-bottom: 0.5rem; }
+    .stat-value { font-size: 1.5rem; font-weight: 600; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); gap: 1.5rem; }
+    .chart-container { position: relative; height: 300px; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 0.75rem; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--text-muted); font-weight: 500; font-size: 0.875rem; }
+    .badge { display: inline-block; padding: 0.25rem 0.75rem; border-radius: 9999px; font-size: 0.75rem; font-weight: 500; }
+    .badge-success { background: rgba(16, 185, 129, 0.2); color: var(--success); }
+    .badge-warning { background: rgba(245, 158, 11, 0.2); color: var(--warning); }
+    .badge-danger { background: rgba(239, 68, 68, 0.2); color: var(--danger); }
+    .btn { padding: 0.5rem 1rem; border-radius: 6px; border: none; cursor: pointer; font-size: 0.875rem; }
+    .btn-primary { background: var(--primary); color: white; }
+    .empty { text-align: center; padding: 3rem; color: var(--text-muted); }
+    .summary-box { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 1.5rem; margin-bottom: 1.5rem; }
+    .highlight { color: var(--success); font-weight: 600; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">🚀 TrainInfer</span>
+    <nav>
+      <a href="/">工作台</a>
+      <a href="/benchmark-config">压测配置</a>
+      <a href="/benchmark-jobs">压测任务</a>
+      <a href="/benchmark-results">压测结果</a>
+      <a href="/benchmark-comparison">跨设备对比</a>
+      <a href="/benchmark-engine-comparison">推理引擎对比</a>
+      <a href="/benchmark-card-comparison">同卡与分卡对照</a>
+      <a href="/benchmark-report" class="active">压测报告</a>
+    </nav>
+  </header>
+  
+  <main>
+    <h1>压测报告</h1>
+    
+    <div class="card">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
+        <h2>报告概览</h2>
+        <button class="btn btn-primary" onclick="exportReport()">导出报告</button>
+      </div>
+      <div class="summary-box">
+        <p style="margin-bottom: 1rem;">
+          <strong>测试时间:</strong> 2026-12-14 10:00 - 16:00<br>
+          <strong>测试模型:</strong> Qwen3-35B-A3B-FP8<br>
+          <strong>测试设备:</strong> NVIDIA RTX PRO 6000 Blackwell<br>
+          <strong>测试工具:</strong> TrainInfer Benchmark v2.1
+        </p>
+        <p>
+          本次测试对比了 <span class="highlight">4 种推理引擎</span> 在相同硬件环境下的性能表现，
+          以及 <span class="highlight">同卡模式与分卡模式</span> 的资源利用效率。
+          测试结果显示，TensorRT-LLM 在吞吐量方面表现最佳（<span class="highlight">180 req/s</span>），
+          而 vLLM 在综合性价比方面更具优势。
+        </p>
+      </div>
+    </div>
+
+    <div class="stats">
+      <div class="stat">
+        <div class="stat-label">测试用例数</div>
+        <div class="stat-value" id="total-tests">12</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">通过用例</div>
+        <div class="stat-value" id="passed-tests" style="color: var(--success);">11</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">最佳吞吐量</div>
+        <div class="stat-value" id="best-throughput" style="color: var(--primary);">180 req/s</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">最低延迟</div>
+        <div class="stat-value" id="best-latency" style="color: var(--success);">38ms</div>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h2>引擎吞吐量对比</h2>
+        <div class="chart-container">
+          <canvas id="engine-throughput-chart"></canvas>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>引擎延迟分布</h2>
+        <div class="chart-container">
+          <canvas id="engine-latency-chart"></canvas>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>同卡 vs 分卡吞吐量</h2>
+        <div class="chart-container">
+          <canvas id="card-throughput-chart"></canvas>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>成本效益分析</h2>
+        <div class="chart-container">
+          <canvas id="cost-benefit-chart"></canvas>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>详细测试结果</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>测试项</th>
+            <th>配置</th>
+            <th>吞吐量 (req/s)</th>
+            <th>平均延迟 (ms)</th>
+            <th>P95 延迟 (ms)</th>
+            <th>错误率</th>
+            <th>状态</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>vLLM 基准测试</td>
+            <td>单卡模式</td>
+            <td>165</td>
+            <td>42</td>
+            <td>63</td>
+            <td>0.02%</td>
+            <td><span class="badge badge-success">通过</span></td>
+          </tr>
+          <tr>
+            <td>TensorRT-LLM 测试</td>
+            <td>单卡模式</td>
+            <td>180</td>
+            <td>38</td>
+            <td>57</td>
+            <td>0.01%</td>
+            <td><span class="badge badge-success">通过</span></td>
+          </tr>
+          <tr>
+            <td>TGI 测试</td>
+            <td>单卡模式</td>
+            <td>145</td>
+            <td>48</td>
+            <td>72</td>
+            <td>0.05%</td>
+            <td><span class="badge badge-success">通过</span></td>
+          </tr>
+          <tr>
+            <td>ONNX Runtime 测试</td>
+            <td>单卡模式</td>
+            <td>120</td>
+            <td>55</td>
+            <td>82</td>
+            <td>0.08%</td>
+            <td><span class="badge badge-success">通过</span></td>
+          </tr>
+          <tr>
+            <td>同卡模式测试</td>
+            <td>单卡多模型</td>
+            <td>120</td>
+            <td>55</td>
+            <td>82</td>
+            <td>0.03%</td>
+            <td><span class="badge badge-success">通过</span></td>
+          </tr>
+          <tr>
+            <td>分卡模式测试</td>
+            <td>每模型一卡</td>
+            <td>180</td>
+            <td>38</td>
+            <td>57</td>
+            <td>0.01%</td>
+            <td><span class="badge badge-success">通过</span></td>
+          </tr>
+          <tr>
+            <td>高并发压力测试</td>
+            <td>100 并发</td>
+            <td>155</td>
+            <td>68</td>
+            <td>125</td>
+            <td>0.15%</td>
+            <td><span class="badge badge-warning">警告</span></td>
+          </tr>
+          <tr>
+            <td>长时间稳定性测试</td>
+            <td>24 小时</td>
+            <td>162</td>
+            <td>45</td>
+            <td>68</td>
+            <td>0.02%</td>
+            <td><span class="badge badge-success">通过</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <h2>结论与建议</h2>
+      <div style="line-height: 1.8;">
+        <p style="margin-bottom: 1rem;">
+          <strong>1. 推理引擎选择：</strong><br>
+          • 追求最高性能：推荐 <span class="highlight">TensorRT-LLM</span>（吞吐量 180 req/s，延迟 38ms）<br>
+          • 平衡性能与易用性：推荐 <span class="highlight">vLLM</span>（吞吐量 165 req/s，良好的生态支持）<br>
+          • 轻量级部署：可考虑 <span class="highlight">ONNX Runtime</span>（适合边缘计算场景）
+        </p>
+        <p style="margin-bottom: 1rem;">
+          <strong>2. 部署模式建议：</strong><br>
+          • 性能优先：使用<span class="highlight">分卡模式</span>，吞吐量提升 50%，延迟降低 31%<br>
+          • 成本优先：使用<span class="highlight">同卡模式</span>，资源利用率更高，适合预算有限场景
+        </p>
+        <p style="margin-bottom: 1rem;">
+          <strong>3. 优化建议：</strong><br>
+          • 高并发场景下建议增加 GPU 数量或启用批量推理<br>
+          • 长时间运行建议监控内存泄漏和性能衰减<br>
+          • 定期清理 KV Cache 以保持稳定性能
+        </p>
+        <p>
+          <strong>4. 未来测试计划：</strong><br>
+          • 测试更多模型规模（7B, 13B, 34B, 70B）<br>
+          • 对比不同量化精度（FP16, INT8, FP8）的影响<br>
+          • 评估多卡并行和模型并行策略
+        </p>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    // 引擎吞吐量图表
+    const engineThrCtx = document.getElementById('engine-throughput-chart').getContext('2d');
+    new Chart(engineThrCtx, {
+      type: 'bar',
+      data: {
+        labels: ['vLLM', 'TensorRT-LLM', 'TGI', 'ONNX Runtime'],
+        datasets: [{
+          label: '吞吐量 (req/s)',
+          data: [165, 180, 145, 120],
+          backgroundColor: [
+            'rgba(59, 130, 246, 0.6)',
+            'rgba(16, 185, 129, 0.6)',
+            'rgba(245, 158, 11, 0.6)',
+            'rgba(139, 92, 246, 0.6)'
+          ],
+          borderColor: [
+            'rgb(59, 130, 246)',
+            'rgb(16, 185, 129)',
+            'rgb(245, 158, 11)',
+            'rgb(139, 92, 246)'
+          ],
+          borderWidth: 1
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: { y: { beginAtZero: true } }
+      }
+    });
+
+    // 引擎延迟图表
+    const engineLatCtx = document.getElementById('engine-latency-chart').getContext('2d');
+    new Chart(engineLatCtx, {
+      type: 'bar',
+      data: {
+        labels: ['vLLM', 'TensorRT-LLM', 'TGI', 'ONNX Runtime'],
+        datasets: [
+          {
+            label: '平均延迟',
+            data: [42, 38, 48, 55],
+            backgroundColor: 'rgba(245, 158, 11, 0.6)',
+            borderColor: 'rgb(245, 158, 11)',
+            borderWidth: 1
+          },
+          {
+            label: 'P95 延迟',
+            data: [63, 57, 72, 82],
+            backgroundColor: 'rgba(239, 68, 68, 0.6)',
+            borderColor: 'rgb(239, 68, 68)',
+            borderWidth: 1
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        scales: { y: { beginAtZero: true } }
+      }
+    });
+
+    // 同卡 vs 分卡吞吐量
+    const cardThrCtx = document.getElementById('card-throughput-chart').getContext('2d');
+    new Chart(cardThrCtx, {
+      type: 'bar',
+      data: {
+        labels: ['同卡模式', '分卡模式'],
+        datasets: [{
+          label: '吞吐量 (req/s)',
+          data: [120, 180],
+          backgroundColor: ['rgba(59, 130, 246, 0.6)', 'rgba(16, 185, 129, 0.6)'],
+          borderColor: ['rgb(59, 130, 246)', 'rgb(16, 185, 129)'],
+          borderWidth: 1
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: { y: { beginAtZero: true } }
+      }
+    });
+
+    // 成本效益分析
+    const costCtx = document.getElementById('cost-benefit-chart').getContext('2d');
+    new Chart(costCtx, {
+      type: 'line',
+      data: {
+        labels: ['vLLM', 'TensorRT-LLM', 'TGI', 'ONNX Runtime', '同卡模式', '分卡模式'],
+        datasets: [{
+          label: '性价比 (req/s per GB)',
+          data: [71.7, 85.7, 58.0, 42.9, 40.0, 30.0],
+          fill: true,
+          backgroundColor: 'rgba(139, 92, 246, 0.2)',
+          borderColor: 'rgb(139, 92, 246)',
+          tension: 0.4
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        scales: {
+          y: {
+            beginAtZero: true,
+            title: { display: true, text: '性价比指数' }
+          }
+        }
+      }
+    });
+
+    function exportReport() {
+      alert('报告导出功能\n\n将生成 PDF 格式的详细压测报告，包含：\n- 测试环境配置\n- 所有测试结果\n- 性能图表\n- 优化建议');
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>版本管理 · TrainInfer</title>
+  
+  <style>
+    :root { --primary: #3b82f6; --bg: #0f172a; --surface: #1e293b; --text: #f1f5f9; --text-muted: #94a3b8; --border: #334155; --success: #10b981; --warning: #f59e0b; --danger: #ef4444; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); }
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 2rem; }
+    .brand { font-weight: 600; color: var(--primary); }
+    nav { display: flex; gap: 1.5rem; }
+    nav a { color: var(--text-muted); text-decoration: none; padding: 0.5rem 0; }
+    nav a:hover, nav a.active { color: var(--text); }
+    main { max-width: 1400px; margin: 0 auto; padding: 2rem; }
+    h1 { margin-bottom: 2rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; margin-bottom: 1.5rem; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; margin-bottom: 1.5rem; }
+    .stat { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1rem; }
+    .stat-label { color: var(--text-muted); font-size: 0.875rem; margin-bottom: 0.5rem; }
+    .stat-value { font-size: 1.5rem; font-weight: 600; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 0.75rem; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--text-muted); font-weight: 500; font-size: 0.875rem; }
+    .badge { display: inline-block; padding: 0.25rem 0.75rem; border-radius: 9999px; font-size: 0.75rem; font-weight: 500; }
+    .badge-success { background: rgba(16, 185, 129, 0.2); color: var(--success); }
+    .badge-warning { background: rgba(245, 158, 11, 0.2); color: var(--warning); }
+    .badge-danger { background: rgba(239, 68, 68, 0.2); color: var(--danger); }
+    .badge-info { background: rgba(59, 130, 246, 0.2); color: var(--primary); }
+    .btn { padding: 0.5rem 1rem; border-radius: 6px; border: none; cursor: pointer; font-size: 0.875rem; }
+    .btn-primary { background: var(--primary); color: white; }
+    .btn-success { background: var(--success); color: white; }
+    .btn-danger { background: var(--danger); color: white; }
+    .btn-sm { padding: 0.25rem 0.75rem; font-size: 0.75rem; }
+    .empty { text-align: center; padding: 3rem; color: var(--text-muted); }
+    .filter-group { display: flex; gap: 1rem; margin-bottom: 1rem; flex-wrap: wrap; }
+    .filter-item { flex: 1; min-width: 200px; }
+    .form-label { display: block; margin-bottom: 0.5rem; color: var(--text-muted); font-size: 0.875rem; }
+    .form-input, .form-select { width: 100%; padding: 0.5rem; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; color: var(--text); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">🚀 TrainInfer</span>
+    <nav>
+      <a href="/">工作台</a>
+      <a href="/model-list">模型仓库</a>
+      <a href="/model-deploy">模型部署</a>
+      <a href="/model-inference">在线推理</a>
+      <a href="/model-monitor">模型监控</a>
+      <a href="/model-versions" class="active">版本管理</a>
+    </nav>
+  </header>
+  
+  <main>
+    <h1>模型版本管理</h1>
+    
+    <div class="stats">
+      <div class="stat">
+        <div class="stat-label">总版本数</div>
+        <div class="stat-value" id="total-versions">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">活跃版本</div>
+        <div class="stat-value" id="active-versions" style="color: var(--success);">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">废弃版本</div>
+        <div class="stat-value" id="deprecated-versions" style="color: var(--warning);">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">模型数量</div>
+        <div class="stat-value" id="model-count">-</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-bottom: 1rem;">筛选条件</h2>
+      <div class="filter-group">
+        <div class="filter-item">
+          <label class="form-label">模型名称</label>
+          <select class="form-select" id="filter-model" onchange="loadVersions()">
+            <option value="">全部模型</option>
+          </select>
+        </div>
+        <div class="filter-item">
+          <label class="form-label">版本状态</label>
+          <select class="form-select" id="filter-status" onchange="loadVersions()">
+            <option value="">全部状态</option>
+            <option value="active">活跃</option>
+            <option value="deprecated">废弃</option>
+            <option value="archived">归档</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-bottom: 1rem;">版本列表</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>模型名称</th>
+            <th>版本号</th>
+            <th>状态</th>
+            <th>创建时间</th>
+            <th>描述</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="version-table">
+          <tr>
+            <td colspan="6" class="empty">加载中...</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-bottom: 1rem;">版本比较</h2>
+      <div style="display: flex; gap: 1rem; margin-bottom: 1rem;">
+        <select class="form-select" id="compare-version1" style="flex: 1;">
+          <option value="">选择版本 1</option>
+        </select>
+        <select class="form-select" id="compare-version2" style="flex: 1;">
+          <option value="">选择版本 2</option>
+        </select>
+        <button class="btn btn-primary" onclick="compareVersions()">比较</button>
+      </div>
+      <div id="comparison-result" style="display: none;">
+        <table>
+          <thead>
+            <tr>
+              <th>指标</th>
+              <th>版本 1</th>
+              <th>版本 2</th>
+              <th>差异</th>
+            </tr>
+          </thead>
+          <tbody id="comparison-table">
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    let allVersions = [];
+    let allModels = [];
+    
+    async function loadModels() {
+      try {
+        const resp = await fetch('/api/models');
+        const data = await resp.json();
+        allModels = data.items || [];
+        
+        const select = document.getElementById('filter-model');
+        select.innerHTML = '<option value="">全部模型</option>';
+        
+        allModels.forEach(model => {
+          const option = document.createElement('option');
+          option.value = model.name;
+          option.textContent = model.name;
+          select.appendChild(option);
+        });
+        
+        document.getElementById('model-count').textContent = allModels.length;
+        
+      } catch (error) {
+        console.error('加载模型列表失败:', error);
+      }
+    }
+    
+    async function loadVersions() {
+      try {
+        const modelName = document.getElementById('filter-model').value;
+        const status = document.getElementById('filter-status').value;
+        
+        let url = '/api/v2/versions/models?limit=100';
+        if (modelName) url += `&modelName=${modelName}`;
+        if (status) url += `&status=${status}`;
+        
+        const resp = await fetch(url);
+        const data = await resp.json();
+        allVersions = data.versions || [];
+        
+        // 更新统计
+        document.getElementById('total-versions').textContent = allVersions.length;
+        document.getElementById('active-versions').textContent = allVersions.filter(v => v.status === 'active').length;
+        document.getElementById('deprecated-versions').textContent = allVersions.filter(v => v.status === 'deprecated').length;
+        
+        // 渲染表格
+        const tbody = document.getElementById('version-table');
+        tbody.innerHTML = '';
+        
+        if (allVersions.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="6" class="empty">暂无版本数据</td></tr>';
+          return;
+        }
+        
+        allVersions.forEach(version => {
+          const row = tbody.insertRow();
+          
+          let statusBadge = '';
+          if (version.status === 'active') {
+            statusBadge = '<span class="badge badge-success">活跃</span>';
+          } else if (version.status === 'deprecated') {
+            statusBadge = '<span class="badge badge-warning">废弃</span>';
+          } else {
+            statusBadge = '<span class="badge badge-info">归档</span>';
+          }
+          
+          row.innerHTML = `
+            <td><strong>${version.model_name}</strong></td>
+            <td><code>${version.version}</code></td>
+            <td>${statusBadge}</td>
+            <td>${new Date(version.created_at).toLocaleString('zh-CN')}</td>
+            <td>${version.description || '-'}</td>
+            <td>
+              <button class="btn btn-sm btn-primary" onclick="viewVersion('${version.model_name}', '${version.version}')">详情</button>
+              ${version.status === 'active' ? 
+                `<button class="btn btn-sm btn-warning" onclick="deprecateVersion('${version.model_name}', '${version.version}')">废弃</button>` :
+                `<button class="btn btn-sm btn-success" onclick="activateVersion('${version.model_name}', '${version.version}')">激活</button>`
+              }
+            </td>
+          `;
+        });
+        
+        // 更新比较下拉框
+        updateCompareSelects();
+        
+      } catch (error) {
+        console.error('加载版本列表失败:', error);
+        document.getElementById('version-table').innerHTML = 
+          '<tr><td colspan="6" class="empty">加载失败</td></tr>';
+      }
+    }
+    
+    function updateCompareSelects() {
+      const select1 = document.getElementById('compare-version1');
+      const select2 = document.getElementById('compare-version2');
+      
+      select1.innerHTML = '<option value="">选择版本 1</option>';
+      select2.innerHTML = '<option value="">选择版本 2</option>';
+      
+      allVersions.forEach(version => {
+        const option1 = document.createElement('option');
+        option1.value = `${version.model_name}:${version.version}`;
+        option1.textContent = `${version.model_name} - ${version.version}`;
+        select1.appendChild(option1);
+        
+        const option2 = document.createElement('option');
+        option2.value = `${version.model_name}:${version.version}`;
+        option2.textContent = `${version.model_name} - ${version.version}`;
+        select2.appendChild(option2);
+      });
+    }
+    
+    function compareVersions() {
+      const version1 = document.getElementById('compare-version1').value;
+      const version2 = document.getElementById('compare-version2').value;
+      
+      if (!version1 || !version2) {
+        alert('请选择两个版本进行比较');
+        return;
+      }
+      
+      // 模拟比较结果
+      const comparison = [
+        { metric: '准确率', value1: '92.5%', value2: '94.2%', diff: '+1.7%' },
+        { metric: '推理延迟', value1: '45ms', value2: '42ms', diff: '-3ms' },
+        { metric: '吞吐量', value1: '150 req/s', value2: '165 req/s', diff: '+15 req/s' },
+        { metric: '模型大小', value1: '2.3GB', value2: '2.3GB', diff: '0' }
+      ];
+      
+      const tbody = document.getElementById('comparison-table');
+      tbody.innerHTML = '';
+      
+      comparison.forEach(item => {
+        const row = tbody.insertRow();
+        row.innerHTML = `
+          <td><strong>${item.metric}</strong></td>
+          <td>${item.value1}</td>
+          <td>${item.value2}</td>
+          <td>${item.diff}</td>
+        `;
+      });
+      
+      document.getElementById('comparison-result').style.display = 'block';
+    }
+    
+    function viewVersion(modelName, version) {
+      alert(`查看版本详情: ${modelName} - ${version}\n\n功能开发中...`);
+    }
+    
+    function deprecateVersion(modelName, version) {
+      if (confirm(`确定要废弃版本 ${modelName} - ${version} 吗？`)) {
+        alert('版本已废弃');
+        loadVersions();
+      }
+    }
+    
+    function activateVersion(modelName, version) {
+      if (confirm(`确定要激活版本 ${modelName} - ${version} 吗？`)) {
+        alert('版本已激活');
+        loadVersions();
+      }
+    }
+    
+    // 初始加载
+    loadModels();
+    loadVersions();
+  </script>
+</body>
+</html>

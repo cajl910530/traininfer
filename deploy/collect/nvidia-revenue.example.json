@@ -1,0 +1,32 @@
+{
+  "_comment": "NVIDIA 计费/用量系统接入配置示例。复制为 nvidia-revenue.json 后按实际字段填写；mapping 的字段名必须是上游真实字段，写错会失败而不是写出错账。",
+  "source": "nvidia",
+  "endpoint": "https://nvidia.example.internal/api/usage/daily",
+  "auth": {
+    "header": "Authorization",
+    "env": "NVIDIA_API_TOKEN"
+  },
+  "query": {
+    "days": 7,
+    "account": "REPLACE_ME"
+  },
+  "currency": "CNY",
+  "mapping": {
+    "date": "usage_date",
+    "totalRevenue": "charge_amount",
+    "inferenceRevenue": "inference_amount",
+    "trainingRevenue": "training_amount",
+    "requestsCount": "request_count",
+    "totalCost": "billed_cost",
+    "gpuHours": "gpu_hours"
+  },
+  "_local_export_alternative": {
+    "source": "nvidia",
+    "file": "/var/lib/traininfer/nvidia-usage-export.json",
+    "mapping": {
+      "date": "usage_date",
+      "totalRevenue": "charge_amount",
+      "requestsCount": "request_count"
+    }
+  }
+}

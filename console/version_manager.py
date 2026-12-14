@@ -5,6 +5,7 @@ Implements model version management and canary deployment as described in SOLUTI
 Manages model versions, service revisions, and traffic routing.
 """
 
+from _timeutil import utc_now  # noqa: E402
 import hashlib
 import json
 import os
@@ -164,7 +165,7 @@ class ServiceRevision:
 
     def __post_init__(self):
         if not self.created_at:
-            self.created_at = datetime.utcnow().isoformat() + "Z"
+            self.created_at = utc_now().isoformat() + "Z"
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -206,7 +207,7 @@ class TrafficRule:
 
     def __post_init__(self):
         if not self.created_at:
-            self.created_at = datetime.utcnow().isoformat() + "Z"
+            self.created_at = utc_now().isoformat() + "Z"
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -296,7 +297,7 @@ class VersionManager:
 
     def register_service(self, service_id: str, service_name: str, description: Optional[str] = None) -> bool:
         """Register a service."""
-        now = datetime.utcnow().isoformat() + "Z"
+        now = utc_now().isoformat() + "Z"
 
         with sqlite3.connect(self.db_path) as conn:
             conn.execute(
@@ -357,7 +358,7 @@ class VersionManager:
             return False, digest_errors[0]
 
         combined_digest = version.compute_digest()
-        now = datetime.utcnow().isoformat() + "Z"
+        now = utc_now().isoformat() + "Z"
 
         with sqlite3.connect(self.db_path) as conn:
             try:
@@ -414,7 +415,7 @@ class VersionManager:
         validation_errors.extend(digest_errors)
 
         # Update version status
-        now = datetime.utcnow().isoformat() + "Z"
+        now = utc_now().isoformat() + "Z"
 
         with sqlite3.connect(self.db_path) as conn:
             if validation_errors:
@@ -573,7 +574,7 @@ class VersionManager:
         if version.status != VersionStatus.SERVICEABLE:
             return False, "MODEL_VERSION_NOT_SERVICEABLE"
 
-        now = datetime.utcnow().isoformat() + "Z"
+        now = utc_now().isoformat() + "Z"
 
         with sqlite3.connect(self.db_path) as conn:
             try:
@@ -711,7 +712,7 @@ class VersionManager:
         if not revision:
             return False, "REVISION_NOT_FOUND"
 
-        now = datetime.utcnow().isoformat() + "Z"
+        now = utc_now().isoformat() + "Z"
 
         with sqlite3.connect(self.db_path) as conn:
             try:

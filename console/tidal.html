@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>潮汐编排 · 训推一体化平台</title>
   <link rel="stylesheet" href="/static/console.css">
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <script src="/static/chart.umd.js"></script>
   <style>
     :root {
       --primary: #3b82f6;
@@ -878,37 +878,25 @@
 
     // 测试推理
     async function testInference() {
-      const prompt = document.getElementById('test-prompt').value;
       const resultEl = document.getElementById('inference-result');
-      
+
       resultEl.classList.remove('hidden');
-      resultEl.textContent = '推理中...';
-      
-      try {
-        const res = await fetch('/api/tidal/inference/test', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ prompt, max_tokens: 50 })
-        });
-        const data = await res.json();
-        
-        resultEl.textContent = JSON.stringify(data, null, 2);
-      } catch (err) {
-        resultEl.textContent = '错误: ' + err.message;
-      }
+      resultEl.textContent = '该功能未实现：服务端没有 /api/tidal/inference/test 端点。';
     }
 
     // 健康检查
     async function checkHealth() {
       const resultEl = document.getElementById('inference-result');
-      
+
       resultEl.classList.remove('hidden');
       resultEl.textContent = '检查中...';
-      
+
       try {
-        const res = await fetch('/api/tidal/inference/health');
+        // /api/tidal/inference/health never existed; /api/tidal/status is the real one.
+        const res = await fetch('/api/tidal/status');
+        if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
-        
+
         resultEl.textContent = JSON.stringify(data, null, 2);
       } catch (err) {
         resultEl.textContent = '错误: ' + err.message;

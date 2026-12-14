@@ -1,320 +1,362 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>潮汐调度 - TrainInfer</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>调度时间轴 · TrainInfer</title>
+  <script src="/static/chart.umd.js"></script>
   <style>
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #f5f7fa; color: #333; }
-    .nav { background: #1a1a2e; padding: 1rem 2rem; display: flex; gap: 1.5rem; }
-    .nav a { color: #fff; text-decoration: none; padding: 0.5rem 1rem; border-radius: 4px; transition: background 0.2s; }
-    .nav a:hover, .nav a.active { background: #16213e; }
-    .container { max-width: 1400px; margin: 0 auto; padding: 2rem; }
-    h1 { margin-bottom: 1.5rem; color: #1a1a2e; }
+    :root { --primary: #3b82f6; --success: #10b981; --warning: #f59e0b; --danger: #ef4444; --bg: #0f172a; --surface: #1e293b; --text: #f1f5f9; --text-muted: #94a3b8; --border: #334155; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); }
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 2rem; }
+    .brand { font-weight: 600; color: var(--primary); }
+    nav { display: flex; gap: 1.5rem; }
+    nav a { color: var(--text-muted); text-decoration: none; padding: 0.5rem 0; }
+    nav a:hover, nav a.active { color: var(--text); border-bottom: 2px solid var(--primary); }
+    main { max-width: 1400px; margin: 0 auto; padding: 2rem; }
+    h1 { margin-bottom: 2rem; }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1.5rem; margin-bottom: 2rem; }
-    .card { background: #fff; border-radius: 8px; padding: 1.5rem; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
-    .card h2 { font-size: 1.1rem; margin-bottom: 1rem; color: #1a1a2e; border-bottom: 2px solid #e0e0e0; padding-bottom: 0.5rem; }
-    .status-badge { display: inline-block; padding: 0.25rem 0.75rem; border-radius: 12px; font-size: 0.85rem; font-weight: 500; }
-    .status-active { background: #d4edda; color: #155724; }
-    .status-inactive { background: #f8d7da; color: #721c24; }
-    .status-pending { background: #fff3cd; color: #856404; }
-    .metric { margin: 0.75rem 0; }
-    .metric-label { font-size: 0.85rem; color: #666; margin-bottom: 0.25rem; }
-    .metric-value { font-size: 1.1rem; font-weight: 600; color: #1a1a2e; }
-    table { width: 100%; border-collapse: collapse; margin-top: 1rem; }
-    th, td { padding: 0.75rem; text-align: left; border-bottom: 1px solid #e0e0e0; }
-    th { background: #f8f9fa; font-weight: 600; color: #1a1a2e; }
-    .btn { padding: 0.5rem 1rem; border: none; border-radius: 4px; cursor: pointer; font-size: 0.9rem; transition: opacity 0.2s; }
-    .btn:hover { opacity: 0.8; }
-    .btn-primary { background: #007bff; color: #fff; }
-    .btn-success { background: #28a745; color: #fff; }
-    .btn-warning { background: #ffc107; color: #000; }
-    .btn-danger { background: #dc3545; color: #fff; }
-    .log-container { max-height: 400px; overflow-y: auto; background: #1a1a2e; color: #0f0; padding: 1rem; border-radius: 4px; font-family: 'Courier New', monospace; font-size: 0.85rem; }
-    .log-entry { margin-bottom: 0.5rem; padding: 0.25rem 0; border-bottom: 1px solid #333; }
-    .log-time { color: #888; margin-right: 0.5rem; }
-    .refresh-info { font-size: 0.85rem; color: #666; margin-top: 0.5rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; }
+    .card-header { margin-bottom: 1rem; padding-bottom: 0.75rem; border-bottom: 1px solid var(--border); }
+    .stat-value { font-size: 2rem; font-weight: 700; color: var(--primary); }
+    .stat-label { font-size: 0.875rem; color: var(--text-muted); margin-top: 0.5rem; }
+    .chart-container { position: relative; height: 300px; margin-top: 1rem; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 0.75rem; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--text-muted); font-size: 0.875rem; text-transform: uppercase; }
+    .dot { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
+    .timeline-bar { display: flex; height: 28px; border-radius: 4px; overflow: hidden; background: #0b1220; border: 1px solid var(--border); }
+    .timeline-seg { height: 100%; }
+    .timeline-seg.capped { background-image: repeating-linear-gradient(45deg, rgba(255,255,255,.18) 0 4px, transparent 4px 8px); }
   </style>
 </head>
 <body>
-  <nav class="nav">
-    <a href="/">工作台</a>
-    <a href="/models">模型部署</a>
-    <a href="/cluster">集群作业</a>
-    <a href="/benchmark">推理压测</a>
-    <a href="/trace">链路追踪</a>
-    <a href="/evaluation">模型评估</a>
-    <a href="/monitoring">节点监控</a>
-    <a href="/tidal">潮汐编排</a>
-    <a href="/tidal-scheduler" class="active">潮汐调度</a>
-  </nav>
+  <header class="topbar">
+    <span class="brand">🚀 TrainInfer</span>
+    <nav>
+      <a href="/">工作台</a>
+      <a href="/tidal-policies">潮汐策略</a>
+      <a href="/tidal-scheduler" class="active">调度时间轴</a>
+      <a href="/tidal-handoff">交接记录</a>
+    </nav>
+  </header>
 
-  <div class="container">
-    <h1>🌊 K3s 潮汐调度管理</h1>
+  <main>
+    <h1>实时调度时间轴</h1>
 
     <div class="grid">
-      <!-- 当前状态 -->
       <div class="card">
-        <h2>📊 当前调度状态</h2>
-        <div id="current-status">
-          <div class="metric">
-            <div class="metric-label">当前工作负载</div>
-            <div class="metric-value" id="current-workload">加载中...</div>
-          </div>
-          <div class="metric">
-            <div class="metric-label">期望目标</div>
-            <div class="metric-value" id="expected-target">-</div>
-          </div>
-          <div class="metric">
-            <div class="metric-label">时段</div>
-            <div class="metric-value" id="time-period">-</div>
-          </div>
-          <div class="metric">
-            <div class="metric-label">状态匹配</div>
-            <div class="metric-value" id="status-match">-</div>
-          </div>
+        <div class="card-header">
+          <h3 class="card-title">当前状态</h3>
         </div>
-        <button class="btn btn-primary" onclick="refreshStatus()">🔄 刷新状态</button>
-        <div class="refresh-info" id="last-refresh">-</div>
+        <div class="stat-value" id="current-workload">--</div>
+        <div class="stat-label">当前工作负载</div>
       </div>
 
-      <!-- CronJob 状态 -->
       <div class="card">
-        <h2>⏰ CronJob 状态</h2>
-        <div id="cronjob-status">
-          <div class="metric">
-            <div class="metric-label">调度计划</div>
-            <div class="metric-value" id="cron-schedule">-</div>
-          </div>
-          <div class="metric">
-            <div class="metric-label">上次执行</div>
-            <div class="metric-value" id="cron-last-run">-</div>
-          </div>
-          <div class="metric">
-            <div class="metric-label">上次成功</div>
-            <div class="metric-value" id="cron-last-success">-</div>
-          </div>
-          <div class="metric">
-            <div class="metric-label">活跃任务</div>
-            <div class="metric-value" id="cron-active">-</div>
-          </div>
+        <div class="card-header">
+          <h3 class="card-title">CronJob 状态</h3>
         </div>
+        <div class="stat-value" id="cronjob-status">--</div>
+        <div class="stat-label" id="cronjob-message">--</div>
       </div>
 
-      <!-- 部署状态 -->
       <div class="card">
-        <h2>🚀 部署状态</h2>
-        <table>
-          <thead>
-            <tr><th>服务</th><th>副本</th><th>就绪</th><th>状态</th></tr>
-          </thead>
-          <tbody id="deployment-table">
-            <tr><td colspan="4">加载中...</td></tr>
-          </tbody>
-        </table>
-        <div style="margin-top: 1rem;">
-          <button class="btn btn-warning" onclick="manualHandoff('video')">️ 切到视频</button>
-          <button class="btn btn-success" onclick="manualHandoff('text')">📝 切到文本</button>
+        <div class="card-header">
+          <h3 class="card-title">文本模型</h3>
         </div>
+        <div class="stat-value" id="text-replicas">--</div>
+        <div class="stat-label">副本数（就绪: <span id="text-ready">--</span>）</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">视频模型</h3>
+        </div>
+        <div class="stat-value" id="video-replicas">--</div>
+        <div class="stat-label">副本数（就绪: <span id="video-ready">--</span>）</div>
       </div>
     </div>
 
-    <!-- 交接历史 -->
     <div class="card">
-      <h2>📜 交接历史记录</h2>
-      <div class="log-container" id="handoff-log">
-        <div class="log-entry">加载中...</div>
+      <div class="card-header">
+        <h3 class="card-title">24小时调度计划（策略配置，非实测）</h3>
       </div>
-      <button class="btn btn-primary" onclick="refreshHandoffs()" style="margin-top: 1rem;">🔄 刷新日志</button>
+      <div class="chart-container">
+        <canvas id="schedule-chart"></canvas>
+      </div>
     </div>
 
-    <!-- 夜间周期验证 -->
-    <div class="card">
-      <h2>✅ 夜间周期验证</h2>
-      <div style="display: flex; gap: 1rem; align-items: center; margin-bottom: 1rem;">
-        <input type="date" id="verify-date" style="padding: 0.5rem; border: 1px solid #ddd; border-radius: 4px;">
-        <button class="btn btn-primary" onclick="verifyNightCycle()">🔍 验证</button>
+    <div class="card" style="margin-top: 1.5rem;">
+      <div class="card-header">
+        <h3 class="card-title">24小时实际归属（GPU 采样实测）</h3>
+        <span class="stat-label" id="timeline-status">加载中...</span>
       </div>
-      <div id="verify-result" style="display: none; padding: 1rem; background: #f8f9fa; border-radius: 4px; margin-top: 1rem;">
-        <pre id="verify-output" style="margin: 0; white-space: pre-wrap;"></pre>
+      <div id="measured-timeline" style="margin-top: 1rem;"></div>
+      <div class="legend" style="margin-top: 1rem; display: flex; gap: 1rem; flex-wrap: wrap; font-size: 0.8rem; color: var(--text-muted);">
+        <span><i class="dot" style="background:#3b82f6"></i> 文本推理</span>
+        <span><i class="dot" style="background:#8b5cf6"></i> 视频生成</span>
+        <span><i class="dot" style="background:#10b981"></i> 训练</span>
+        <span><i class="dot" style="background:#f59e0b"></i> 切换中</span>
+        <span><i class="dot" style="background:#475569"></i> 空闲</span>
+        <span><i class="dot" style="background:#ef4444"></i> 未归类（不可当作空闲）</span>
       </div>
     </div>
-  </div>
+
+    <div class="card" style="margin-top: 1.5rem;">
+      <div class="card-header">
+        <h3 class="card-title">今日时间分类与成本</h3>
+        <span class="stat-label" id="accounting-status">加载中...</span>
+      </div>
+      <table>
+        <thead>
+          <tr><th>分类</th><th>小时</th><th>说明</th></tr>
+        </thead>
+        <tbody id="accounting-tbody">
+          <tr><td colspan="3" style="text-align:center;padding:1.5rem;color:var(--text-muted);">加载中...</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card" style="margin-top: 1.5rem;">
+      <div class="card-header">
+        <h3 class="card-title">近期调度事件</h3>
+        <button class="btn btn-secondary" onclick="refreshEvents()">刷新</button>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>时间</th>
+            <th>切换类型</th>
+            <th>从</th>
+            <th>到</th>
+            <th>状态</th>
+          </tr>
+        </thead>
+        <tbody id="events-tbody">
+          <tr><td colspan="5" style="text-align: center; padding: 2rem; color: var(--text-muted);">加载中...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </main>
 
   <script>
-    const API_BASE = '/api/tidal/scheduler';
+    let scheduleChart;
 
-    async function fetchAPI(path) {
-      const resp = await fetch(API_BASE + path);
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      return resp.json();
-    }
-
-    async function refreshStatus() {
+    async function loadSchedulerState() {
       try {
-        const state = await fetchAPI('/state');
-
-        document.getElementById('current-workload').textContent =
-          state.current_workload === 'text' ? '📝 文本服务' :
-          state.current_workload === 'video' ? '🎥 视频服务' : '⚪ 无服务';
-
-        document.getElementById('expected-target').textContent =
-          state.expected_target === 'sdmai-vllm' ? '📝 文本服务' : '🎥 视频服务';
-
-        document.getElementById('time-period').textContent =
-          state.is_night_time ? '🌙 夜间 (23:00-07:40)' : '☀️ 白天 (07:40-23:00)';
-
-        const matchEl = document.getElementById('status-match');
-        matchEl.textContent = state.status_match ? '✅ 匹配' : '❌ 不匹配';
-        matchEl.className = 'metric-value ' + (state.status_match ? 'status-active' : 'status-inactive');
-
-        // Update deployment table
-        const tbody = document.getElementById('deployment-table');
-        const textReady = state.text.readyReplicas || 0;
-        const videoReady = state.video.readyReplicas || 0;
-
-        tbody.innerHTML = `
-          <tr>
-            <td>📝 sdmai-vllm (文本)</td>
-            <td>${state.text.replicas || 0}</td>
-            <td>${textReady}</td>
-            <td><span class="status-badge ${textReady > 0 ? 'status-active' : 'status-inactive'}">${textReady > 0 ? '运行中' : '已停止'}</span></td>
-          </tr>
-          <tr>
-            <td>🎥 sdmai-wan22 (视频)</td>
-            <td>${state.video.replicas || 0}</td>
-            <td>${videoReady}</td>
-            <td><span class="status-badge ${videoReady > 0 ? 'status-active' : 'status-inactive'}">${videoReady > 0 ? '运行中' : '已停止'}</span></td>
-          </tr>
-        `;
-
-        document.getElementById('last-refresh').textContent =
-          '最后刷新: ' + new Date().toLocaleTimeString('zh-CN');
-      } catch (e) {
-        console.error('Failed to refresh status:', e);
-        alert('刷新状态失败: ' + e.message);
+        const response = await fetch('/api/tidal/scheduler/state');
+        const data = await response.json();
+        
+        document.getElementById('current-workload').textContent = data.current_workload === 'text' ? '文本推理' : '视频生成';
+        document.getElementById('cronjob-status').textContent = data.cronjob?.status || 'N/A';
+        document.getElementById('cronjob-message').textContent = data.cronjob?.message || '--';
+        
+        document.getElementById('text-replicas').textContent = data.text?.replicas || 0;
+        document.getElementById('text-ready').textContent = data.text?.readyReplicas || 0;
+        
+        document.getElementById('video-replicas').textContent = data.video?.replicas || 0;
+        document.getElementById('video-ready').textContent = data.video?.readyReplicas || 0;
+      } catch (error) {
+        console.error('Failed to load scheduler state:', error);
       }
     }
 
-    async function refreshCronJob() {
+    async function loadEvents() {
+      const tbody = document.getElementById('events-tbody');
       try {
-        const cronjob = await fetchAPI('/cronjob');
+        const response = await fetch('/api/tidal/scheduler/handoffs?limit=20');
+        const data = await response.json();
+        const events = Array.isArray(data.events) ? data.events : [];
 
-        document.getElementById('cron-schedule').textContent = cronjob.schedule || '-';
-        document.getElementById('cron-last-run').textContent =
-          cronjob.lastScheduleTime ? new Date(cronjob.lastScheduleTime).toLocaleString('zh-CN') : '-';
-        document.getElementById('cron-last-success').textContent =
-          cronjob.lastSuccessfulTime ? new Date(cronjob.lastSuccessfulTime).toLocaleString('zh-CN') : '-';
-        document.getElementById('cron-active').textContent = cronjob.active || 0;
-      } catch (e) {
-        console.error('Failed to refresh cronjob:', e);
-      }
-    }
-
-    async function refreshHandoffs() {
-      try {
-        const data = await fetchAPI('/handoffs?limit=20');
-        const container = document.getElementById('handoff-log');
-
-        if (!data.events || data.events.length === 0) {
-          container.innerHTML = '<div class="log-entry">暂无交接记录</div>';
+        if (!events.length) {
+          const reason = data.status === 'no_handoff_recorded' ? '尚未发生交接' : '无调度事件';
+          tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; padding: 2rem; color: var(--text-muted);">${reason}</td></tr>`;
           return;
         }
 
-        container.innerHTML = data.events.map(event => {
-          const time = new Date(event.at).toLocaleString('zh-CN');
-          const phase = event.phase || 'unknown';
-          const workload = event.workload || '-';
-
-          let phaseClass = '';
-          if (phase.includes('failed')) phaseClass = 'status-inactive';
-          else if (phase.includes('verified') || phase.includes('generated')) phaseClass = 'status-active';
-
-          return `<div class="log-entry">
-            <span class="log-time">[${time}]</span>
-            <span class="status-badge ${phaseClass}">${phase}</span>
-            <strong>${workload}</strong>
-            ${Object.entries(event).filter(([k]) => !['at', 'phase', 'workload'].includes(k))
-              .map(([k, v]) => ` ${k}=${JSON.stringify(v)}`).join('')}
-          </div>`;
-        }).join('');
-      } catch (e) {
-        console.error('Failed to refresh handoffs:', e);
+        tbody.innerHTML = events.map(event => `
+          <tr>
+            <td>${event.at ? new Date(event.at).toLocaleString('zh-CN') : '--'}</td>
+            <td>${event.phase || '--'}</td>
+            <td>${event.sourceUid || '--'}</td>
+            <td>${event.targetUid || '--'}</td>
+            <td>${event.outcome || event.phase || '--'}</td>
+          </tr>
+        `).join('');
+      } catch (error) {
+        console.error('Failed to load events:', error);
+        tbody.innerHTML = '<tr><td colspan="5" style="text-align: center; padding: 2rem; color: var(--danger);">读取调度事件失败</td></tr>';
       }
     }
 
-    async function manualHandoff(target) {
-      if (!confirm(`确定要手动切换到${target === 'video' ? '视频' : '文本'}服务吗？`)) {
-        return;
-      }
-
-      try {
-        const resp = await fetch(API_BASE + '/handoff', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ target })
-        });
-
-        const result = await resp.json();
-
-        if (resp.ok) {
-          alert('✅ ' + result.message);
-          setTimeout(() => {
-            refreshStatus();
-            refreshHandoffs();
-          }, 2000);
-        } else {
-          alert('❌ 切换失败: ' + result.error);
+    function updateScheduleChart() {
+      const ctx = document.getElementById('schedule-chart').getContext('2d');
+      
+      // 创建24小时调度计划数据
+      const hours = Array.from({length: 24}, (_, i) => i);
+      const textData = hours.map(h => (h >= 8 && h < 23) ? 1 : 0);
+      const videoData = hours.map(h => (h >= 23 || h < 7.67) ? 1 : 0);
+      
+      if (scheduleChart) scheduleChart.destroy();
+      
+      scheduleChart = new Chart(ctx, {
+        type: 'bar',
+        data: {
+          labels: hours.map(h => `${h}:00`),
+          datasets: [
+            {
+              label: '文本推理',
+              data: textData,
+              backgroundColor: '#3b82f6'
+            },
+            {
+              label: '视频生成',
+              data: videoData,
+              backgroundColor: '#8b5cf6'
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: {
+            x: { stacked: true },
+            y: { stacked: true, beginAtZero: true, max: 1 }
+          },
+          plugins: {
+            legend: { position: 'top' }
+          }
         }
-      } catch (e) {
-        alert('❌ 切换失败: ' + e.message);
-      }
+      });
     }
 
-    async function verifyNightCycle() {
-      const dateInput = document.getElementById('verify-date');
-      const nightDate = dateInput.value;
+    function refreshEvents() {
+      loadEvents();
+    }
 
-      if (!nightDate) {
-        alert('请选择要验证的日期');
-        return;
-      }
+    const OWNER_COLORS = {
+      text: '#3b82f6',
+      video: '#8b5cf6',
+      train: '#10b981',
+      transition: '#f59e0b',
+      idle: '#475569',
+      unknown: '#ef4444'
+    };
 
+    const OWNER_LABELS = {
+      text: '文本推理',
+      video: '视频生成',
+      train: '训练',
+      transition: '切换中',
+      idle: '空闲',
+      unknown: '未归类'
+    };
+
+    function today() {
+      return new Date().toISOString().slice(0, 10);
+    }
+
+    async function loadTimeline() {
+      const container = document.getElementById('measured-timeline');
+      const statusEl = document.getElementById('timeline-status');
       try {
-        const result = await fetchAPI('/verify?night=' + encodeURIComponent(nightDate));
-        const resultDiv = document.getElementById('verify-result');
-        const outputPre = document.getElementById('verify-output');
+        const response = await fetch(`/api/v2/tidal/timeline?day=${today()}`);
+        const data = await response.json();
 
-        resultDiv.style.display = 'block';
-
-        if (result.passed) {
-          outputPre.textContent = '✅ 验证通过\n\n' + JSON.stringify(result, null, 2);
-          outputPre.style.color = '#155724';
-        } else {
-          outputPre.textContent = '❌ 验证失败\n\n' + JSON.stringify(result, null, 2);
-          outputPre.style.color = '#721c24';
+        if (data.status !== 'ok' || !data.segments || !data.segments.length) {
+          statusEl.textContent = data.status === 'no_samples'
+            ? '今日无采样记录 —— GPU 采样器未运行，时间轴为空（不做任何推断）'
+            : `读取失败：${data.error || data.status}`;
+          container.innerHTML = '';
+          return;
         }
-      } catch (e) {
-        alert('验证失败: ' + e.message);
+
+        const total = data.segments.reduce((sum, seg) => sum + seg.durationSeconds, 0) || 1;
+        statusEl.textContent = `${data.sampleCount} 个采样，覆盖 ${(total / 3600).toFixed(2)} 小时`;
+
+        container.innerHTML = `<div class="timeline-bar">${
+          data.segments.map(seg => {
+            const width = (seg.durationSeconds / total * 100).toFixed(3);
+            const color = OWNER_COLORS[seg.owner] || OWNER_COLORS.unknown;
+            const cls = seg.capped ? 'timeline-seg capped' : 'timeline-seg';
+            const title = `${OWNER_LABELS[seg.owner] || seg.owner} · ${seg.start} → ${seg.end}` +
+              (seg.reason ? ` · ${seg.reason}` : '') + (seg.capped ? ' · 间隔超限已截断' : '');
+            return `<div class="${cls}" style="width:${width}%;background:${color}" title="${title}"></div>`;
+          }).join('')
+        }</div>`;
+      } catch (error) {
+        statusEl.textContent = '读取时间轴失败';
+        console.error('Failed to load timeline:', error);
       }
     }
 
-    // Initial load and auto-refresh
-    refreshStatus();
-    refreshCronJob();
-    refreshHandoffs();
+    async function loadAccounting() {
+      const tbody = document.getElementById('accounting-tbody');
+      const statusEl = document.getElementById('accounting-status');
+      try {
+        const [accResp, reportResp] = await Promise.all([
+          fetch(`/api/v2/tidal/time-accounting?day=${today()}`),
+          fetch(`/api/v2/reports/daily?day=${today()}`)
+        ]);
+        const acc = await accResp.json();
+        const report = await reportResp.json();
 
-    // Set default date to yesterday
-    const yesterday = new Date();
-    yesterday.setDate(yesterday.getDate() - 1);
-    document.getElementById('verify-date').value = yesterday.toISOString().split('T')[0];
+        if (acc.status !== 'ok') {
+          statusEl.textContent = acc.status === 'no_samples' ? '今日无采样记录' : `读取失败：${acc.error || acc.status}`;
+          tbody.innerHTML = '<tr><td colspan="3" style="text-align:center;padding:1.5rem;color:var(--text-muted);">无数据</td></tr>';
+          return;
+        }
 
-    // Auto-refresh every 30 seconds
-    setInterval(() => {
-      refreshStatus();
-      refreshCronJob();
-    }, 30000);
+        const rows = [
+          ['运行', acc.classes.running, '文本 + 视频 + 训练的实际占用'],
+          ['切换', acc.classes.switching, '交接过程占用的卡时'],
+          ['空闲', acc.classes.idle, '无负载且无计算进程'],
+          ['未归类', acc.classes.unattributable, '集群状态不可读或归属冲突，不可当作空闲']
+        ];
+
+        const cost = report.cost || {};
+        const costText = cost.status === 'ok'
+          ? `成本 ${cost.value} ${cost.currency}（卡时单价 ${cost.cardHourRate}）`
+          : `成本不可用：${cost.status}`;
+        statusEl.textContent = `覆盖率 ${acc.coveragePct}% · ${costText}`;
+
+        tbody.innerHTML = rows.map(([name, hours, note]) => `
+          <tr>
+            <td>${name}</td>
+            <td>${hours === null || hours === undefined ? '--' : hours.toFixed(3)}</td>
+            <td style="color:var(--text-muted);font-size:0.85rem;">${note}</td>
+          </tr>
+        `).join('') + `
+          <tr>
+            <td>交接次数</td>
+            <td colspan="2">${report.handoffs?.counts?.total ?? '--'}（成功 ${report.handoffs?.counts?.succeeded ?? '--'}，阻塞 ${report.handoffs?.counts?.blocked ?? '--'}，失败 ${report.handoffs?.counts?.failed ?? '--'}）</td>
+          </tr>
+          <tr>
+            <td>节省</td>
+            <td colspan="2">${report.savings?.status === 'ok'
+              ? `${report.savings.value} ${report.savings.currency || ''}（估算，假设：${report.savings.assumption.cards} 卡 × ${report.savings.assumption.window_hours} 小时）`
+              : `不可用：${report.savings?.status || 'unknown'}`}</td>
+          </tr>
+        `;
+      } catch (error) {
+        statusEl.textContent = '读取失败';
+        console.error('Failed to load accounting:', error);
+      }
+    }
+
+    // 初始化
+    loadSchedulerState();
+    loadEvents();
+    loadTimeline();
+    loadAccounting();
+    updateScheduleChart();
+
+    // 每 30 秒刷新状态
+    setInterval(loadSchedulerState, 30000);
+    setInterval(loadTimeline, 60000);
+    setInterval(loadAccounting, 60000);
   </script>
 </body>
 </html>

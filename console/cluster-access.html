@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>集群接入 · TrainInfer</title>
+<link rel="stylesheet" href="/static/console.css">
+<style>
+#connection {max-width:740px}
+#connection label {display:block;margin:19px 0 7px;color:#dbe6f7}
+#connection input {width:100%}
+#connection .row {margin-top:20px}
+#connection p {line-height:1.7;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<main>
+  <div class="page-head"><h1>集群接入</h1><p>指定控制台后端使用的 Kubernetes 或 K3s 上下文。保存会更改整个控制台的目标集群。</p></div>
+  <form class="card" id="connection">
+    <h2>当前连接</h2>
+    <p id="state" role="status">正在读取配置…</p>
+    <label for="config">Kubeconfig 路径</label>
+    <input id="config" placeholder="使用控制台服务器上的默认配置">
+    <p class="muted small">填写服务器上的文件路径，无需上传密钥。留空使用现有配置。</p>
+    <label for="context">集群上下文（Context）</label>
+    <input id="context" required pattern=".*\S.*" list="contexts" placeholder="选择或输入上下文名称">
+    <datalist id="contexts"></datalist>
+    <label for="ns">命名空间（Namespace）</label>
+    <input id="ns" required pattern=".*\S.*" placeholder="例如 gpu-lab">
+    <div class="row"><button class="btn" id="save" disabled>保存并连接</button><button type="button" class="btn btn-ghost" id="reload">重新读取</button></div>
+    <p id="result" role="status"></p>
+    <a href="/cluster-resources">检查集群资源 →</a>
+  </form>
+</main>
+<script src="/static/console.js"></script>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  async function load() {
+    $('reload').disabled = $('save').disabled = true;
+    try {
+      const cfg = await window.Console.get('/api/cluster/config');
+      $('state').textContent = [cfg.connected ? '可访问' : '未连接',cfg.context,cfg.namespace].filter(Boolean).join(' · ');
+      $('config').value = cfg.kubeconfig || '';
+      $('context').value = cfg.context || '';
+      $('ns').value = cfg.namespace || '';
+      $('contexts').replaceChildren(...(cfg.contexts || []).map(name=>new Option(name,name)));
+      $('save').disabled = false;
+    } catch(error) { $('state').textContent = '配置读取失败，请重新读取。'+error.message; }
+    finally { $('reload').disabled = false; }
+  }
+  $('reload').onclick = load;
+  $('connection').onsubmit = async event => {
+    event.preventDefault();
+    const context = $('context').value.trim(), namespace = $('ns').value.trim();
+    if (!context || !namespace || !confirm('切换整个控制台到 '+context+' / '+namespace+'？')) return;
+    $('reload').disabled = $('save').disabled = true;
+    $('result').textContent = '正在连接…';
+    try {
+      const response = await window.Console.post('/api/cluster/config',{context, namespace, kubeconfig:$('config').value.trim() || null});
+      $('result').textContent = response.message || (response.connected?'连接成功':'无法访问集群，请检查配置');
+      await load();
+    } catch(error) {
+      $('result').textContent = '连接失败，'+error.message;
+      $('reload').disabled = $('save').disabled = false;
+    }
+  };
+  load();
+})();
+</script>
+</body>
+</html>

@@ -9,6 +9,7 @@ Enhanced in v2.1 to include:
 - Policy revision tracking
 """
 
+from _timeutil import utc_now  # noqa: E402
 import json
 import os
 import re
@@ -392,8 +393,8 @@ class HandoffPolicy:
 
     def __post_init__(self):
         if not self.created_at:
-            self.created_at = datetime.utcnow().isoformat() + "Z"
-        self.updated_at = datetime.utcnow().isoformat() + "Z"
+            self.created_at = utc_now().isoformat() + "Z"
+        self.updated_at = utc_now().isoformat() + "Z"
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "HandoffPolicy":
@@ -578,7 +579,7 @@ class HandoffPolicyStore:
                         name,
                         namespace,
                         revision,
-                        datetime.utcnow().isoformat() + "Z",
+                        utc_now().isoformat() + "Z",
                     ),
                 )
                 conn.commit()

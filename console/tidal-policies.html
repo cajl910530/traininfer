@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>潮汐策略 · TrainInfer</title>
+  
+  <style>
+    :root { --primary: #3b82f6; --success: #10b981; --warning: #f59e0b; --danger: #ef4444; --bg: #0f172a; --surface: #1e293b; --text: #f1f5f9; --text-muted: #94a3b8; --border: #334155; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); }
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 2rem; }
+    .brand { font-weight: 600; color: var(--primary); }
+    nav { display: flex; gap: 1.5rem; }
+    nav a { color: var(--text-muted); text-decoration: none; padding: 0.5rem 0; }
+    nav a:hover, nav a.active { color: var(--text); border-bottom: 2px solid var(--primary); }
+    main { max-width: 1400px; margin: 0 auto; padding: 2rem; }
+    h1 { margin-bottom: 0.5rem; }
+    .subtitle { color: var(--text-muted); margin-bottom: 2rem; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(350px, 1fr)); gap: 1.5rem; margin-bottom: 2rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; }
+    .card-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; padding-bottom: 0.75rem; border-bottom: 1px solid var(--border); }
+    .card-title { font-size: 1rem; font-weight: 600; }
+    .badge { display: inline-block; padding: 0.25rem 0.75rem; border-radius: 12px; font-size: 0.75rem; font-weight: 600; }
+    .badge-success { background: rgba(16,185,129,0.2); color: var(--success); }
+    .badge-warning { background: rgba(245,158,11,0.2); color: var(--warning); }
+    .badge-danger { background: rgba(239,68,68,0.2); color: var(--danger); }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 0.75rem; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--text-muted); font-size: 0.875rem; text-transform: uppercase; }
+    .btn { padding: 0.625rem 1.25rem; border-radius: 6px; border: none; font-weight: 500; cursor: pointer; }
+    .btn-primary { background: var(--primary); color: white; }
+    .timeline { position: relative; padding: 2rem 0; }
+    .timeline-item { position: relative; padding-left: 3rem; margin-bottom: 2rem; }
+    .timeline-dot { position: absolute; left: 0; top: 0.25rem; width: 12px; height: 12px; border-radius: 50%; background: var(--primary); }
+    .timeline-time { font-size: 0.875rem; color: var(--text-muted); margin-bottom: 0.25rem; }
+    .timeline-content { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 1rem; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">🚀 TrainInfer</span>
+    <nav>
+      <a href="/">工作台</a>
+      <a href="/tidal" class="active">潮汐调度</a>
+      <a href="/tidal-scheduler">调度时间轴</a>
+      <a href="/tidal-handoff">交接记录</a>
+    </nav>
+  </header>
+
+  <main>
+    <h1>潮汐策略管理</h1>
+    <p class="subtitle">配置和管理智能调度策略，实现算力资源的最优分配</p>
+
+    <!-- 当前策略状态 -->
+    <div class="grid">
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">当前工作负载</h3>
+          <span class="badge badge-success" id="current-workload-badge">运行中</span>
+        </div>
+        <div style="font-size: 2rem; font-weight: 700; color: var(--primary); margin: 1rem 0;" id="current-workload">--</div>
+        <div style="color: var(--text-muted);">预计切换时间：<span id="next-switch-time">--</span></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">调度策略</h3>
+          <span class="badge badge-info">定时调度</span>
+        </div>
+        <div style="margin: 1rem 0;">
+          <div style="display: flex; justify-content: space-between; margin-bottom: 0.5rem;">
+            <span style="color: var(--text-muted);">文本推理</span>
+            <span>08:00 - 23:00</span>
+          </div>
+          <div style="display: flex; justify-content: space-between;">
+            <span style="color: var(--text-muted);">视频生成</span>
+            <span>23:00 - 07:40</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">策略统计</h3>
+        </div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-top: 1rem;">
+          <div>
+            <div style="font-size: 1.5rem; font-weight: 700; color: var(--success);" id="switch-count">0</div>
+            <div style="font-size: 0.875rem; color: var(--text-muted);">今日切换次数</div>
+          </div>
+          <div>
+            <div style="font-size: 1.5rem; font-weight: 700; color: var(--primary);" id="success-rate">--%</div>
+            <div style="font-size: 0.875rem; color: var(--text-muted);">切换成功率</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 策略配置 -->
+    <div class="card">
+      <div class="card-header">
+        <h3 class="card-title">策略配置</h3>
+        <button class="btn btn-primary" onclick="showCreatePolicy()">+ 新建策略</button>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>策略名称</th>
+            <th>类型</th>
+            <th>时间窗口</th>
+            <th>优先级</th>
+            <th>状态</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="policies-tbody">
+          <tr><td colspan="6" style="text-align: center; padding: 2rem; color: var(--text-muted);">加载中...</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- 调度时间轴 -->
+    <div class="card" style="margin-top: 1.5rem;">
+      <div class="card-header">
+        <h3 class="card-title">今日调度时间轴</h3>
+        <button class="btn btn-secondary" onclick="refreshTimeline()">刷新</button>
+      </div>
+      <div class="timeline" id="timeline-container">
+        <p style="color: var(--text-muted); text-align: center; padding: 2rem;">加载中...</p>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    const esc = t => String(t ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+    // 交接策略列表。库中当前为空时如实展示「暂无策略」，不填示例数据。
+    async function loadPolicies() {
+      const tbody = document.getElementById('policies-tbody');
+      try {
+        const response = await fetch('/api/v2/handoff-policies');
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const policies = (await response.json()).policies || [];
+
+        if (!policies.length) {
+          tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:2rem;color:var(--text-muted);">暂无策略配置</td></tr>';
+          return;
+        }
+        tbody.innerHTML = policies.map(policy => `
+          <tr>
+            <td>${esc(policy.name)}</td>
+            <td>${esc(policy.type || '定时')}</td>
+            <td>${esc(policy.timeWindow || '未配置')}</td>
+            <td>${esc(policy.priority || '普通')}</td>
+            <td><span class="badge ${policy.enabled ? 'badge-success' : 'badge-warning'}">${policy.enabled ? '启用' : '禁用'}</span></td>
+            <td><button class="btn btn-secondary" onclick="editPolicy('${esc(policy.id)}')">编辑</button></td>
+          </tr>`).join('');
+      } catch (error) {
+        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:2rem;color:var(--danger);">加载失败：' + esc(error.message) + '</td></tr>';
+      }
+    }
+
+    // 调度器实时状态。CronJob 一栏在 sidecar 不支持时如实显示不可用。
+    async function loadSchedulerState() {
+      try {
+        const response = await fetch('/api/tidal/scheduler/state');
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const data = await response.json();
+
+        document.getElementById('current-workload').textContent =
+          data.current_workload === 'text' ? '文本推理' : '视频生成';
+        const badge = document.getElementById('current-workload-badge');
+        badge.textContent = data.status_match ? '与目标一致' : '与目标不一致';
+        badge.className = 'badge ' + (data.status_match ? 'badge-success' : 'badge-warning');
+
+        document.getElementById('next-switch-time').textContent =
+          data.is_night_time ? '08:00（转文本）' : '23:00（转视频）';
+      } catch (error) {
+        document.getElementById('current-workload').textContent = '--';
+        document.getElementById('current-workload-badge').textContent = '读取失败';
+        document.getElementById('next-switch-time').textContent = '--';
+      }
+    }
+
+    // 今日切换统计来自交接记录；无记录时显示 0 与 --，不伪造成功率。
+    async function loadHandoffStats() {
+      try {
+        const response = await fetch('/api/v2/handoffs?limit=50');
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const ops = (await response.json()).operations || [];
+
+        const today = new Date().toISOString().slice(0, 10);
+        const todays = ops.filter(op => String(op.createdAt || op.startedAt || '').startsWith(today));
+        document.getElementById('switch-count').textContent = todays.length;
+
+        const finished = todays.filter(op => op.status);
+        const ok = finished.filter(op => op.status === 'succeeded' || op.status === 'completed');
+        document.getElementById('success-rate').textContent = finished.length
+          ? Math.round((ok.length / finished.length) * 100) + '%'
+          : '--%';
+      } catch (error) {
+        document.getElementById('switch-count').textContent = '--';
+        document.getElementById('success-rate').textContent = '--%';
+      }
+    }
+
+    // 今日调度时间轴。无采样时如实说明原因。
+    async function refreshTimeline() {
+      const box = document.getElementById('timeline-container');
+      try {
+        const day = new Date().toISOString().slice(0, 10);
+        const response = await fetch('/api/v2/tidal/timeline?day=' + day);
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const data = await response.json();
+
+        if (!data.segments || !data.segments.length) {
+          box.innerHTML = '<p style="color:var(--text-muted);text-align:center;padding:2rem;">' +
+            esc(data.message || '该日无采样记录') + '</p>';
+          return;
+        }
+        box.innerHTML = data.segments.map(seg => `
+          <div class="timeline-item">
+            <strong>${esc(seg.workload || seg.name || '--')}</strong>
+            <span>${esc(seg.start || '')} → ${esc(seg.end || '')}</span>
+          </div>`).join('');
+      } catch (error) {
+        box.innerHTML = '<p style="color:var(--danger);text-align:center;padding:2rem;">时间轴加载失败：' + esc(error.message) + '</p>';
+      }
+    }
+
+    // 策略编辑与新建均未接入服务端写接口，明确提示而不是静默失败。
+    function showCreatePolicy() {
+      alert('新建策略尚未接入服务端写接口。');
+    }
+
+    function editPolicy(id) {
+      alert('编辑策略（' + id + '）尚未接入服务端写接口。');
+    }
+
+    loadPolicies();
+    loadSchedulerState();
+    loadHandoffStats();
+    refreshTimeline();
+  </script>
+</body>
+</html>

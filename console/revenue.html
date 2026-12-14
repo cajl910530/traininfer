@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>今日算力成本与收益 · TrainInfer</title>
+  <link rel="stylesheet" href="/static/console.css">
+  <script src="/static/chart.umd.js"></script>
+  <script src="/static/datasource.js"></script>
+  <style>
+    :root { --primary: #3b82f6; --success: #10b981; --warning: #f59e0b; --danger: #ef4444; --bg: #0f172a; --surface: #1e293b; --surface-hover: #334155; --text: #f1f5f9; --text-muted: #94a3b8; --border: #334155; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); line-height: 1.6; }
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 2rem; }
+    .brand { font-weight: 600; font-size: 1.125rem; color: var(--primary); }
+    nav { display: flex; gap: 1.5rem; }
+    nav a { color: var(--text-muted); text-decoration: none; padding: 0.5rem 0; border-bottom: 2px solid transparent; transition: all 0.2s; }
+    nav a:hover, nav a.active { color: var(--text); border-bottom-color: var(--primary); }
+    main { max-width: 1400px; margin: 0 auto; padding: 2rem; }
+    .page-header { margin-bottom: 2rem; }
+    .page-header h1 { font-size: 2rem; font-weight: 700; margin-bottom: 0.5rem; }
+    .page-header p { color: var(--text-muted); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1.5rem; margin-bottom: 2rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; }
+    .card-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; padding-bottom: 0.75rem; border-bottom: 1px solid var(--border); }
+    .card-title { font-size: 1rem; font-weight: 600; }
+    .stat-value { font-size: 2.5rem; font-weight: 700; color: var(--success); margin: 0.5rem 0; }
+    .stat-label { font-size: 0.875rem; color: var(--text-muted); }
+    .chart-container { position: relative; height: 300px; margin-top: 1rem; }
+    .note { margin-top: 1rem; font-size: 0.8rem; color: var(--text-muted); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">🚀 TrainInfer</span>
+    <nav>
+      <a href="/">工作台</a>
+      <a href="/models">模型</a>
+      <a href="/cluster">集群</a>
+      <a href="/benchmark">压测</a>
+      <a href="/tidal">潮汐</a>
+      <a href="/monitoring">监控</a>
+    </nav>
+  </header>
+
+  <main>
+    <div class="page-header">
+      <h1>今日算力成本与收益</h1>
+      <p>所有数字来自真实采集；没有采集到的指标显示"未采集"，不做任何估算或回填。</p>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <div class="card-header"><h3 class="card-title">今日总成本</h3></div>
+        <div class="stat-value" id="today-cost">—</div>
+        <div class="stat-label">来源：卡时报告（cost_calculator）</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><h3 class="card-title">今日收入</h3></div>
+        <div class="stat-value" id="today-revenue">—</div>
+        <div class="stat-label">缺少真实收入来源时为"未采集"</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><h3 class="card-title">今日卡时</h3></div>
+        <div class="stat-value" id="card-hours">—</div>
+        <div class="stat-label">来自设备采样与交接事件</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><h3 class="card-title">请求数</h3></div>
+        <div class="stat-value" id="api-calls">—</div>
+        <div class="stat-label">来自业务侧采集</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header"><h3 class="card-title">成本趋势（已记录日期）</h3></div>
+      <div class="chart-container">
+        <canvas id="revenue-trend-chart"></canvas>
+      </div>
+      <div class="note" id="trend-note"></div>
+    </div>
+
+    <div class="card" style="margin-top: 1.5rem;">
+      <div class="card-header"><h3 class="card-title">今日明细</h3></div>
+      <table style="width: 100%; border-collapse: collapse;">
+        <thead>
+          <tr>
+            <th style="padding: 0.75rem; text-align: left; border-bottom: 1px solid var(--border);">资源池</th>
+            <th style="padding: 0.75rem; text-align: left; border-bottom: 1px solid var(--border);">请求数</th>
+            <th style="padding: 0.75rem; text-align: left; border-bottom: 1px solid var(--border);">卡时</th>
+            <th style="padding: 0.75rem; text-align: left; border-bottom: 1px solid var(--border);">成本 (¥)</th>
+          </tr>
+        </thead>
+        <tbody id="revenue-details">
+          <tr><td colspan="4" style="text-align: center; padding: 2rem; color: var(--text-muted);">加载中...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </main>
+
+  <script>
+    var trendChart = null;
+
+    function setStat(id, value, options) {
+      var el = document.getElementById(id);
+      if (!el) return;
+      if (value === null || value === undefined) {
+        DataSource.empty(el, 'no_data_recorded');
+        return;
+      }
+      el.textContent = DataSource.metric(value, options || {});
+      DataSource.attach(el, (options && options.source) || 'measured');
+    }
+
+    async function loadToday() {
+      var tbody = document.getElementById('revenue-details');
+      try {
+        var response = await fetch('/api/v2/revenue/today');
+        var data = await response.json();
+
+        setStat('today-cost', data.totalCost, { prefix: '¥', source: data.source });
+        setStat('today-revenue', data.totalRevenue, { prefix: '¥', source: data.source });
+        setStat('card-hours', data.cardHours, { unit: ' h', source: data.source });
+        setStat('api-calls', data.apiCalls, { source: data.source });
+
+        if (data.details && data.details.length) {
+          tbody.innerHTML = data.details.map(function (item) {
+            return '<tr>' +
+              '<td style="padding:0.75rem;border-bottom:1px solid var(--border);">' + item.serviceType + '</td>' +
+              '<td style="padding:0.75rem;border-bottom:1px solid var(--border);">' + DataSource.metric(item.callCount) + '</td>' +
+              '<td style="padding:0.75rem;border-bottom:1px solid var(--border);">' + DataSource.metric(item.cardHours, { unit: ' h', decimals: 2 }) + '</td>' +
+              '<td style="padding:0.75rem;border-bottom:1px solid var(--border);">' + DataSource.metric(item.cost, { prefix: '¥' }) + '</td>' +
+              '</tr>';
+          }).join('');
+        } else {
+          tbody.innerHTML = '<tr><td colspan="4" style="text-align:center;padding:2rem;color:var(--text-muted);">未采集：今日没有成本报告</td></tr>';
+        }
+      } catch (error) {
+        // 读取失败时绝不回填任何数字
+        ['today-cost', 'today-revenue', 'card-hours', 'api-calls'].forEach(function (id) {
+          DataSource.showError(document.getElementById(id), error);
+        });
+        tbody.innerHTML = '<tr><td colspan="4" style="text-align:center;padding:2rem;color:var(--text-muted);">读取失败</td></tr>';
+      }
+    }
+
+    async function loadTrend() {
+      var note = document.getElementById('trend-note');
+      try {
+        var response = await fetch('/api/revenue/data');
+        var data = await response.json();
+        DataSource.demoWatermark(document.body, data.hasDemoData);
+
+        var rows = (data.revenue_data || []).filter(function (r) { return r.totalCost !== null; });
+        if (!rows.length) {
+          note.textContent = '未采集：数据库中没有成本记录。';
+          return;
+        }
+        var ctx = document.getElementById('revenue-trend-chart').getContext('2d');
+        if (trendChart) trendChart.destroy();
+        trendChart = new Chart(ctx, {
+          type: 'line',
+          data: {
+            labels: rows.map(function (r) { return r.date; }),
+            datasets: [{
+              label: '日成本 (¥)',
+              data: rows.map(function (r) { return r.totalCost; }),
+              borderColor: '#10b981',
+              backgroundColor: 'rgba(16,185,129,0.1)',
+              tension: 0.4,
+              fill: true
+            }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: { legend: { display: false } },
+            scales: { y: { beginAtZero: false } }
+          }
+        });
+        note.textContent = '数据来源：' + (data.sources || []).join(', ');
+      } catch (error) {
+        note.textContent = '读取失败';
+      }
+    }
+
+    loadToday();
+    loadTrend();
+    setInterval(loadToday, 60000);
+  </script>
+</body>
+</html>

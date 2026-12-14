@@ -1,183 +1,189 @@
-"""Reconcile the single GPU on sdmai to the scheduled serving workload."""
+"""Tidal CronJob thin shell — submit an intent, let the console execute it.
+
+This used to be a second, independent handoff executor: it scaled Deployments
+itself, waited for pods, probed the apps, verified real business traffic,
+rolled back on failure and wrote its own audit JSONL on the host.  That made
+two writers for the same GPU: the console state machine and this script could
+disagree about who owns the replicas.
+
+Now there is exactly one writer — ``console/handoff_driver.HandoffDriver``.
+This script only:
+
+1. decides the target for the current time (read-only),
+2. submits a handoff intent to the console (idempotent),
+3. asks the console to execute it,
+4. polls the operation until it reaches a terminal phase,
+5. exits non-zero when the handoff did not succeed, so the CronJob status
+   (and the alerting built on it) reflects reality.
+
+The legacy implementation is kept as ``sdmai-tidal-legacy.py``.  It is an
+emergency channel that bypasses the state machine; use it only when the
+console is unavailable and a human is watching.
+"""
 
 import datetime
 import json
-import ssl
-import subprocess
+import os
 import sys
 import time
 import urllib.error
 import urllib.request
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
-
-TOKEN_DIR = Path("/var/run/secrets/kubernetes.io/serviceaccount")
+ZONE = ZoneInfo("Asia/Shanghai")
 TEXT = "sdmai-vllm"
 VIDEO = "sdmai-wan22"
-BASE = "https://kubernetes.default.svc"
-APPS = "/apis/apps/v1/namespaces/gpu-lab/deployments/"
-CORE = "/api/v1/namespaces/gpu-lab"
-ENDPOINTS = {TEXT: "http://192.168.110.186:11434", VIDEO: "http://sdmai-wan22:8188"}
-AUDIT = Path("/audit/handoffs.jsonl")
-ZONE = ZoneInfo("Asia/Shanghai")
+
+CONSOLE_URL = os.environ.get("CONSOLE_URL", "http://console.gpu-lab.svc.cluster.local:8081").rstrip("/")
+CONSOLE_TOKEN = os.environ.get("CONSOLE_TOKEN", "")
+POOL_ID = os.environ.get("POOL_ID", "default")
+POLL_SECONDS = int(os.environ.get("POLL_SECONDS", "10"))
+TIMEOUT_SECONDS = int(os.environ.get("TIMEOUT_SECONDS", "1500"))
+COOLDOWN_MINUTES = int(os.environ.get("COOLDOWN_MINUTES", "15"))
+MAX_ATTEMPTS_PER_NIGHT = int(os.environ.get("MAX_ATTEMPTS_PER_NIGHT", "2"))
+
+TERMINAL = {"SUCCEEDED", "FAILED", "ROLLED_BACK", "CANCELLED"}
 
 
-def audit(phase, workload, **details):
-    event = {"at": datetime.datetime.now(ZONE).isoformat(), "phase": phase,
-             "workload": workload, **details}
-    line = json.dumps(event)
-    with AUDIT.open("a", encoding="utf-8") as stream:
-        stream.write(line + "\n")
-    print(line, flush=True)
+def emit(event, **fields):
+    print(json.dumps({"at": datetime.datetime.now(ZONE).isoformat(), "event": event, **fields},
+                     ensure_ascii=False), flush=True)
 
 
-def request(url, body=None, method=None, headers=None, context=None, timeout=10):
+def call(method, path, body=None, headers=None, timeout=20):
     data = None if body is None else json.dumps(body).encode()
-    req = urllib.request.Request(url, data, headers or {}, method=method)
-    with urllib.request.urlopen(req, context=context, timeout=timeout) as response:
-        payload = response.read()
-        return json.loads(payload) if payload else None
-
-
-def kube(path, body=None):
-    token = (TOKEN_DIR / "token").read_text().strip()
-    context = ssl.create_default_context(cafile=str(TOKEN_DIR / "ca.crt"))
-    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/merge-patch+json"}
-    return request(BASE + path, body, "PATCH" if body is not None else "GET", headers, context)
-
-
-def wait_for(predicate, seconds, description):
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        try:
-            if predicate():
-                return
-        except (urllib.error.URLError, TimeoutError):
-            pass
-        time.sleep(3)
-    raise TimeoutError(description)
-
-
-def replicas(name):
-    return kube(APPS + name + "/scale")["spec"].get("replicas", 0)
-
-
-def scale(name, count):
-    kube(APPS + name + "/scale", {"spec": {"replicas": count}})
-
-
-def pods(name):
-    return kube(CORE + "/pods?labelSelector=app%3D" + name)["items"]
-
-
-def queue_empty():
-    queue = request(ENDPOINTS[VIDEO] + "/queue")
-    return not queue["queue_running"] and not queue["queue_pending"]
-
-
-def health(name):
-    if name == VIDEO:
-        return bool(request(ENDPOINTS[VIDEO] + "/system_stats"))
+    request_headers = {"Content-Type": "application/json"}
+    if CONSOLE_TOKEN:
+        request_headers["Authorization"] = f"Bearer {CONSOLE_TOKEN}"
+    request_headers.update(headers or {})
+    req = urllib.request.Request(CONSOLE_URL + path, data, request_headers, method=method)
     try:
-        result = request(
-            ENDPOINTS[TEXT] + "/v1/chat/completions",
-            {"model": "qwen3-coder:30b", "messages": [{"role": "user", "content": "Say hello."}],
-             "max_tokens": 8},
-            headers={"Content-Type": "application/json"}, timeout=25,
-        )
-        return bool(result["choices"])
-    except urllib.error.URLError:
-        return False
-
-
-def stop(name):
-    scale(name, 0)
-    wait_for(lambda: not pods(name), 100, f"{name} Pod did not release")
-    audit("released", name)
-
-
-def verify_video():
-    endpoint = ENDPOINTS[VIDEO]
-    workflow = json.loads(Path("/controller/sdmai-wan22-smoke.json").read_text())
-    result = request(endpoint + "/prompt", workflow, headers={"Content-Type": "application/json"})
-    prompt_id = result["prompt_id"]
-    audit("video_submitted", VIDEO, prompt_id=prompt_id)
-
-    def completed():
-        record = request(endpoint + "/history/" + prompt_id).get(prompt_id)
-        if not record:
-            return False
-        if record["status"]["status_str"] != "success":
-            raise RuntimeError(f"video smoke failed: {prompt_id}: {record['status']}")
-        files = [item["filename"] for output in record["outputs"].values()
-                 for item in output.get("images", []) if item["filename"].endswith(".mp4")]
-        if not files:
-            raise RuntimeError(f"no MP4 recorded for {prompt_id}")
-        audit("video_generated", VIDEO, prompt_id=prompt_id, files=files)
-        return True
-
-    wait_for(completed, 150, f"video smoke timed out: {prompt_id}")
-
-
-def start(name, *, smoke=True):
-    scale(name, 1)
-    wait_for(lambda: kube(APPS + name)["status"].get("availableReplicas") == 1,
-             480, f"{name} did not become available")
-    wait_for(lambda: health(name), 90, f"{name} application probe failed")
-    if name == VIDEO and smoke:
-        verify_video()
-    audit("verified" if smoke else "rollback_ready", name)
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            payload = response.read()
+            return response.status, (json.loads(payload) if payload else {})
+    except urllib.error.HTTPError as error:
+        payload = error.read()
+        try:
+            return error.code, json.loads(payload)
+        except ValueError:
+            return error.code, {"error": payload.decode("utf-8", "replace")}
 
 
 def target_at(now):
     # Begin the reverse handoff before the 08:00 service deadline.
-    return VIDEO if now.hour == 23 or (now.hour, now.minute) < (7, 40) else TEXT
+    return "video" if now.hour == 23 or (now.hour, now.minute) < (7, 40) else "text"
+
+
+def already_serving(target):
+    """Read-only check so a steady state does not create an operation per minute."""
+    status, state = call("GET", "/api/tidal/scheduler/state")
+    if status != 200:
+        emit("state_unavailable", status=status, detail=state)
+        return False
+    if state.get("current_workload") != target:
+        return False
+    served = state.get(target) or {}
+    other = state.get("text" if target == "video" else "video") or {}
+    return served.get("availableReplicas", 0) >= 1 and other.get("replicas", 0) == 0
+
+
+def recent_failure(now):
+    """True when a failed attempt for this pool is still inside the cooldown."""
+    status, payload = call("GET", f"/api/v2/handoffs?poolId={POOL_ID}")
+    if status != 200:
+        emit("attempt_history_unavailable", status=status, detail=payload)
+        return False, 0
+    operations = payload.get("operations", [])
+    cutoff = now - datetime.timedelta(minutes=COOLDOWN_MINUTES)
+    attempts = 0
+    for operation in operations:
+        if operation.get("night") != now.strftime("%Y-%m-%d"):
+            continue
+        attempts += 1
+        if operation.get("phase") not in TERMINAL or operation.get("phase") == "SUCCEEDED":
+            continue
+        finished = operation.get("finishedAt") or operation.get("startedAt")
+        if not finished:
+            continue
+        try:
+            when = datetime.datetime.fromisoformat(finished.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if when.astimezone(ZONE) > cutoff:
+            return True, attempts
+    return False, attempts
 
 
 def main():
     now = datetime.datetime.now(ZONE)
-    if now.hour == 8 and now.minute >= 1:
-        night = now.date() - datetime.timedelta(days=1)
-        previous = AUDIT.read_text().splitlines() if AUDIT.exists() else []
-        if not any(event.get("phase") == "nightly_validation" and event.get("night") == str(night)
-                   for event in map(json.loads, previous)):
-            result = subprocess.run(
-                [sys.executable, "-B", "/controller/sdmai-tidal-verify.py", str(night), "--audit", str(AUDIT)],
-                capture_output=True, text=True, check=False,
-            )
-            audit("nightly_validation", TEXT, night=str(night), passed=result.returncode == 0,
-                  report=json.loads(result.stdout) if result.stdout else result.stderr)
     target = target_at(now)
-    source = VIDEO if target == TEXT else TEXT
-    desired = replicas(target)
-    current = replicas(source)
-    print(f"{now.isoformat()} target={target} desired={desired} source={source} current={current}", flush=True)
-    if target == VIDEO and current == 1 and desired == 0 and AUDIT.exists():
-        retry_after = now - datetime.timedelta(minutes=15)
-        events = map(json.loads, AUDIT.read_text().splitlines())
-        if any(event.get("phase") == "handoff_failed" and event.get("workload") == VIDEO
-               and datetime.datetime.fromisoformat(event["at"]) > retry_after for event in events):
-            print("Retaining text service during video retry cooldown", flush=True)
-            return
-    if desired == 1 and current == 0 and not pods(source):
-        if kube(APPS + target)["status"].get("availableReplicas") == 1:
-            print(f"already serving {target}", flush=True)
-            return
-        start(target)
-        return
-    audit("handoff_started", target, source=source)
-    if current and source == VIDEO:
-        wait_for(queue_empty, 420, "video queue is still busy")
-    stop(source)
-    try:
-        start(target)
-    except Exception as error:
-        audit("handoff_failed", target, source=source, error=str(error))
-        stop(target)
-        start(source, smoke=source != VIDEO)
-        raise
+    night = now.strftime("%Y-%m-%d")
+    emit("tick", target=target, night=night, pool=POOL_ID, console=CONSOLE_URL)
+
+    if already_serving(target):
+        emit("already_serving", target=target)
+        return 0
+
+    cooling, attempts = recent_failure(now)
+    if cooling:
+        emit("cooldown", target=target, cooldownMinutes=COOLDOWN_MINUTES)
+        return 0
+    if attempts >= MAX_ATTEMPTS_PER_NIGHT:
+        emit("attempt_limit_reached", target=target, attempts=attempts,
+             limit=MAX_ATTEMPTS_PER_NIGHT)
+        return 1
+
+    status, accepted = call(
+        "POST",
+        "/api/tidal/scheduler/handoff",
+        {
+            "target": target,
+            "poolId": POOL_ID,
+            "reason": "cron",
+            "idempotencyKey": f"cron-{night}-{target}",
+        },
+    )
+    if status not in (200, 202):
+        emit("intent_rejected", status=status, detail=accepted)
+        return 1
+    operation_id = accepted.get("operationId")
+    if not operation_id:
+        emit("intent_rejected", status=status, detail=accepted)
+        return 1
+    emit("intent_accepted", operationId=operation_id, phase=accepted.get("phase"))
+
+    if accepted.get("phase") in TERMINAL:
+        emit("terminal_on_arrival", operationId=operation_id, phase=accepted["phase"])
+        return 0 if accepted["phase"] == "SUCCEEDED" else 1
+
+    status, started = call("POST", f"/api/v2/handoffs/{operation_id}/run", {})
+    if status not in (200, 202, 409):
+        emit("run_rejected", operationId=operation_id, status=status, detail=started)
+        return 1
+    emit("execution_requested", operationId=operation_id, status=status,
+         execution=started.get("execution"))
+
+    deadline = time.monotonic() + TIMEOUT_SECONDS
+    last_phase = None
+    while time.monotonic() < deadline:
+        status, detail = call("GET", f"/api/v2/handoffs/{operation_id}")
+        if status != 200:
+            emit("poll_failed", operationId=operation_id, status=status, detail=detail)
+            time.sleep(POLL_SECONDS)
+            continue
+        phase = detail.get("phase")
+        if phase != last_phase:
+            emit("phase", operationId=operation_id, phase=phase, lastError=detail.get("lastError"))
+            last_phase = phase
+        if phase in TERMINAL:
+            emit("finished", operationId=operation_id, phase=phase,
+                 outcome=detail.get("outcome"), lastError=detail.get("lastError"))
+            return 0 if phase == "SUCCEEDED" else 1
+        time.sleep(POLL_SECONDS)
+
+    emit("poll_timeout", operationId=operation_id, phase=last_phase, timeoutSeconds=TIMEOUT_SECONDS)
+    return 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

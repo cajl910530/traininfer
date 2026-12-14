@@ -6,6 +6,7 @@ Shadow mode calculates recommendations without executing them, allowing
 safe testing of new policies before active deployment.
 """
 
+from _timeutil import utc_now  # noqa: E402
 import hashlib
 import json
 import os
@@ -72,8 +73,8 @@ class ShadowSession:
 
     def __post_init__(self):
         if not self.created_at:
-            self.created_at = datetime.utcnow().isoformat() + "Z"
-        self.updated_at = datetime.utcnow().isoformat() + "Z"
+            self.created_at = utc_now().isoformat() + "Z"
+        self.updated_at = utc_now().isoformat() + "Z"
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -123,6 +124,15 @@ class ShadowDecision:
     predicted_benefit: Optional[float] = None
     actual_benefit: Optional[float] = None
 
+    # Evidence (P4-7): what the shadow decision was actually based on
+    policy_id: Optional[str] = None
+    policy_evaluation_id: Optional[str] = None
+    confidence_basis: Optional[str] = None
+    missing_fields: Optional[List[str]] = None
+    protection_conditions_met: Optional[List[str]] = None
+    protection_conditions_failed: Optional[List[str]] = None
+    baseline: Optional[Dict[str, Any]] = None
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "decisionId": self.decision_id,
@@ -138,6 +148,14 @@ class ShadowDecision:
             "divergenceReason": self.divergence_reason,
             "predictedBenefit": self.predicted_benefit,
             "actualBenefit": self.actual_benefit,
+            "policyId": self.policy_id,
+            "policyEvaluationId": self.policy_evaluation_id,
+            "confidenceBasis": self.confidence_basis,
+            "missingFields": self.missing_fields or [],
+            "protectionConditionsMet": self.protection_conditions_met or [],
+            "protectionConditionsFailed": self.protection_conditions_failed or [],
+            "baseline": self.baseline,
+            "executed": False,
         }
 
     def compute_hash(self) -> str:
@@ -163,8 +181,8 @@ class DivergenceReport:
     common_divergence_reasons: List[str]
 
     # Performance comparison
-    shadow_performance: Dict[str, float]
-    actual_performance: Dict[str, float]
+    shadow_performance: Dict[str, Any]
+    actual_performance: Dict[str, Any]
 
     # Recommendations
     recommendations: List[str]
@@ -274,7 +292,7 @@ class ShadowMode:
     ) -> ShadowSession:
         """Create a shadow mode session."""
         session_id = f"shadow-{uuid.uuid4().hex[:12]}"
-        now = datetime.utcnow().isoformat() + "Z"
+        now = utc_now().isoformat() + "Z"
 
         session = ShadowSession(
             session_id=session_id,
@@ -321,7 +339,7 @@ class ShadowMode:
         with sqlite3.connect(self.db_path) as conn:
             cursor = conn.execute(
                 "UPDATE shadow_sessions SET status = ?, updated_at = ? WHERE session_id = ?",
-                (ShadowStatus.RUNNING.value, datetime.utcnow().isoformat() + "Z", session_id),
+                (ShadowStatus.RUNNING.value, utc_now().isoformat() + "Z", session_id),
             )
             conn.commit()
             return cursor.rowcount > 0
@@ -331,7 +349,7 @@ class ShadowMode:
         with sqlite3.connect(self.db_path) as conn:
             cursor = conn.execute(
                 "UPDATE shadow_sessions SET status = ?, updated_at = ? WHERE session_id = ?",
-                (ShadowStatus.COMPLETED.value, datetime.utcnow().isoformat() + "Z", session_id),
+                (ShadowStatus.COMPLETED.value, utc_now().isoformat() + "Z", session_id),
             )
             conn.commit()
             return cursor.rowcount > 0
@@ -344,6 +362,13 @@ class ShadowMode:
         shadow_reason: str,
         shadow_confidence: float,
         predicted_benefit: Optional[float] = None,
+        policy_id: Optional[str] = None,
+        policy_evaluation_id: Optional[str] = None,
+        confidence_basis: Optional[str] = None,
+        missing_fields: Optional[List[str]] = None,
+        protection_conditions_met: Optional[List[str]] = None,
+        protection_conditions_failed: Optional[List[str]] = None,
+        baseline: Optional[Dict[str, Any]] = None,
     ) -> ShadowDecision:
         """Record a shadow decision."""
         # Get session to check if it's running
@@ -352,7 +377,7 @@ class ShadowMode:
             raise ValueError(f"Session {session_id} is not running")
 
         decision_id = f"sdecision-{uuid.uuid4().hex[:12]}"
-        timestamp = datetime.utcnow().isoformat() + "Z"
+        timestamp = utc_now().isoformat() + "Z"
 
         decision = ShadowDecision(
             decision_id=decision_id,
@@ -363,6 +388,13 @@ class ShadowMode:
             shadow_reason=shadow_reason,
             shadow_confidence=shadow_confidence,
             predicted_benefit=predicted_benefit,
+            policy_id=policy_id or session.policy_id,
+            policy_evaluation_id=policy_evaluation_id,
+            confidence_basis=confidence_basis,
+            missing_fields=list(missing_fields or []),
+            protection_conditions_met=list(protection_conditions_met or []),
+            protection_conditions_failed=list(protection_conditions_failed or []),
+            baseline=baseline,
         )
 
         # Save to database
@@ -409,6 +441,7 @@ class ShadowMode:
         actual_action: str,
         actual_reason: str,
         actual_benefit: Optional[float] = None,
+        benefit_tolerance: float = 0.02,
     ) -> bool:
         """Record the actual decision that was made."""
         with sqlite3.connect(self.db_path) as conn:
@@ -432,10 +465,23 @@ class ShadowMode:
             decision_dict["actualBenefit"] = actual_benefit
 
             # Compare decisions
-            comparison_result = self._compare_decisions(
-                decision_dict["shadowAction"], actual_action
+            comparison_result, divergence_reason = self._compare_decisions(
+                decision_dict["shadowAction"],
+                actual_action,
+                shadow_benefit=decision_dict.get("predictedBenefit"),
+                actual_benefit=actual_benefit,
+                context={
+                    "confidenceBasis": decision_dict.get("confidenceBasis"),
+                    "protectionConditionsFailed": decision_dict.get(
+                        "protectionConditionsFailed"
+                    )
+                    or [],
+                    "missingFields": decision_dict.get("missingFields") or [],
+                },
+                benefit_tolerance=benefit_tolerance,
             )
             decision_dict["comparisonResult"] = comparison_result.value
+            decision_dict["divergenceReason"] = divergence_reason
 
             # Update database
             conn.execute(
@@ -456,7 +502,7 @@ class ShadowMode:
                         updated_at = ?
                     WHERE session_id = ?
                     """,
-                    (datetime.utcnow().isoformat() + "Z", decision_dict["sessionId"]),
+                    (utc_now().isoformat() + "Z", decision_dict["sessionId"]),
                 )
             else:
                 conn.execute(
@@ -466,20 +512,69 @@ class ShadowMode:
                         updated_at = ?
                     WHERE session_id = ?
                     """,
-                    (datetime.utcnow().isoformat() + "Z", decision_dict["sessionId"]),
+                    (utc_now().isoformat() + "Z", decision_dict["sessionId"]),
                 )
 
             conn.commit()
             return True
 
-    def _compare_decisions(self, shadow_action: str, actual_action: str) -> ComparisonResult:
-        """Compare shadow and actual decisions."""
-        if shadow_action == actual_action:
-            return ComparisonResult.MATCH
+    def _compare_decisions(
+        self,
+        shadow_action: str,
+        actual_action: str,
+        shadow_benefit: Optional[float] = None,
+        actual_benefit: Optional[float] = None,
+        context: Optional[Dict[str, Any]] = None,
+        benefit_tolerance: float = 0.02,
+    ) -> Tuple[ComparisonResult, Optional[str]]:
+        """Compare shadow and actual decisions and attribute the divergence.
 
-        # In a real implementation, this would analyze the context
-        # to determine if the divergence was beneficial or not
-        return ComparisonResult.DIVERGENCE
+        Returns ``(result, reason)``. The reason is machine-readable so the
+        divergence report can group it instead of guessing.
+        """
+        context = context or {}
+        if not actual_action:
+            return ComparisonResult.INSUFFICIENT_DATA, "actual_decision_missing"
+
+        if shadow_action == actual_action:
+            return ComparisonResult.MATCH, None
+
+        # Both sides carry a measured benefit -> the comparison is decidable.
+        if shadow_benefit is not None and actual_benefit is not None:
+            delta = float(shadow_benefit) - float(actual_benefit)
+            if abs(delta) <= benefit_tolerance:
+                return (
+                    ComparisonResult.DIVERGENCE,
+                    "equal_benefit_different_action",
+                )
+            if delta > 0:
+                return ComparisonResult.SHADOW_BETTER, "shadow_benefit_higher"
+            return ComparisonResult.ACTUAL_BETTER, "actual_benefit_higher"
+
+        # No benefit evidence: attribute the divergence from the decision basis.
+        basis = context.get("confidenceBasis")
+        failed = context.get("protectionConditionsFailed") or []
+        missing = context.get("missingFields") or []
+
+        if basis == "insufficient_evidence" or shadow_action == "insufficient_evidence":
+            return ComparisonResult.INSUFFICIENT_DATA, "shadow_lacked_evidence"
+        if basis == "debounce_pending":
+            return ComparisonResult.DIVERGENCE, "debounce_not_confirmed"
+        if failed:
+            return (
+                ComparisonResult.DIVERGENCE,
+                f"protection_blocked:{sorted(failed)[0]}",
+            )
+        if missing:
+            return (
+                ComparisonResult.DIVERGENCE,
+                f"missing_input:{sorted(missing)[0]}",
+            )
+        if shadow_action == "hold":
+            return ComparisonResult.DIVERGENCE, "shadow_held_actual_switched"
+        if actual_action == "hold":
+            return ComparisonResult.DIVERGENCE, "shadow_switched_actual_held"
+        return ComparisonResult.DIVERGENCE, "opposite_direction"
 
     def get_session(self, session_id: str) -> Optional[ShadowSession]:
         """Get shadow session by ID."""
@@ -573,91 +668,194 @@ class ShadowMode:
 
             decisions = []
             for row in cursor.fetchall():
-                decision_dict = json.loads(row["decision_json"])
-                decisions.append(
-                    ShadowDecision(
-                        decision_id=decision_dict["decisionId"],
-                        session_id=decision_dict["sessionId"],
-                        timestamp=decision_dict["timestamp"],
-                        input_state=decision_dict["inputState"],
-                        shadow_action=decision_dict["shadowAction"],
-                        shadow_reason=decision_dict["shadowReason"],
-                        shadow_confidence=decision_dict["shadowConfidence"],
-                        actual_action=decision_dict.get("actualAction"),
-                        actual_reason=decision_dict.get("actualReason"),
-                        comparison_result=ComparisonResult(decision_dict["comparisonResult"]) if decision_dict.get("comparisonResult") else None,
-                        divergence_reason=decision_dict.get("divergenceReason"),
-                        predicted_benefit=decision_dict.get("predictedBenefit"),
-                        actual_benefit=decision_dict.get("actualBenefit"),
-                    )
-                )
+                decisions.append(self._row_to_decision(row["decision_json"]))
 
             return decisions
 
+    @staticmethod
+    def _row_to_decision(decision_json: str) -> ShadowDecision:
+        decision_dict = json.loads(decision_json)
+        return ShadowDecision(
+            decision_id=decision_dict["decisionId"],
+            session_id=decision_dict["sessionId"],
+            timestamp=decision_dict["timestamp"],
+            input_state=decision_dict["inputState"],
+            shadow_action=decision_dict["shadowAction"],
+            shadow_reason=decision_dict["shadowReason"],
+            shadow_confidence=decision_dict["shadowConfidence"],
+            actual_action=decision_dict.get("actualAction"),
+            actual_reason=decision_dict.get("actualReason"),
+            comparison_result=ComparisonResult(decision_dict["comparisonResult"])
+            if decision_dict.get("comparisonResult")
+            else None,
+            divergence_reason=decision_dict.get("divergenceReason"),
+            predicted_benefit=decision_dict.get("predictedBenefit"),
+            actual_benefit=decision_dict.get("actualBenefit"),
+            policy_id=decision_dict.get("policyId"),
+            policy_evaluation_id=decision_dict.get("policyEvaluationId"),
+            confidence_basis=decision_dict.get("confidenceBasis"),
+            missing_fields=decision_dict.get("missingFields") or [],
+            protection_conditions_met=decision_dict.get("protectionConditionsMet") or [],
+            protection_conditions_failed=decision_dict.get("protectionConditionsFailed")
+            or [],
+            baseline=decision_dict.get("baseline"),
+        )
+
+    def get_decision(self, decision_id: str) -> Optional[ShadowDecision]:
+        """Get a single shadow decision by ID."""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.execute(
+                "SELECT decision_json FROM shadow_decisions WHERE decision_id = ?",
+                (decision_id,),
+            )
+            row = cursor.fetchone()
+            return self._row_to_decision(row["decision_json"]) if row else None
+
     def generate_divergence_report(self, session_id: str) -> DivergenceReport:
-        """Generate divergence report for a session."""
-        # Get session
+        """Generate a divergence report from recorded decisions.
+
+        Every number here is derived from recorded decisions. Fields that have
+        no evidence stay ``None`` instead of a comfortable default, and the
+        recommendations are generated from the observed patterns rather than
+        from boilerplate text.
+        """
         session = self.get_session(session_id)
         if not session:
             raise ValueError(f"Session {session_id} not found")
 
-        # Get all decisions
-        decisions = self.get_decisions(session_id, limit=10000)  # Get all
+        decisions = self.get_decisions(session_id, limit=10000)
 
-        # Analyze divergences
-        divergence_patterns = {}
-        common_reasons = []
-        example_divergences = []
+        divergence_patterns: Dict[str, int] = {}
+        reason_counts: Dict[str, int] = {}
+        example_divergences: List[Dict[str, Any]] = []
+        compared: List[ShadowDecision] = []
+        awaiting: List[ShadowDecision] = []
+        shadow_wins = 0
+        actual_wins = 0
+        benefit_pairs: List[Tuple[float, float]] = []
 
         for decision in decisions:
-            if decision.comparison_result == ComparisonResult.DIVERGENCE:
-                # Analyze divergence pattern
+            if decision.actual_action is None:
+                awaiting.append(decision)
+                continue
+            compared.append(decision)
+
+            if decision.comparison_result in (
+                ComparisonResult.DIVERGENCE,
+                ComparisonResult.SHADOW_BETTER,
+                ComparisonResult.ACTUAL_BETTER,
+            ):
                 pattern = f"{decision.shadow_action}_vs_{decision.actual_action}"
                 divergence_patterns[pattern] = divergence_patterns.get(pattern, 0) + 1
-
-                # Collect example
-                if len(example_divergences) < 5:  # Keep first 5 examples
+                reason = decision.divergence_reason or "unattributed"
+                reason_counts[reason] = reason_counts.get(reason, 0) + 1
+                if len(example_divergences) < 5:
                     example_divergences.append(
                         {
                             "decisionId": decision.decision_id,
                             "shadowAction": decision.shadow_action,
                             "actualAction": decision.actual_action,
                             "shadowReason": decision.shadow_reason,
+                            "actualReason": decision.actual_reason,
+                            "divergenceReason": decision.divergence_reason,
+                            "confidenceBasis": decision.confidence_basis,
+                            "missingFields": decision.missing_fields,
                             "timestamp": decision.timestamp,
                         }
                     )
+                if decision.comparison_result == ComparisonResult.SHADOW_BETTER:
+                    shadow_wins += 1
+                elif decision.comparison_result == ComparisonResult.ACTUAL_BETTER:
+                    actual_wins += 1
 
-        # Calculate performance metrics
-        shadow_performance = {
+            if decision.predicted_benefit is not None and decision.actual_benefit is not None:
+                benefit_pairs.append(
+                    (float(decision.predicted_benefit), float(decision.actual_benefit))
+                )
+
+        match_count = sum(
+            1 for d in compared if d.comparison_result == ComparisonResult.MATCH
+        )
+        insufficient = sum(
+            1
+            for d in compared
+            if d.comparison_result == ComparisonResult.INSUFFICIENT_DATA
+        )
+        divergence_count = len(compared) - match_count - insufficient
+
+        shadow_performance: Dict[str, Any] = {
             "totalDecisions": len(decisions),
-            "confidenceScore": sum(d.shadow_confidence for d in decisions) / len(decisions) if decisions else 0,
+            "comparedDecisions": len(compared),
+            "awaitingActual": len(awaiting),
+            "meanConfidence": round(
+                sum(d.shadow_confidence for d in decisions) / len(decisions), 4
+            )
+            if decisions
+            else None,
+            "decisionsWithMissingInputs": sum(1 for d in decisions if d.missing_fields),
+            "shadowBetterCount": shadow_wins,
         }
+        if benefit_pairs:
+            shadow_performance["meanPredictedBenefit"] = round(
+                sum(p for p, _ in benefit_pairs) / len(benefit_pairs), 4
+            )
+            shadow_performance["meanPredictionError"] = round(
+                sum(p - a for p, a in benefit_pairs) / len(benefit_pairs), 4
+            )
 
-        actual_performance = {
-            "totalDecisions": len([d for d in decisions if d.actual_action]),
-            "completionRate": len([d for d in decisions if d.actual_action]) / len(decisions) if decisions else 0,
+        actual_performance: Dict[str, Any] = {
+            "totalDecisions": len(compared),
+            "coverageRate": round(len(compared) / len(decisions), 4) if decisions else None,
+            "actualBetterCount": actual_wins,
         }
+        if benefit_pairs:
+            actual_performance["meanActualBenefit"] = round(
+                sum(a for _, a in benefit_pairs) / len(benefit_pairs), 4
+            )
 
-        # Generate recommendations
-        recommendations = []
-        if session.divergent_decisions > session.matching_decisions:
-            recommendations.append("High divergence rate - review policy parameters")
-        if session.divergent_decisions > 0:
-            recommendations.append("Analyze divergence patterns for insights")
-        recommendations.append("Continue monitoring for stability")
+        recommendations: List[str] = []
+        if awaiting:
+            recommendations.append(
+                f"{len(awaiting)} 条影子决策还没有对应的实际决策，分歧率暂不可判定"
+            )
+        if reason_counts.get("debounce_not_confirmed"):
+            recommendations.append(
+                "多数分歧来自防抖未确认窗口，说明影子侧采样频率高于实际切换频率，属预期行为"
+            )
+        for reason, count in sorted(reason_counts.items(), key=lambda kv: -kv[1])[:2]:
+            if reason.startswith(("protection_blocked:", "missing_input:")):
+                recommendations.append(
+                    f"分歧集中在 {reason}（{count} 次）：实际决策在证据不足/保护条件未满足时仍执行，需复核人工介入原因"
+                )
+        if divergence_patterns:
+            top_pattern = max(divergence_patterns.items(), key=lambda kv: kv[1])
+            recommendations.append(
+                f"最常见分歧动作对为 {top_pattern[0]}（{top_pattern[1]} 次），优先分析该场景"
+            )
+        if shadow_wins > actual_wins and shadow_wins:
+            recommendations.append(
+                f"影子收益更优 {shadow_wins} 次 vs 实际 {actual_wins} 次，可进入下一轮灰度评估"
+            )
+        if not recommendations:
+            recommendations.append("样本不足或完全一致，暂无可执行结论")
 
-        # Create report
         report_id = f"report-{uuid.uuid4().hex[:12]}"
-        generated_at = datetime.utcnow().isoformat() + "Z"
+        generated_at = utc_now().isoformat() + "Z"
 
         report = DivergenceReport(
             report_id=report_id,
             session_id=session_id,
-            total_comparisons=len(decisions),
-            match_count=session.matching_decisions,
-            divergence_count=session.divergent_decisions,
+            total_comparisons=len(compared),
+            match_count=match_count,
+            divergence_count=divergence_count,
             divergence_patterns=divergence_patterns,
-            common_divergence_reasons=common_reasons,
+            common_divergence_reasons=[
+                f"{reason} x{count}"
+                for reason, count in sorted(
+                    reason_counts.items(), key=lambda kv: -kv[1]
+                )[:5]
+            ],
             shadow_performance=shadow_performance,
             actual_performance=actual_performance,
             recommendations=recommendations,

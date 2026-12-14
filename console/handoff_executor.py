@@ -6,6 +6,7 @@ Manages the transition between text and video workloads through the defined phas
 PREFLIGHT -> QUIESCE -> DRAIN -> RELEASE -> START -> VERIFY -> OPEN -> SUCCEEDED
 """
 
+from _timeutil import utc_now  # noqa: E402
 import hashlib
 import json
 import os
@@ -13,7 +14,7 @@ import sqlite3
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Dict, List, Optional, Any, Callable
@@ -111,6 +112,8 @@ class HandoffOperation:
     target: Optional[str] = None
     reason: Optional[str] = None
     expires_at: Optional[str] = None
+    # 当前阶段起点，用于计算真实阶段耗时（durationMs）。
+    phase_started_at: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -146,7 +149,14 @@ class HandoffExecutor:
         HandoffPhase.QUIESCE: [HandoffPhase.DRAIN, HandoffPhase.BLOCKED, HandoffPhase.FAILED],
         HandoffPhase.DRAIN: [HandoffPhase.RELEASE, HandoffPhase.BLOCKED, HandoffPhase.FAILED],
         HandoffPhase.RELEASE: [HandoffPhase.START, HandoffPhase.BLOCKED, HandoffPhase.FAILED],
-        HandoffPhase.START: [HandoffPhase.VERIFY, HandoffPhase.ROLLED_BACK, HandoffPhase.FAILED],
+        HandoffPhase.START: [
+            HandoffPhase.VERIFY,
+            # START 允许 BLOCKED：wake/启动前的准入检查失败时还没真正启动目标，
+            # 属于可修复可重试的前置问题。若禁止，操作会卡在 START 中间态。
+            HandoffPhase.BLOCKED,
+            HandoffPhase.ROLLED_BACK,
+            HandoffPhase.FAILED,
+        ],
         HandoffPhase.VERIFY: [HandoffPhase.OPEN, HandoffPhase.ROLLED_BACK, HandoffPhase.FAILED],
         HandoffPhase.OPEN: [HandoffPhase.SUCCEEDED, HandoffPhase.FAILED],
         HandoffPhase.SUCCEEDED: [],  # Terminal
@@ -188,6 +198,7 @@ class HandoffExecutor:
                     last_error TEXT,
                     pending_event TEXT,
                     updated_at TEXT NOT NULL,
+                    phase_started_at TEXT,
                     expected_policy_revision INTEGER,
                     request_id TEXT,
                     target TEXT,
@@ -266,6 +277,8 @@ class HandoffExecutor:
                 ("target", "TEXT"),
                 ("reason", "TEXT"),
                 ("expires_at", "TEXT"),
+                # 真实阶段耗时需要阶段起点；旧库补列后由下一次迁移填充。
+                ("phase_started_at", "TEXT"),
             ):
                 if column not in existing:
                     conn.execute(
@@ -323,7 +336,7 @@ class HandoffExecutor:
         8 个线程同时提交同一池只能有 1 个成功。
         """
         operation_id = f"op-{uuid.uuid4().hex[:12]}"
-        now = datetime.utcnow().isoformat() + "Z"
+        now = utc_now().isoformat() + "Z"
 
         # Issue #2 fix: 使用 BEGIN IMMEDIATE 事务确保原子性
         # IMMEDIATE 锁定数据库直到事务结束，防止竞态条件
@@ -392,8 +405,9 @@ class HandoffExecutor:
                 INSERT INTO handoff_operations
                 (operation_id, pool_id, night, mode, source_uid, target_uid,
                  policy_hash, phase, started_at, deadline, last_seq, updated_at,
-                 expected_policy_revision, request_id, target, reason, expires_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 expected_policy_revision, request_id, target, reason, expires_at,
+                 phase_started_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     operation_id,
@@ -413,6 +427,7 @@ class HandoffExecutor:
                     target,
                     reason,
                     expires_at,
+                    now,
                 ),
             )
             
@@ -475,6 +490,7 @@ class HandoffExecutor:
         evidence: Dict[str, Any],
         outcome: Optional[HandoffOutcome] = None,
         error: Optional[str] = None,
+        duration_ms: Optional[int] = None,
     ) -> bool:
         """Transition operation to a new phase.
 
@@ -506,7 +522,7 @@ class HandoffExecutor:
                            WHERE operation_id = ?""",
                         (
                             "SUCCEEDED_REQUIRES_EVIDENCE: 进入 SUCCEEDED 必须携带非空证据",
-                            datetime.utcnow().isoformat() + "Z",
+                            utc_now().isoformat() + "Z",
                             operation_id,
                         ),
                     )
@@ -547,7 +563,7 @@ class HandoffExecutor:
                         (
                             "SUCCEEDED_REQUIRES_POSITIVE_EVIDENCE: 进入 SUCCEEDED 必须携带实际业务证据（如 gpuReleased/deviceMatched/probeResult），"
                             f"仅检测到元数据字段：{list(evidence.keys())}",
-                            datetime.utcnow().isoformat() + "Z",
+                            utc_now().isoformat() + "Z",
                             operation_id,
                         ),
                     )
@@ -572,7 +588,7 @@ class HandoffExecutor:
                                    WHERE operation_id = ?""",
                                 (
                                     f"SUCCEEDED_EVIDENCE_FAILED: 证据包含失败标记 {key}={value}",
-                                    datetime.utcnow().isoformat() + "Z",
+                                    utc_now().isoformat() + "Z",
                                     operation_id,
                                 ),
                             )
@@ -589,7 +605,7 @@ class HandoffExecutor:
                                    WHERE operation_id = ?""",
                                 (
                                     f"SUCCEEDED_EVIDENCE_FAILED: 证据包含失败标记 {key}={value}",
-                                    datetime.utcnow().isoformat() + "Z",
+                                    utc_now().isoformat() + "Z",
                                     operation_id,
                                 ),
                             )
@@ -604,7 +620,7 @@ class HandoffExecutor:
                                    WHERE operation_id = ?""",
                                 (
                                     f"SUCCEEDED_EVIDENCE_FAILED: 证据包含错误信息 {key}={value}",
-                                    datetime.utcnow().isoformat() + "Z",
+                                    utc_now().isoformat() + "Z",
                                     operation_id,
                                 ),
                             )
@@ -626,7 +642,7 @@ class HandoffExecutor:
                                            WHERE operation_id = ?""",
                                         (
                                             f"SUCCEEDED_EVIDENCE_FAILED: 嵌套证据包含失败标记 {key}.{sub_key}={sub_value}",
-                                            datetime.utcnow().isoformat() + "Z",
+                                            utc_now().isoformat() + "Z",
                                             operation_id,
                                         ),
                                     )
@@ -643,7 +659,7 @@ class HandoffExecutor:
                                            WHERE operation_id = ?""",
                                         (
                                             f"SUCCEEDED_EVIDENCE_FAILED: 嵌套证据包含失败标记 {key}.{sub_key}={sub_value}",
-                                            datetime.utcnow().isoformat() + "Z",
+                                            utc_now().isoformat() + "Z",
                                             operation_id,
                                         ),
                                     )
@@ -657,7 +673,7 @@ class HandoffExecutor:
                                            WHERE operation_id = ?""",
                                         (
                                             f"SUCCEEDED_EVIDENCE_FAILED: 嵌套证据包含错误信息 {key}.{sub_key}={sub_value}",
-                                            datetime.utcnow().isoformat() + "Z",
+                                            utc_now().isoformat() + "Z",
                                             operation_id,
                                         ),
                                     )
@@ -668,11 +684,18 @@ class HandoffExecutor:
         old_phase = operation.phase
         operation.phase = new_phase
         operation.last_error = error
+        now_iso = utc_now().isoformat() + "Z"
 
         if new_phase in [HandoffPhase.SUCCEEDED, HandoffPhase.FAILED,
                          HandoffPhase.ROLLED_BACK, HandoffPhase.CANCELLED]:
-            operation.finished_at = datetime.utcnow().isoformat() + "Z"
+            operation.finished_at = now_iso
             operation.outcome = outcome
+
+        # 真实阶段耗时：优先使用调用方显式传入的值（执行器自己计时），
+        # 否则用上一阶段的起点时间计算。历史实现写的是
+        # ``int(time.time() * 1000) % 60000`` 这种 mock 值，已删除。
+        if duration_ms is None:
+            duration_ms = self._phase_duration_ms(operation, now_iso)
 
         # Save to database
         with sqlite3.connect(self.db_path) as conn:
@@ -680,7 +703,7 @@ class HandoffExecutor:
                 """
                 UPDATE handoff_operations
                 SET phase = ?, finished_at = ?, outcome = ?, last_error = ?,
-                    updated_at = ?
+                    updated_at = ?, phase_started_at = ?
                 WHERE operation_id = ?
                 """,
                 (
@@ -688,14 +711,17 @@ class HandoffExecutor:
                     operation.finished_at,
                     operation.outcome.value if operation.outcome else None,
                     error,
-                    datetime.utcnow().isoformat() + "Z",
+                    now_iso,
+                    now_iso,
                     operation_id,
                 ),
             )
             conn.commit()
 
+        operation.phase_started_at = now_iso
+
         # Emit event
-        self._emit_event(operation, new_phase, outcome, evidence, old_phase)
+        self._emit_event(operation, new_phase, outcome, evidence, old_phase, duration_ms)
 
         return True
 
@@ -742,6 +768,7 @@ class HandoffExecutor:
             target=col("target"),
             reason=col("reason"),
             expires_at=col("expires_at"),
+            phase_started_at=col("phase_started_at"),
         )
 
     def get_operations(
@@ -812,6 +839,35 @@ class HandoffExecutor:
 
             return events
 
+    def _pool_epoch(self, pool_id: str) -> int:
+        """Read the real epoch from pool state (falls back to 1)."""
+        try:
+            return int(self.get_pool_state(pool_id).get("epoch") or 1)
+        except Exception:  # noqa: BLE001 - 事件写入不应因状态读取失败而中断
+            return 1
+
+    @staticmethod
+    def _phase_duration_ms(operation: "HandoffOperation", now_iso: str) -> Optional[int]:
+        """Return elapsed milliseconds since the current phase started.
+
+        Returns ``None`` when the phase start is unknown (legacy rows), so the
+        event records "unknown" instead of a fabricated number.
+        """
+        started = getattr(operation, "phase_started_at", None)
+        if not started:
+            return None
+        try:
+            start_dt = datetime.fromisoformat(str(started).replace("Z", "+00:00"))
+            now_dt = datetime.fromisoformat(now_iso.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if start_dt.tzinfo is None:
+            start_dt = start_dt.replace(tzinfo=timezone.utc)
+        if now_dt.tzinfo is None:
+            now_dt = now_dt.replace(tzinfo=timezone.utc)
+        elapsed = (now_dt - start_dt).total_seconds() * 1000
+        return max(0, int(elapsed))
+
     def _emit_event(
         self,
         operation: HandoffOperation,
@@ -819,25 +875,20 @@ class HandoffExecutor:
         outcome: Optional[HandoffOutcome],
         evidence: Dict[str, Any],
         old_phase: Optional[HandoffPhase] = None,
+        duration_ms: Optional[int] = None,
     ):
         """Emit an event for the operation."""
         operation.last_seq += 1
         seq = operation.last_seq
 
-        # Calculate duration from previous phase if applicable
-        duration_ms = None
-        if old_phase:
-            # This is a simplified calculation - in practice, you'd track phase start times
-            duration_ms = int(time.time() * 1000) % 60000  # Mock duration
-
         event = HandoffEvent(
             operation_id=operation.operation_id,
             seq=seq,
             pool_id=operation.pool_id,
-            epoch=1,  # Simplified - in practice, get from pool state
+            epoch=self._pool_epoch(operation.pool_id),
             phase=phase,
             outcome=outcome,
-            at=datetime.utcnow().isoformat() + "Z",
+            at=utc_now().isoformat() + "Z",
             source_uid=operation.source_uid,
             target_uid=operation.target_uid,
             evidence=evidence,
@@ -860,7 +911,7 @@ class HandoffExecutor:
                         event.seq,
                         event_hash,
                         json.dumps(event.to_dict()),
-                        datetime.utcnow().isoformat() + "Z",
+                        utc_now().isoformat() + "Z",
                     ),
                 )
                 conn.commit()
@@ -872,7 +923,7 @@ class HandoffExecutor:
         with sqlite3.connect(self.db_path) as conn:
             conn.execute(
                 "UPDATE handoff_operations SET last_seq = ?, updated_at = ? WHERE operation_id = ?",
-                (seq, datetime.utcnow().isoformat() + "Z", operation.operation_id),
+                (seq, utc_now().isoformat() + "Z", operation.operation_id),
             )
             conn.commit()
 
@@ -913,7 +964,7 @@ class HandoffExecutor:
         gate_version: Optional[str] = None,
     ) -> bool:
         """Update pool state."""
-        now = datetime.utcnow().isoformat() + "Z"
+        now = utc_now().isoformat() + "Z"
 
         with sqlite3.connect(self.db_path) as conn:
             # Check if pool state exists

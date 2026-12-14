@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>审计日志 · TrainInfer</title>
+  
+  <style>
+    :root { --primary: #3b82f6; --bg: #0f172a; --surface: #1e293b; --text: #f1f5f9; --text-muted: #94a3b8; --border: #334155; --success: #10b981; --warning: #f59e0b; --danger: #ef4444; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); }
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 2rem; }
+    .brand { font-weight: 600; color: var(--primary); }
+    nav { display: flex; gap: 1.5rem; }
+    nav a { color: var(--text-muted); text-decoration: none; padding: 0.5rem 0; }
+    nav a:hover, nav a.active { color: var(--text); }
+    main { max-width: 1400px; margin: 0 auto; padding: 2rem; }
+    h1 { margin-bottom: 2rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; margin-bottom: 1.5rem; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; margin-bottom: 1.5rem; }
+    .stat { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1rem; }
+    .stat-label { color: var(--text-muted); font-size: 0.875rem; margin-bottom: 0.5rem; }
+    .stat-value { font-size: 1.5rem; font-weight: 600; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 0.75rem; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--text-muted); font-weight: 500; font-size: 0.875rem; }
+    .badge { display: inline-block; padding: 0.25rem 0.75rem; border-radius: 9999px; font-size: 0.75rem; font-weight: 500; }
+    .badge-success { background: rgba(16, 185, 129, 0.2); color: var(--success); }
+    .badge-warning { background: rgba(245, 158, 11, 0.2); color: var(--warning); }
+    .badge-danger { background: rgba(239, 68, 68, 0.2); color: var(--danger); }
+    .badge-info { background: rgba(59, 130, 246, 0.2); color: var(--primary); }
+    .btn { padding: 0.5rem 1rem; border-radius: 6px; border: none; cursor: pointer; font-size: 0.875rem; }
+    .btn-primary { background: var(--primary); color: white; }
+    .btn-sm { padding: 0.25rem 0.75rem; font-size: 0.75rem; }
+    .empty { text-align: center; padding: 3rem; color: var(--text-muted); }
+    .filter-group { display: flex; gap: 1rem; margin-bottom: 1rem; flex-wrap: wrap; }
+    .filter-item { flex: 1; min-width: 200px; }
+    .form-label { display: block; margin-bottom: 0.5rem; color: var(--text-muted); font-size: 0.875rem; }
+    .form-input, .form-select { width: 100%; padding: 0.5rem; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; color: var(--text); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">🚀 TrainInfer</span>
+    <nav>
+      <a href="/">工作台</a>
+      <a href="/monitoring">全链路监控</a>
+      <a href="/alerts">告警管理</a>
+      <a href="/audit-log" class="active">审计日志</a>
+    </nav>
+  </header>
+  
+  <main>
+    <h1>审计日志</h1>
+    
+    <div class="stats">
+      <div class="stat">
+        <div class="stat-label">今日操作</div>
+        <div class="stat-value" id="today-ops">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">本周操作</div>
+        <div class="stat-value" id="week-ops">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">活跃用户</div>
+        <div class="stat-value" id="active-users">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">异常操作</div>
+        <div class="stat-value" id="error-ops" style="color: var(--danger);">-</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-bottom: 1rem;">筛选条件</h2>
+      <div class="filter-group">
+        <div class="filter-item">
+          <label class="form-label">操作类型</label>
+          <select class="form-select" id="filter-action" onchange="loadAuditLogs()">
+            <option value="">全部</option>
+            <option value="deploy">模型部署</option>
+            <option value="stop">服务停止</option>
+            <option value="train">训练任务</option>
+            <option value="config">配置修改</option>
+            <option value="delete">删除操作</option>
+          </select>
+        </div>
+        <div class="filter-item">
+          <label class="form-label">用户</label>
+          <select class="form-select" id="filter-user" onchange="loadAuditLogs()">
+            <option value="">全部</option>
+            <option value="admin">admin</option>
+            <option value="operator">operator</option>
+            <option value="viewer">viewer</option>
+          </select>
+        </div>
+        <div class="filter-item">
+          <label class="form-label">时间范围</label>
+          <select class="form-select" id="filter-time" onchange="loadAuditLogs()">
+            <option value="today">今日</option>
+            <option value="week">本周</option>
+            <option value="month">本月</option>
+            <option value="all">全部</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-bottom: 1rem;">审计日志</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>时间</th>
+            <th>用户</th>
+            <th>操作类型</th>
+            <th>对象</th>
+            <th>详情</th>
+            <th>IP 地址</th>
+            <th>状态</th>
+          </tr>
+        </thead>
+        <tbody id="log-table">
+          <tr>
+            <td colspan="7" class="empty">加载中...</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </main>
+
+  <script>
+    async function loadAuditLogs() {
+      try {
+        // 模拟审计日志数据（实际应该从审计系统获取）
+        const logs = [
+          {
+            timestamp: new Date(Date.now() - 300000).toISOString(),
+            user: 'admin',
+            action: 'deploy',
+            object: 'text-inference-service',
+            details: '部署模型服务，GPU: 2, 副本: 2',
+            ip: '192.168.1.100',
+            status: 'success'
+          },
+          {
+            timestamp: new Date(Date.now() - 600000).toISOString(),
+            user: 'operator',
+            action: 'train',
+            object: 'qwen3-35b-a3b-fp8',
+            details: '启动 GRPO 训练任务',
+            ip: '192.168.1.101',
+            status: 'success'
+          },
+          {
+            timestamp: new Date(Date.now() - 900000).toISOString(),
+            user: 'admin',
+            action: 'config',
+            object: 'tidal-policy',
+            details: '修改潮汐调度策略',
+            ip: '192.168.1.100',
+            status: 'success'
+          },
+          {
+            timestamp: new Date(Date.now() - 1200000).toISOString(),
+            user: 'viewer',
+            action: 'delete',
+            object: 'old-model-v1',
+            details: '尝试删除模型（权限不足）',
+            ip: '192.168.1.102',
+            status: 'failed'
+          }
+        ];
+        
+        // 更新统计
+        const today = new Date().toDateString();
+        const todayLogs = logs.filter(log => new Date(log.timestamp).toDateString() === today);
+        document.getElementById('today-ops').textContent = todayLogs.length;
+        document.getElementById('week-ops').textContent = logs.length;
+        document.getElementById('active-users').textContent = '3';
+        document.getElementById('error-ops').textContent = logs.filter(l => l.status === 'failed').length;
+        
+        // 渲染日志表格
+        const tbody = document.getElementById('log-table');
+        tbody.innerHTML = '';
+        
+        if (logs.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="7" class="empty">暂无审计日志</td></tr>';
+          return;
+        }
+        
+        logs.forEach(log => {
+          const row = tbody.insertRow();
+          
+          const actionBadge = {
+            'deploy': '<span class="badge badge-info">部署</span>',
+            'stop': '<span class="badge badge-warning">停止</span>',
+            'train': '<span class="badge badge-info">训练</span>',
+            'config': '<span class="badge badge-info">配置</span>',
+            'delete': '<span class="badge badge-danger">删除</span>'
+          }[log.action] || log.action;
+          
+          const statusBadge = log.status === 'success'
+            ? '<span class="badge badge-success">成功</span>'
+            : '<span class="badge badge-danger">失败</span>';
+          
+          row.innerHTML = `
+            <td>${new Date(log.timestamp).toLocaleString('zh-CN')}</td>
+            <td><strong>${log.user}</strong></td>
+            <td>${actionBadge}</td>
+            <td>${log.object}</td>
+            <td>${log.details}</td>
+            <td><code>${log.ip}</code></td>
+            <td>${statusBadge}</td>
+          `;
+        });
+        
+      } catch (error) {
+        console.error('加载审计日志失败:', error);
+        document.getElementById('log-table').innerHTML = 
+          '<tr><td colspan="7" class="empty">加载失败</td></tr>';
+      }
+    }
+    
+    // 初始加载
+    loadAuditLogs();
+  </script>
+</body>
+</html>

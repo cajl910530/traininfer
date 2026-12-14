@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>性能画像库 · TrainInfer</title>
+  <script src="/static/chart.umd.js"></script>
+  <script src="/static/datasource.js"></script>
+  <style>
+    :root { --primary: #3b82f6; --success: #10b981; --warning: #f59e0b; --danger: #ef4444; --bg: #0f172a; --surface: #1e293b; --text: #f1f5f9; --text-muted: #94a3b8; --border: #334155; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); }
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 2rem; }
+    .brand { font-weight: 600; color: var(--primary); }
+    nav { display: flex; gap: 1.5rem; }
+    nav a { color: var(--text-muted); text-decoration: none; padding: 0.5rem 0; }
+    nav a:hover, nav a.active { color: var(--text); border-bottom: 2px solid var(--primary); }
+    main { max-width: 1400px; margin: 0 auto; padding: 2rem; }
+    h1 { margin-bottom: 2rem; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(350px, 1fr)); gap: 1.5rem; margin-bottom: 2rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; }
+    .card-header { margin-bottom: 1rem; padding-bottom: 0.75rem; border-bottom: 1px solid var(--border); }
+    .chart-container { position: relative; height: 300px; margin-top: 1rem; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 0.75rem; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--text-muted); font-size: 0.875rem; text-transform: uppercase; }
+    .badge { display: inline-block; padding: 0.25rem 0.75rem; border-radius: 12px; font-size: 0.75rem; font-weight: 600; }
+    .badge-nvidia { background: rgba(118,185,0,0.2); color: #76b900; }
+    .badge-hygon { background: rgba(59,130,246,0.2); color: #3b82f6; }
+    .btn { padding: 0.625rem 1.25rem; border-radius: 6px; border: none; font-weight: 500; cursor: pointer; }
+    .btn-primary { background: var(--primary); color: white; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">🚀 TrainInfer</span>
+    <nav>
+      <a href="/">工作台</a>
+      <a href="/devices-nodes">节点与设备</a>
+      <a href="/gpu-topology">GPU 拓扑</a>
+      <a href="/performance-profiles" class="active">性能画像</a>
+    </nav>
+  </header>
+
+  <main>
+    <h1>设备性能画像库</h1>
+
+    <div class="grid">
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">设备总数</h3>
+        </div>
+        <div style="font-size: 2.5rem; font-weight: 700; color: var(--primary);" id="total-devices">0</div>
+        <div style="color: var(--text-muted); font-size: 0.875rem;">种不同设备</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">厂商分布</h3>
+        </div>
+        <div class="chart-container">
+          <canvas id="vendor-chart"></canvas>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">性能对比</h3>
+        </div>
+        <div class="chart-container">
+          <canvas id="performance-chart"></canvas>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h3 class="card-title">设备画像详情</h3>
+        <button class="btn btn-primary" onclick="refreshProfiles()">刷新</button>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>设备型号</th>
+            <th>厂商</th>
+            <th>显存</th>
+            <th>峰值 RPS</th>
+            <th>达标 RPS</th>
+            <th>P50 延迟</th>
+            <th>P99 延迟</th>
+            <th>功耗</th>
+            <th>归一化得分</th>
+            <th>数据来源</th>
+          </tr>
+        </thead>
+        <tbody id="profiles-tbody">
+          <tr><td colspan="10" style="text-align: center; padding: 2rem; color: var(--text-muted);">加载中...</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card" style="margin-top: 1.5rem;">
+      <div class="card-header">
+        <h3 class="card-title">测试配置</h3>
+      </div>
+      <div id="benchmark-config" style="color: var(--text-muted);">
+        <p>加载中...</p>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    let vendorChart, performanceChart;
+
+    async function loadProfiles() {
+      try {
+        const response = await fetch('/api/v2/profiling/devices');
+        const data = await response.json();
+        
+        document.getElementById('total-devices').textContent = data.count || 0;
+        
+        // 更新表格
+        const tbody = document.getElementById('profiles-tbody');
+        if (data.profiles && data.profiles.length > 0) {
+          tbody.innerHTML = data.profiles.map(profile => `
+            <tr>
+              <td><strong>${profile.device_model}</strong></td>
+              <td><span class="badge badge-${profile.vendor.toLowerCase()}">${profile.vendor}</span></td>
+              <td>${profile.vram_gb} GB</td>
+              <td>${profile.peak_rps?.toFixed(1) || '--'}</td>
+              <td>${profile.qualified_rps?.toFixed(1) || '--'}</td>
+              <td>${profile.latency_p50_ms?.toFixed(1) || '--'} ms</td>
+              <td>${profile.latency_p99_ms?.toFixed(1) || '--'} ms</td>
+              <td>${profile.power_watts || '--'} W</td>
+              <td><strong style="color: var(--success);">${profile.normalized_score?.toFixed(1) || '--'}</strong></td>
+              <td>${DataSource.badge(profile.source).outerHTML}</td>
+            </tr>
+          `).join('');
+          
+          updateCharts(data.profiles);
+          updateBenchmarkConfig(data.profiles[0]);
+        } else {
+          tbody.innerHTML = '<tr><td colspan="10" style="text-align: center; padding: 2rem; color: var(--text-muted);">未采集：还没有设备画像（需先运行压测）</td></tr>';
+        }
+      } catch (error) {
+        console.error('Failed to load profiles:', error);
+        document.getElementById('profiles-tbody').innerHTML = '<tr><td colspan="10" style="text-align: center; padding: 2rem; color: var(--danger);">读取失败</td></tr>';
+      }
+    }
+
+    function updateCharts(profiles) {
+      // 厂商分布图
+      const vendorCounts = {};
+      profiles.forEach(p => {
+        vendorCounts[p.vendor] = (vendorCounts[p.vendor] || 0) + 1;
+      });
+
+      const vendorCtx = document.getElementById('vendor-chart').getContext('2d');
+      if (vendorChart) vendorChart.destroy();
+      vendorChart = new Chart(vendorCtx, {
+        type: 'doughnut',
+        data: {
+          labels: Object.keys(vendorCounts),
+          datasets: [{
+            data: Object.values(vendorCounts),
+            backgroundColor: ['#76b900', '#3b82f6', '#8b5cf6']
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { position: 'bottom' }
+          }
+        }
+      });
+
+      // 性能对比图
+      const perfCtx = document.getElementById('performance-chart').getContext('2d');
+      if (performanceChart) performanceChart.destroy();
+      performanceChart = new Chart(perfCtx, {
+        type: 'bar',
+        data: {
+          labels: profiles.map(p => p.device_model),
+          datasets: [
+            {
+              label: '峰值 RPS',
+              data: profiles.map(p => p.peak_rps),
+              backgroundColor: '#3b82f6'
+            },
+            {
+              label: '达标 RPS',
+              data: profiles.map(p => p.qualified_rps),
+              backgroundColor: '#10b981'
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: {
+            y: { beginAtZero: true }
+          }
+        }
+      });
+    }
+
+    function updateBenchmarkConfig(profile) {
+      if (!profile || !profile.benchmark_data) return;
+
+      const config = profile.benchmark_data;
+      const box = document.getElementById('benchmark-config');
+      const rows = Object.keys(config).map(function (key) {
+        return '<div style="display:flex;justify-content:space-between;padding:.4rem 0;border-bottom:1px solid var(--border);">' +
+          '<span style="color:var(--text-muted);">' + key + '</span>' +
+          '<span>' + DataSource.metric(config[key]) + '</span>' +
+          '</div>';
+      }).join('');
+      box.innerHTML = '<div style="margin-bottom:.5rem;"><strong>' + profile.device_model + '</strong>' +
+        DataSource.badge(profile.source).outerHTML + '</div>' + rows;
+    }
+
+    function refreshProfiles() {
+      loadProfiles();
+    }
+
+    loadProfiles();
+  </script>
+</body>
+</html>

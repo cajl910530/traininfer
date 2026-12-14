@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>收益趋势 · TrainInfer</title>
+  <script src="/static/chart.umd.js"></script>
+  <script src="/static/datasource.js"></script>
+  <style>
+    :root { --primary: #3b82f6; --success: #10b981; --warning: #f59e0b; --danger: #ef4444; --bg: #0f172a; --surface: #1e293b; --text: #f1f5f9; --text-muted: #94a3b8; --border: #334155; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); }
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 2rem; }
+    .brand { font-weight: 600; color: var(--primary); }
+    nav { display: flex; gap: 1.5rem; }
+    nav a { color: var(--text-muted); text-decoration: none; padding: 0.5rem 0; }
+    nav a:hover, nav a.active { color: var(--text); border-bottom: 2px solid var(--primary); }
+    main { max-width: 1400px; margin: 0 auto; padding: 2rem; }
+    h1 { margin-bottom: 2rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; margin-bottom: 1.5rem; }
+    .card-header { margin-bottom: 1rem; padding-bottom: 0.75rem; border-bottom: 1px solid var(--border); }
+    .chart-container { position: relative; height: 400px; margin-top: 1rem; }
+    .btn { padding: 0.625rem 1.25rem; border-radius: 6px; border: none; font-weight: 500; cursor: pointer; }
+    .btn-secondary { background: var(--surface); color: var(--text); border: 1px solid var(--border); }
+    select { padding: 0.5rem; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; color: var(--text); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">🚀 TrainInfer</span>
+    <nav>
+      <a href="/">工作台</a>
+      <a href="/revenue-overview">收益概览</a>
+      <a href="/revenue-trend" class="active">收益趋势</a>
+      <a href="/revenue-cost">成本分析</a>
+    </nav>
+  </header>
+
+  <main>
+    <h1>收益趋势分析</h1>
+
+    <div class="card">
+      <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
+        <h3 class="card-title">收益趋势图</h3>
+        <div>
+          <select id="time-range" onchange="updateChart()">
+            <option value="7">近 7 天</option>
+            <option value="30" selected>近 30 天</option>
+            <option value="90">近 90 天</option>
+          </select>
+          <button class="btn btn-secondary" onclick="refreshData()">刷新</button>
+        </div>
+      </div>
+      <div class="chart-container">
+        <canvas id="trend-chart"></canvas>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h3 class="card-title">收益统计</h3>
+      </div>
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1.5rem;">
+        <div>
+          <div style="font-size: 0.875rem; color: var(--text-muted); margin-bottom: 0.5rem;">总收益</div>
+          <div style="font-size: 1.5rem; font-weight: 700; color: var(--success);" id="total-revenue">¥0</div>
+        </div>
+        <div>
+          <div style="font-size: 0.875rem; color: var(--text-muted); margin-bottom: 0.5rem;">平均日收益</div>
+          <div style="font-size: 1.5rem; font-weight: 700;" id="avg-daily">¥0</div>
+        </div>
+        <div>
+          <div style="font-size: 0.875rem; color: var(--text-muted); margin-bottom: 0.5rem;">最高日收益</div>
+          <div style="font-size: 1.5rem; font-weight: 700; color: var(--primary);" id="max-daily">¥0</div>
+        </div>
+        <div>
+          <div style="font-size: 0.875rem; color: var(--text-muted); margin-bottom: 0.5rem;">最低日收益</div>
+          <div style="font-size: 1.5rem; font-weight: 700; color: var(--warning);" id="min-daily">¥0</div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    let trendChart;
+
+    async function loadTrendData() {
+      const statIds = ['total-revenue', 'avg-daily', 'max-daily', 'min-daily'];
+      try {
+        const response = await fetch('/api/revenue/data');
+        const result = await response.json();
+        DataSource.demoWatermark(document.body, result.hasDemoData);
+
+        const days = parseInt(document.getElementById('time-range').value, 10);
+        // 只统计有真实成本记录的行；totalRevenue 缺失时不算收益
+        const rows = (result.revenue_data || []).filter(function (item) {
+          return item.totalCost !== null && item.totalCost !== undefined;
+        }).slice(-days);
+
+        if (!rows.length) {
+          statIds.forEach(function (id) {
+            document.getElementById(id).textContent =
+              result.status === 'read_failed' ? '读取失败' : '未采集';
+          });
+          if (trendChart) { trendChart.destroy(); trendChart = null; }
+          return;
+        }
+
+        const labels = rows.map(function (item) {
+          const date = new Date(item.date);
+          return date.toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' });
+        });
+        const data = rows.map(function (item) { return Math.round(item.totalCost); });
+
+        updateChart(labels, data);
+        updateStats(data);
+      } catch (error) {
+        console.error('Failed to load trend data:', error);
+        // 读取失败时绝不生成随机数据
+        statIds.forEach(function (id) {
+          document.getElementById(id).textContent = '读取失败';
+        });
+        if (trendChart) { trendChart.destroy(); trendChart = null; }
+      }
+    }
+
+    function updateChart(labels, data) {
+      if (!labels || !data || !data.length) return;
+
+      const ctx = document.getElementById('trend-chart').getContext('2d');
+      
+      if (trendChart) trendChart.destroy();
+      
+      trendChart = new Chart(ctx, {
+        type: 'line',
+        data: {
+          labels: labels,
+          datasets: [{
+            label: '日收益 (¥)',
+            data: data,
+            borderColor: '#10b981',
+            backgroundColor: 'rgba(16, 185, 129, 0.1)',
+            tension: 0.4,
+            fill: true
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { display: false }
+          },
+          scales: {
+            y: {
+              beginAtZero: false
+            }
+          }
+        }
+      });
+    }
+
+    function updateStats(data) {
+      if (!data || !data.length) return;
+      const total = data.reduce((a, b) => a + b, 0);
+      const avg = total / data.length;
+      const max = Math.max(...data);
+      const min = Math.min(...data);
+
+      document.getElementById('total-revenue').textContent = '¥' + total.toLocaleString();
+      document.getElementById('avg-daily').textContent = '¥' + Math.round(avg).toLocaleString();
+      document.getElementById('max-daily').textContent = '¥' + max.toLocaleString();
+      document.getElementById('min-daily').textContent = '¥' + min.toLocaleString();
+    }
+
+    function refreshData() {
+      loadTrendData();
+    }
+
+    // 页面加载时获取数据
+    loadTrendData();
+  </script>
+</body>
+</html>

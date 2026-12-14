@@ -1,40 +1,17 @@
+# 潮汐调度 CronJob（薄壳）
+#
+# 该 CronJob 不再直接修改 Deployment 副本数：它只向控制台提交交接意图，
+# 由 console/handoff_driver.HandoffDriver 统一执行（single writer）。
+# 因此这里不再授予 deployments/scale 的 patch 权限，也不再挂载宿主机
+# 审计目录——审计事件写入控制台数据库。
+#
+# 应急通道 sdmai-tidal-legacy.py 仍需要写权限，RBAC 单独放在
+# sdmai-tidal-legacy-rbac.yaml，平时不要应用。
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: sdmai-tidal
   namespace: gpu-lab
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: sdmai-tidal
-  namespace: gpu-lab
-rules:
-  - apiGroups: ["apps"]
-    resources: ["deployments", "deployments/scale"]
-    resourceNames: ["sdmai-vllm", "sdmai-wan22"]
-    verbs: ["get"]
-  - apiGroups: ["apps"]
-    resources: ["deployments/scale"]
-    resourceNames: ["sdmai-vllm", "sdmai-wan22"]
-    verbs: ["patch"]
-  - apiGroups: [""]
-    resources: ["pods"]
-    verbs: ["list"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: sdmai-tidal
-  namespace: gpu-lab
-subjects:
-  - kind: ServiceAccount
-    name: sdmai-tidal
-    namespace: gpu-lab
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: sdmai-tidal
 ---
 apiVersion: batch/v1
 kind: CronJob
@@ -64,17 +41,27 @@ spec:
               image: docker.io/traininfer/sdmai-vllm-runtime:python312-jit
               imagePullPolicy: IfNotPresent
               command: ["python", "-B", "/controller/sdmai-tidal.py"]
+              env:
+                - name: CONSOLE_URL
+                  value: "http://console.gpu-lab.svc.cluster.local:8081"
+                - name: POOL_ID
+                  value: "default"
+                - name: POLL_SECONDS
+                  value: "10"
+                - name: TIMEOUT_SECONDS
+                  value: "1500"
+                - name: COOLDOWN_MINUTES
+                  value: "15"
+                - name: MAX_ATTEMPTS_PER_NIGHT
+                  value: "2"
+                # 控制台开启 token 鉴权时填写；留空表示 AUTH_MODE=none。
+                - name: CONSOLE_TOKEN
+                  value: ""
               volumeMounts:
-                - mountPath: /audit
-                  name: audit
                 - mountPath: /controller
                   name: controller
                   readOnly: true
           volumes:
-            - name: audit
-              hostPath:
-                path: /var/log/traininfer/sdmai-tidal
-                type: DirectoryOrCreate
             - name: controller
               configMap:
                 name: sdmai-tidal-code

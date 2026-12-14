@@ -1,0 +1,59 @@
+/* Shared chrome. Keep controls scoped away from legacy page CSS. */
+html.ti-shell {--ti-width:224px;--ti-bar:60px;scroll-padding-top:76px}
+html.ti-shell body {margin:0 0 0 var(--ti-width);padding:var(--ti-bar) 0 0;box-sizing:border-box;background-image:none}
+.ti-shell body>main {padding:28px clamp(18px,3vw,44px) 60px;max-width:1500px;box-sizing:border-box;margin:auto}
+.ti-shell main>h1,.ti-shell main>.page-head h1 {font-size:24px;letter-spacing:-.45px}
+.ti-shell body>nav.nav,.ti-shell .app>.topbar .nav,.ti-shell .app>.topbar h1 {display:none}
+.ti-shell body>.app {height:calc(100dvh - var(--ti-bar))}
+#ti-side,#ti-bar,#ti-search {font:14px/1.5 system-ui,"Microsoft YaHei",sans-serif;letter-spacing:normal;color:#c2cde0;text-align:left;box-sizing:border-box}
+:is(#ti-side,#ti-bar,#ti-search) * {box-sizing:border-box}
+:is(#ti-side,#ti-bar,#ti-search) a {text-decoration:none;color:inherit}
+#ti-side {display:flex;flex-direction:column;position:fixed;inset:0 auto 0 0;width:var(--ti-width);background:#0d1526;border-right:1px solid #23304a;z-index:901}
+#ti-side .ti-logo {display:flex;gap:11px;align-items:center;height:60px;flex:none;padding:0 24px;font-size:21px;letter-spacing:-.7px;color:white;font-weight:700}
+#ti-side .ti-list {padding:20px 13px;overflow:auto;scrollbar-width:thin;scrollbar-color:#304363 transparent;flex:1}
+#ti-side .ti-section {font-size:11px;color:#8294b1;letter-spacing:1.6px;margin:24px 13px 9px}
+#ti-side :is(.ti-root,summary,.ti-bottom) {display:flex;align-items:center;gap:12px;cursor:pointer;border-radius:8px;height:43px;padding:0 13px;font-weight:550;list-style:none}
+#ti-side summary::-webkit-details-marker {display:none}
+#ti-side summary span,#ti-side .ti-bottom span {margin-left:auto;font-size:19px;color:#8294b1}
+#ti-side details[open] summary span {transform:rotate(90deg)}
+#ti-side .ti-here summary {color:#7fb5ff}
+#ti-side details {margin:3px 0}
+#ti-side details a {display:block;margin:2px 0;padding:8px 8px 8px 44px;border-radius:7px;font-size:13px;color:#a9b8ce}
+#ti-side :is(a,summary):hover,#ti-search a:is(:hover,:focus) {background:#1b2a42;color:white}
+#ti-side a[aria-current] {background:#1c345b;color:#a9ceff;box-shadow:inset 3px 0 #649fff;font-weight:650}
+#ti-side .ti-bottom {margin:12px;padding:0 14px;background:#131f34;flex:none;font-size:13px}
+#ti-bar {display:flex;align-items:center;gap:14px;position:fixed;inset:0 0 auto var(--ti-width);height:var(--ti-bar);padding:0 clamp(18px,3vw,44px);z-index:90;background:#0d1526;border-bottom:1px solid #22304a}
+#ti-bar>a,#ti-bar>span {color:#91a3c1}
+#ti-bar>strong {color:#eef4ff;white-space:nowrap}
+#ti-bar>button,#ti-search button {display:flex;align-items:center;gap:8px;cursor:pointer;font:inherit;font-size:13px;margin:0;background:#142137;color:#a8bbd8;padding:7px 11px;border:1px solid #2b3d58;border-radius:8px;box-shadow:none}
+#ti-bar #ti-find {margin-left:auto}
+#ti-bar kbd {color:#9db0cb;font-size:11px;margin-left:14px}
+#ti-bar #ti-toggle {display:none}
+#ti-bar header.topbar {height:auto;position:relative;display:flex;padding:0;gap:0;border:none;background:none;box-shadow:none;backdrop-filter:none}
+#ti-bar header :is(nav,.brand),#ti-bar header::after {display:none}
+#ti-bar .env {margin:0}
+#ti-search {margin:12vh auto auto;background:#111d33;padding:14px;border:1px solid #354763;border-radius:15px;width:min(510px,94vw)}
+#ti-search::backdrop,#ti-shade {background:#030817bb}
+#ti-search form {display:flex;gap:10px;margin:0 0 10px}
+#ti-search input {min-width:0;flex:1;padding:11px;border-radius:7px;border:1px solid #455a78;color:white;background:#0b1425;font:inherit}
+#ti-search div {overflow:auto;max-height:52vh}
+#ti-search a {display:flex;justify-content:space-between;padding:10px 14px;border-radius:6px}
+#ti-search small {color:#8ba0be}
+@media(max-width:900px) {
+  html.ti-shell {--ti-width:0px}
+  #ti-side {width:min(276px,80vw);visibility:hidden}
+  .ti-open #ti-side {visibility:visible}
+  .ti-open #ti-shade {position:fixed;inset:0;z-index:900}
+  .ti-open body {overflow:hidden}
+  #ti-bar {gap:10px;padding:0 12px}
+  #ti-bar #ti-toggle {display:flex}
+  #ti-find span,#ti-find kbd {display:none}
+  #ti-bar>button {padding:7px}
+  #ti-bar .cluster-panel {max-width:calc(100vw - 24px)}
+  .ti-shell body>main {overflow-x:auto}
+}
+@media(max-width:620px) {
+  #ti-bar>a,#ti-bar>span {display:none}
+  #ti-bar .env-btn {white-space:nowrap;max-width:30vw;overflow:hidden;text-overflow:ellipsis}
+  .ti-shell body>main {padding:20px 14px 44px}
+}

@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>在线推理 · TrainInfer</title>
+  
+  <style>
+    :root { --primary: #3b82f6; --bg: #0f172a; --surface: #1e293b; --text: #f1f5f9; --text-muted: #94a3b8; --border: #334155; --success: #10b981; --warning: #f59e0b; --danger: #ef4444; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); }
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 2rem; }
+    .brand { font-weight: 600; color: var(--primary); }
+    nav { display: flex; gap: 1.5rem; }
+    nav a { color: var(--text-muted); text-decoration: none; padding: 0.5rem 0; }
+    nav a:hover, nav a.active { color: var(--text); }
+    main { max-width: 1400px; margin: 0 auto; padding: 2rem; }
+    h1 { margin-bottom: 2rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; margin-bottom: 1.5rem; }
+    .form-group { margin-bottom: 1rem; }
+    .form-label { display: block; margin-bottom: 0.5rem; color: var(--text-muted); font-size: 0.875rem; }
+    .form-input, .form-select, .form-textarea { width: 100%; padding: 0.5rem; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; color: var(--text); }
+    .form-textarea { min-height: 120px; resize: vertical; font-family: 'Courier New', monospace; }
+    .btn { padding: 0.5rem 1rem; border-radius: 6px; border: none; cursor: pointer; font-size: 0.875rem; }
+    .btn-primary { background: var(--primary); color: white; }
+    .btn-success { background: var(--success); color: white; }
+    .btn-sm { padding: 0.25rem 0.75rem; font-size: 0.75rem; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 0.75rem; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--text-muted); font-weight: 500; font-size: 0.875rem; }
+    .badge { display: inline-block; padding: 0.25rem 0.75rem; border-radius: 9999px; font-size: 0.75rem; font-weight: 500; }
+    .badge-success { background: rgba(16, 185, 129, 0.2); color: var(--success); }
+    .badge-warning { background: rgba(245, 158, 11, 0.2); color: var(--warning); }
+    .empty { text-align: center; padding: 3rem; color: var(--text-muted); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem; }
+    .stat { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 1rem; }
+    .stat-label { color: var(--text-muted); font-size: 0.875rem; margin-bottom: 0.5rem; }
+    .stat-value { font-size: 1.5rem; font-weight: 600; }
+    .result-box { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 1rem; margin-top: 1rem; }
+    .result-box pre { white-space: pre-wrap; word-wrap: break-word; font-family: 'Courier New', monospace; font-size: 0.875rem; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">🚀 TrainInfer</span>
+    <nav>
+      <a href="/">工作台</a>
+      <a href="/model-list">模型仓库</a>
+      <a href="/model-deploy">模型部署</a>
+      <a href="/model-inference" class="active">在线推理</a>
+      <a href="/training-jobs">训练任务</a>
+      <a href="/tidal-policies">潮汐调度</a>
+    </nav>
+  </header>
+  
+  <main>
+    <h1>在线推理</h1>
+    
+    <div class="grid">
+      <div class="card">
+        <h2 style="margin-bottom: 1rem;">推理测试</h2>
+        <form id="inference-form">
+          <div class="form-group">
+            <label class="form-label">选择服务</label>
+            <select class="form-select" id="service-select" required>
+              <option value="">加载中...</option>
+            </select>
+          </div>
+          
+          <div class="form-group">
+            <label class="form-label">输入文本</label>
+            <textarea class="form-textarea" id="input-text" placeholder="请输入测试文本..." required></textarea>
+          </div>
+          
+          <div class="form-group">
+            <label class="form-label">最大生成长度</label>
+            <input type="number" class="form-input" id="max-tokens" value="100" min="1" max="2048">
+          </div>
+          
+          <div class="form-group">
+            <label class="form-label">温度参数</label>
+            <input type="number" class="form-input" id="temperature" value="0.7" min="0" max="2" step="0.1">
+          </div>
+          
+          <button type="submit" class="btn btn-primary">开始推理</button>
+        </form>
+        
+        <div class="result-box" id="result-box" style="display: none;">
+          <h3 style="margin-bottom: 0.5rem;">推理结果</h3>
+          <pre id="result-text"></pre>
+          <div style="margin-top: 1rem; color: var(--text-muted); font-size: 0.875rem;">
+            <span>耗时: <span id="inference-time">-</span>ms</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 style="margin-bottom: 1rem;">服务状态</h2>
+        <div class="grid">
+          <div class="stat">
+            <div class="stat-label">可用服务</div>
+            <div class="stat-value" id="available-services">-</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">总请求数</div>
+            <div class="stat-value" id="total-requests">-</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">平均延迟</div>
+            <div class="stat-value" id="avg-latency">-</div>
+          </div>
+        </div>
+        
+        <div style="margin-top: 1.5rem;">
+          <h3 style="margin-bottom: 1rem;">服务列表</h3>
+          <table>
+            <thead>
+              <tr>
+                <th>服务名称</th>
+                <th>状态</th>
+                <th>端点</th>
+              </tr>
+            </thead>
+            <tbody id="service-status-table">
+              <tr>
+                <td colspan="3" class="empty">加载中...</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    // 加载服务列表
+    async function loadServices() {
+      try {
+        const resp = await fetch('/api/model-services');
+        const data = await resp.json();
+        const services = data.services || [];
+        
+        const select = document.getElementById('service-select');
+        const tbody = document.getElementById('service-status-table');
+        
+        select.innerHTML = '<option value="">请选择服务</option>';
+        tbody.innerHTML = '';
+        
+        let available = 0;
+        
+        services.forEach(service => {
+          // 填充下拉框
+          if (service.status === 'running') {
+            const option = document.createElement('option');
+            option.value = service.name;
+            option.textContent = `${service.name} (${service.model})`;
+            select.appendChild(option);
+            available++;
+          }
+          
+          // 填充状态表格
+          const row = tbody.insertRow();
+          const statusBadge = service.status === 'running' 
+            ? '<span class="badge badge-success">运行中</span>'
+            : '<span class="badge badge-warning">未就绪</span>';
+          
+          row.innerHTML = `
+            <td>${service.name}</td>
+            <td>${statusBadge}</td>
+            <td><code>/api/inference/${service.name}</code></td>
+          `;
+        });
+        
+        if (services.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="3" class="empty">暂无服务</td></tr>';
+        }
+        
+        document.getElementById('available-services').textContent = available;
+        
+      } catch (error) {
+        console.error('加载服务列表失败:', error);
+        document.getElementById('service-status-table').innerHTML = 
+          '<tr><td colspan="3" class="empty">加载失败</td></tr>';
+      }
+    }
+    
+    // 执行推理
+    document.getElementById('inference-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      
+      const serviceName = document.getElementById('service-select').value;
+      const inputText = document.getElementById('input-text').value;
+      const maxTokens = parseInt(document.getElementById('max-tokens').value);
+      const temperature = parseFloat(document.getElementById('temperature').value);
+      
+      if (!serviceName || !inputText) {
+        alert('请填写所有字段');
+        return;
+      }
+      
+      const startTime = Date.now();
+      
+      try {
+        const resp = await fetch(`/api/inference/${serviceName}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt: inputText,
+            max_tokens: maxTokens,
+            temperature: temperature
+          })
+        });
+        
+        const elapsed = Date.now() - startTime;
+        
+        if (resp.ok) {
+          const data = await resp.json();
+          
+          document.getElementById('result-box').style.display = 'block';
+          document.getElementById('result-text').textContent = data.text || data.output || JSON.stringify(data, null, 2);
+          document.getElementById('inference-time').textContent = elapsed;
+          
+          // 更新统计
+          const totalRequests = parseInt(document.getElementById('total-requests').textContent) || 0;
+          document.getElementById('total-requests').textContent = totalRequests + 1;
+          
+          const avgLatency = parseInt(document.getElementById('avg-latency').textContent) || 0;
+          const newAvg = Math.round((avgLatency * totalRequests + elapsed) / (totalRequests + 1));
+          document.getElementById('avg-latency').textContent = newAvg + 'ms';
+          
+        } else {
+          const error = await resp.json();
+          alert(`推理失败: ${error.error || '未知错误'}`);
+        }
+      } catch (error) {
+        console.error('推理失败:', error);
+        alert('推理失败，请检查网络连接');
+      }
+    });
+    
+    // 初始加载
+    loadServices();
+    
+    // 每 10 秒刷新服务状态
+    setInterval(loadServices, 10000);
+  </script>
+</body>
+</html>

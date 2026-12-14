@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>训练任务 · TrainInfer</title>
+  
+  <style>
+    :root { --primary: #3b82f6; --bg: #0f172a; --surface: #1e293b; --text: #f1f5f9; --text-muted: #94a3b8; --border: #334155; --success: #10b981; --warning: #f59e0b; --danger: #ef4444; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); }
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 2rem; }
+    .brand { font-weight: 600; color: var(--primary); }
+    nav { display: flex; gap: 1.5rem; }
+    nav a { color: var(--text-muted); text-decoration: none; padding: 0.5rem 0; }
+    nav a:hover, nav a.active { color: var(--text); }
+    main { max-width: 1400px; margin: 0 auto; padding: 2rem; }
+    h1 { margin-bottom: 2rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; margin-bottom: 1.5rem; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; margin-bottom: 1.5rem; }
+    .stat { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1rem; }
+    .stat-label { color: var(--text-muted); font-size: 0.875rem; margin-bottom: 0.5rem; }
+    .stat-value { font-size: 1.5rem; font-weight: 600; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 0.75rem; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--text-muted); font-weight: 500; font-size: 0.875rem; }
+    .badge { display: inline-block; padding: 0.25rem 0.75rem; border-radius: 9999px; font-size: 0.75rem; font-weight: 500; }
+    .badge-success { background: rgba(16, 185, 129, 0.2); color: var(--success); }
+    .badge-warning { background: rgba(245, 158, 11, 0.2); color: var(--warning); }
+    .badge-danger { background: rgba(239, 68, 68, 0.2); color: var(--danger); }
+    .badge-info { background: rgba(59, 130, 246, 0.2); color: var(--primary); }
+    .btn { padding: 0.5rem 1rem; border-radius: 6px; border: none; cursor: pointer; font-size: 0.875rem; }
+    .btn-primary { background: var(--primary); color: white; }
+    .btn-sm { padding: 0.25rem 0.75rem; font-size: 0.75rem; }
+    .empty { text-align: center; padding: 3rem; color: var(--text-muted); }
+    .progress-bar { width: 100%; height: 8px; background: var(--bg); border-radius: 4px; overflow: hidden; }
+    .progress-fill { height: 100%; background: var(--primary); transition: width 0.3s ease; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">🚀 TrainInfer</span>
+    <nav>
+      <a href="/">工作台</a>
+      <a href="/model-list">模型仓库</a>
+      <a href="/model-deploy">模型部署</a>
+      <a href="/model-inference">在线推理</a>
+      <a href="/training-jobs" class="active">训练任务</a>
+      <a href="/tidal-policies">潮汐调度</a>
+    </nav>
+  </header>
+  
+  <main>
+    <h1>训练任务</h1>
+    
+    <div class="stats">
+      <div class="stat">
+        <div class="stat-label">运行中</div>
+        <div class="stat-value" id="running-jobs">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">已完成</div>
+        <div class="stat-value" id="completed-jobs">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">失败</div>
+        <div class="stat-value" id="failed-jobs">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">总任务数</div>
+        <div class="stat-value" id="total-jobs">-</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-bottom: 1rem;">训练任务列表</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>任务名称</th>
+            <th>模型</th>
+            <th>训练类型</th>
+            <th>进度</th>
+            <th>状态</th>
+            <th>创建时间</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="job-table">
+          <tr>
+            <td colspan="7" class="empty">加载中...</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </main>
+
+  <script>
+    async function loadJobs() {
+      try {
+        const resp = await fetch('/api/v2/training/active');
+        const data = await resp.json();
+        
+        const jobs = data.jobs || [];
+        document.getElementById('running-jobs').textContent = data.activeJobs || 0;
+        document.getElementById('completed-jobs').textContent = data.completedJobs || 0;
+        document.getElementById('failed-jobs').textContent = data.failedJobs || 0;
+        document.getElementById('total-jobs').textContent = jobs.length;
+        
+        const tbody = document.getElementById('job-table');
+        tbody.innerHTML = '';
+        
+        if (jobs.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="7" class="empty">暂无训练任务</td></tr>';
+          return;
+        }
+        
+        jobs.forEach(job => {
+          const row = tbody.insertRow();
+          
+          // 状态
+          let statusBadge = '';
+          if (job.status === 'running') {
+            statusBadge = '<span class="badge badge-info">运行中</span>';
+          } else if (job.status === 'completed') {
+            statusBadge = '<span class="badge badge-success">已完成</span>';
+          } else if (job.status === 'failed') {
+            statusBadge = '<span class="badge badge-danger">失败</span>';
+          } else {
+            statusBadge = '<span class="badge badge-warning">等待中</span>';
+          }
+          
+          // 进度条
+          const progress = job.progress || 0;
+          const progressHtml = `
+            <div class="progress-bar">
+              <div class="progress-fill" style="width: ${progress}%"></div>
+            </div>
+            <span style="font-size: 0.75rem; color: var(--text-muted);">${progress}%</span>
+          `;
+          
+          row.innerHTML = `
+            <td><strong>${job.name}</strong></td>
+            <td>${job.model || 'N/A'}</td>
+            <td>${job.type || 'GRPO'}</td>
+            <td>${progressHtml}</td>
+            <td>${statusBadge}</td>
+            <td>${new Date(job.created_at).toLocaleString('zh-CN')}</td>
+            <td>
+              <button class="btn btn-sm btn-primary" onclick="viewJob('${job.id}')">详情</button>
+            </td>
+          `;
+        });
+        
+      } catch (error) {
+        console.error('加载训练任务失败:', error);
+        document.getElementById('job-table').innerHTML = 
+          '<tr><td colspan="7" class="empty">加载失败</td></tr>';
+      }
+    }
+    
+    function viewJob(id) {
+      alert(`查看任务详情: ${id}\n\n功能开发中...`);
+    }
+    
+    // 初始加载
+    loadJobs();
+    
+    // 每 10 秒刷新
+    setInterval(loadJobs, 10000);
+  </script>
+</body>
+</html>

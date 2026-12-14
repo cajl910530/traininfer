@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>模型部署 · TrainInfer</title>
+  
+  <style>
+    :root { --primary: #3b82f6; --bg: #0f172a; --surface: #1e293b; --text: #f1f5f9; --text-muted: #94a3b8; --border: #334155; --success: #10b981; --warning: #f59e0b; --danger: #ef4444; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); }
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 2rem; }
+    .brand { font-weight: 600; color: var(--primary); }
+    nav { display: flex; gap: 1.5rem; }
+    nav a { color: var(--text-muted); text-decoration: none; padding: 0.5rem 0; }
+    nav a:hover, nav a.active { color: var(--text); }
+    main { max-width: 1400px; margin: 0 auto; padding: 2rem; }
+    h1 { margin-bottom: 2rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; margin-bottom: 1.5rem; }
+    .form-group { margin-bottom: 1rem; }
+    .form-label { display: block; margin-bottom: 0.5rem; color: var(--text-muted); font-size: 0.875rem; }
+    .form-input, .form-select { width: 100%; padding: 0.5rem; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; color: var(--text); }
+    .btn { padding: 0.5rem 1rem; border-radius: 6px; border: none; cursor: pointer; font-size: 0.875rem; }
+    .btn-primary { background: var(--primary); color: white; }
+    .btn-success { background: var(--success); color: white; }
+    .btn-danger { background: var(--danger); color: white; }
+    .btn-sm { padding: 0.25rem 0.75rem; font-size: 0.75rem; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 0.75rem; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--text-muted); font-weight: 500; font-size: 0.875rem; }
+    .badge { display: inline-block; padding: 0.25rem 0.75rem; border-radius: 9999px; font-size: 0.75rem; font-weight: 500; }
+    .badge-success { background: rgba(16, 185, 129, 0.2); color: var(--success); }
+    .badge-warning { background: rgba(245, 158, 11, 0.2); color: var(--warning); }
+    .badge-danger { background: rgba(239, 68, 68, 0.2); color: var(--danger); }
+    .empty { text-align: center; padding: 3rem; color: var(--text-muted); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">🚀 TrainInfer</span>
+    <nav>
+      <a href="/">工作台</a>
+      <a href="/model-list">模型仓库</a>
+      <a href="/model-deploy" class="active">模型部署</a>
+      <a href="/model-inference">在线推理</a>
+      <a href="/training-jobs">训练任务</a>
+      <a href="/tidal-policies">潮汐调度</a>
+    </nav>
+  </header>
+  
+  <main>
+    <h1>模型部署</h1>
+    
+    <div class="grid">
+      <div class="card">
+        <h2 style="margin-bottom: 1rem;">新建部署</h2>
+        <form id="deploy-form">
+          <div class="form-group">
+            <label class="form-label">选择模型</label>
+            <select class="form-select" id="model-select" required>
+              <option value="">加载中...</option>
+            </select>
+          </div>
+          
+          <div class="form-group">
+            <label class="form-label">模型版本</label>
+            <select class="form-select" id="version-select" required>
+              <option value="">请先选择模型</option>
+            </select>
+          </div>
+          
+          <div class="form-group">
+            <label class="form-label">服务名称</label>
+            <input type="text" class="form-input" id="service-name" placeholder="my-model-service" required>
+          </div>
+          
+          <div class="form-group">
+            <label class="form-label">GPU 数量</label>
+            <input type="number" class="form-input" id="gpu-count" value="1" min="1" max="8" required>
+          </div>
+          
+          <div class="form-group">
+            <label class="form-label">副本数</label>
+            <input type="number" class="form-input" id="replicas" value="1" min="1" max="10" required>
+          </div>
+          
+          <button type="submit" class="btn btn-primary">部署模型</button>
+        </form>
+      </div>
+
+      <div class="card">
+        <h2 style="margin-bottom: 1rem;">部署统计</h2>
+        <div class="grid">
+          <div class="stat">
+            <div class="stat-label">运行中服务</div>
+            <div class="stat-value" id="running-services">-</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">总 GPU 使用</div>
+            <div class="stat-value" id="total-gpus">-</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">总副本数</div>
+            <div class="stat-value" id="total-replicas">-</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-bottom: 1rem;">已部署服务</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>服务名称</th>
+            <th>模型</th>
+            <th>版本</th>
+            <th>GPU</th>
+            <th>副本</th>
+            <th>状态</th>
+            <th>创建时间</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="service-table">
+          <tr>
+            <td colspan="8" class="empty">加载中...</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </main>
+
+  <script>
+    // 加载模型列表
+    async function loadModels() {
+      try {
+        const resp = await fetch('/api/models');
+        const data = await resp.json();
+        const models = data.models || [];
+        
+        const select = document.getElementById('model-select');
+        select.innerHTML = '<option value="">请选择模型</option>';
+        
+        models.forEach(model => {
+          const option = document.createElement('option');
+          option.value = model.name;
+          option.textContent = model.name;
+          select.appendChild(option);
+        });
+      } catch (error) {
+        console.error('加载模型列表失败:', error);
+      }
+    }
+    
+    // 加载模型版本
+    async function loadVersions(modelName) {
+      const select = document.getElementById('version-select');
+      select.innerHTML = '<option value="">加载中...</option>';
+      
+      try {
+        const resp = await fetch(`/api/models/${modelName}`);
+        const data = await resp.json();
+        const versions = data.versions || [];
+        
+        select.innerHTML = '<option value="">请选择版本</option>';
+        versions.forEach(version => {
+          const option = document.createElement('option');
+          option.value = version;
+          option.textContent = version;
+          select.appendChild(option);
+        });
+      } catch (error) {
+        console.error('加载版本列表失败:', error);
+        select.innerHTML = '<option value="">加载失败</option>';
+      }
+    }
+    
+    // 加载服务列表
+    async function loadServices() {
+      try {
+        const resp = await fetch('/api/model-services');
+        const data = await resp.json();
+        const services = data.services || [];
+        
+        const tbody = document.getElementById('service-table');
+        tbody.innerHTML = '';
+        
+        if (services.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="8" class="empty">暂无部署服务</td></tr>';
+          return;
+        }
+        
+        let totalGpus = 0;
+        let totalReplicas = 0;
+        let running = 0;
+        
+        services.forEach(service => {
+          const row = tbody.insertRow();
+          
+          // 统计
+          totalGpus += service.gpu_count || 0;
+          totalReplicas += service.replicas || 0;
+          if (service.status === 'running') running++;
+          
+          // 状态
+          let statusBadge = '';
+          if (service.status === 'running') {
+            statusBadge = '<span class="badge badge-success">运行中</span>';
+          } else if (service.status === 'pending') {
+            statusBadge = '<span class="badge badge-warning">启动中</span>';
+          } else {
+            statusBadge = '<span class="badge badge-danger">已停止</span>';
+          }
+          
+          row.innerHTML = `
+            <td><strong>${service.name}</strong></td>
+            <td>${service.model}</td>
+            <td>${service.version || 'latest'}</td>
+            <td>${service.gpu_count || 1}</td>
+            <td>${service.replicas || 1}</td>
+            <td>${statusBadge}</td>
+            <td>${new Date(service.created_at).toLocaleString('zh-CN')}</td>
+            <td>
+              <button class="btn btn-sm btn-danger" onclick="stopService('${service.name}')">停止</button>
+            </td>
+          `;
+        });
+        
+        document.getElementById('running-services').textContent = running;
+        document.getElementById('total-gpus').textContent = totalGpus;
+        document.getElementById('total-replicas').textContent = totalReplicas;
+        
+      } catch (error) {
+        console.error('加载服务列表失败:', error);
+        document.getElementById('service-table').innerHTML = 
+          '<tr><td colspan="8" class="empty">加载失败</td></tr>';
+      }
+    }
+    
+    // 部署模型
+    document.getElementById('deploy-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      
+      const modelName = document.getElementById('model-select').value;
+      const version = document.getElementById('version-select').value;
+      const serviceName = document.getElementById('service-name').value;
+      const gpuCount = parseInt(document.getElementById('gpu-count').value);
+      const replicas = parseInt(document.getElementById('replicas').value);
+      
+      if (!modelName || !version || !serviceName) {
+        alert('请填写所有字段');
+        return;
+      }
+      
+      try {
+        const resp = await fetch('/api/model-services', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: serviceName,
+            model: modelName,
+            version: version,
+            gpu_count: gpuCount,
+            replicas: replicas
+          })
+        });
+        
+        if (resp.ok) {
+          alert('模型部署任务已提交');
+          loadServices();
+        } else {
+          const error = await resp.json();
+          alert(`部署失败: ${error.error || '未知错误'}`);
+        }
+      } catch (error) {
+        console.error('部署失败:', error);
+        alert('部署失败，请检查网络连接');
+      }
+    });
+    
+    // 停止服务
+    async function stopService(name) {
+      if (!confirm(`确定要停止服务 "${name}" 吗？`)) return;
+      
+      try {
+        const resp = await fetch(`/api/model-services/${name}/stop`, {
+          method: 'POST'
+        });
+        
+        if (resp.ok) {
+          alert('服务已停止');
+          loadServices();
+        } else {
+          alert('停止失败');
+        }
+      } catch (error) {
+        console.error('停止服务失败:', error);
+        alert('停止失败，请检查网络连接');
+      }
+    }
+    
+    // 模型选择变化时加载版本
+    document.getElementById('model-select').addEventListener('change', (e) => {
+      const modelName = e.target.value;
+      if (modelName) {
+        loadVersions(modelName);
+      } else {
+        document.getElementById('version-select').innerHTML = '<option value="">请先选择模型</option>';
+      }
+    });
+    
+    // 初始加载
+    loadModels();
+    loadServices();
+    
+    // 每 10 秒刷新服务列表
+    setInterval(loadServices, 10000);
+  </script>
+</body>
+</html>

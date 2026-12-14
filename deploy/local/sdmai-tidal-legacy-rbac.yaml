@@ -1,0 +1,36 @@
+# 应急通道 RBAC —— 仅在人工使用 sdmai-tidal-legacy.py 时应用。
+#
+# 平时不要应用本文件：它授予 CronJob 直接 patch deployments/scale 的权限，
+# 会让控制台执行器与 CronJob 变成两个写者。只有在控制台不可用、
+# 且有人盯着的情况下才临时应用，用完立即删除。
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: sdmai-tidal-legacy
+  namespace: gpu-lab
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments", "deployments/scale"]
+    resourceNames: ["sdmai-vllm", "sdmai-wan22"]
+    verbs: ["get"]
+  - apiGroups: ["apps"]
+    resources: ["deployments/scale"]
+    resourceNames: ["sdmai-vllm", "sdmai-wan22"]
+    verbs: ["patch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sdmai-tidal-legacy
+  namespace: gpu-lab
+subjects:
+  - kind: ServiceAccount
+    name: sdmai-tidal
+    namespace: gpu-lab
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: sdmai-tidal-legacy

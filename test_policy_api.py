@@ -5,7 +5,7 @@ import json
 import urllib.request
 import urllib.error
 
-BASE_URL = "http://localhost:8081"
+BASE_URL = "http://127.0.0.1:8081"
 
 
 def test_policy_validation():
@@ -36,7 +36,7 @@ def test_policy_validation():
         data=json.dumps(policy).encode(),
         headers={
             "Content-Type": "application/json",
-            "Origin": "http://localhost:8081",
+            "Origin": "http://127.0.0.1:8081",
         },
         method="POST",
     )
@@ -73,7 +73,7 @@ def test_time_window():
         data=json.dumps(policy).encode(),
         headers={
             "Content-Type": "application/json",
-            "Origin": "http://localhost:8081",
+            "Origin": "http://127.0.0.1:8081",
         },
         method="POST",
     )

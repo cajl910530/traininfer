@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>模型仓库 · TrainInfer</title>
+  
+  <style>
+    :root { --primary: #3b82f6; --bg: #0f172a; --surface: #1e293b; --text: #f1f5f9; --text-muted: #94a3b8; --border: #334155; --success: #10b981; --warning: #f59e0b; --danger: #ef4444; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); }
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 2rem; }
+    .brand { font-weight: 600; color: var(--primary); }
+    nav { display: flex; gap: 1.5rem; }
+    nav a { color: var(--text-muted); text-decoration: none; padding: 0.5rem 0; }
+    nav a:hover, nav a.active { color: var(--text); }
+    main { max-width: 1400px; margin: 0 auto; padding: 2rem; }
+    h1 { margin-bottom: 2rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; margin-bottom: 1.5rem; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; margin-bottom: 1.5rem; }
+    .stat { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1rem; }
+    .stat-label { color: var(--text-muted); font-size: 0.875rem; margin-bottom: 0.5rem; }
+    .stat-value { font-size: 1.5rem; font-weight: 600; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 0.75rem; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--text-muted); font-weight: 500; font-size: 0.875rem; }
+    .badge { display: inline-block; padding: 0.25rem 0.75rem; border-radius: 9999px; font-size: 0.75rem; font-weight: 500; }
+    .badge-success { background: rgba(16, 185, 129, 0.2); color: var(--success); }
+    .badge-warning { background: rgba(245, 158, 11, 0.2); color: var(--warning); }
+    .badge-danger { background: rgba(239, 68, 68, 0.2); color: var(--danger); }
+    .btn { padding: 0.5rem 1rem; border-radius: 6px; border: none; cursor: pointer; font-size: 0.875rem; }
+    .btn-primary { background: var(--primary); color: white; }
+    .btn-sm { padding: 0.25rem 0.75rem; font-size: 0.75rem; }
+    .empty { text-align: center; padding: 3rem; color: var(--text-muted); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">🚀 TrainInfer</span>
+    <nav>
+      <a href="/">工作台</a>
+      <a href="/model-list" class="active">模型仓库</a>
+      <a href="/model-deploy">模型部署</a>
+      <a href="/model-inference">在线推理</a>
+      <a href="/training-jobs">训练任务</a>
+      <a href="/tidal-policies">潮汐调度</a>
+    </nav>
+  </header>
+  
+  <main>
+    <h1>模型仓库</h1>
+    
+    <div class="stats">
+      <div class="stat">
+        <div class="stat-label">模型总数</div>
+        <div class="stat-value" id="total-models">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">已部署</div>
+        <div class="stat-value" id="deployed-models">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">训练中</div>
+        <div class="stat-value" id="training-models">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">总版本数</div>
+        <div class="stat-value" id="total-versions">-</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-bottom: 1rem;">模型列表</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>模型名称</th>
+            <th>当前版本</th>
+            <th>版本数</th>
+            <th>状态</th>
+            <th>创建时间</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="model-table">
+          <tr>
+            <td colspan="6" class="empty">加载中...</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </main>
+
+  <script>
+    async function loadModels() {
+      try {
+        const resp = await fetch('/api/models');
+        const data = await resp.json();
+        
+        const models = data.models || [];
+        document.getElementById('total-models').textContent = models.length;
+        
+        let deployed = 0;
+        let training = 0;
+        let totalVersions = 0;
+        
+        const tbody = document.getElementById('model-table');
+        tbody.innerHTML = '';
+        
+        if (models.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="6" class="empty">暂无模型</td></tr>';
+          return;
+        }
+        
+        models.forEach(model => {
+          const row = tbody.insertRow();
+          
+          // 统计
+          if (model.deployed) deployed++;
+          if (model.training) training++;
+          totalVersions += model.versions?.length || 0;
+          
+          // 状态
+          let statusBadge = '';
+          if (model.deployed) {
+            statusBadge = '<span class="badge badge-success">已部署</span>';
+          } else if (model.training) {
+            statusBadge = '<span class="badge badge-warning">训练中</span>';
+          } else {
+            statusBadge = '<span class="badge badge-danger">未部署</span>';
+          }
+          
+          row.innerHTML = `
+            <td><strong>${model.name}</strong></td>
+            <td>${model.current_version || 'N/A'}</td>
+            <td>${model.versions?.length || 0}</td>
+            <td>${statusBadge}</td>
+            <td>${new Date(model.created_at).toLocaleString('zh-CN')}</td>
+            <td>
+              <button class="btn btn-sm btn-primary" onclick="viewModel('${model.name}')">详情</button>
+            </td>
+          `;
+        });
+        
+        document.getElementById('deployed-models').textContent = deployed;
+        document.getElementById('training-models').textContent = training;
+        document.getElementById('total-versions').textContent = totalVersions;
+        
+      } catch (error) {
+        console.error('加载模型列表失败:', error);
+        document.getElementById('model-table').innerHTML = 
+          '<tr><td colspan="6" class="empty">加载失败</td></tr>';
+      }
+    }
+    
+    function viewModel(name) {
+      alert(`查看模型详情: ${name}\n\n功能开发中...`);
+    }
+    
+    // 初始加载
+    loadModels();
+    
+    // 每 30 秒刷新
+    setInterval(loadModels, 30000);
+  </script>
+</body>
+</html>

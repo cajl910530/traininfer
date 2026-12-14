@@ -5,7 +5,7 @@ import json
 import urllib.request
 import urllib.error
 
-BASE_URL = "http://localhost:8081"
+BASE_URL = "http://127.0.0.1:8081"
 
 
 def test_list_devices():
@@ -16,8 +16,9 @@ def test_list_devices():
         with urllib.request.urlopen(f"{BASE_URL}/api/v2/devices", timeout=5) as resp:
             result = json.loads(resp.read())
             print(f"✓ 查询成功，找到 {result['count']} 个设备")
-            for device in result["devices"]:
-                print(f"  - {device['device_uuid'][:8]}... ({device.get('device_model', 'unknown')})")
+            assert isinstance(result["devices"], list)
+            for device in result["devices"][:3]:
+                print(f"  - {str(device.get('deviceUuid'))[:8]}... ({device.get('deviceModel', 'unknown')})")
             return True
     except urllib.error.HTTPError as e:
         print(f"✗ 查询失败: {e.code}")
@@ -32,8 +33,9 @@ def test_query_samples():
         with urllib.request.urlopen(f"{BASE_URL}/api/v2/devices/samples", timeout=5) as resp:
             result = json.loads(resp.read())
             print(f"✓ 查询成功，找到 {result['count']} 个最新样本")
+            assert isinstance(result["samples"], list)
             for sample in result["samples"][:3]:
-                print(f"  - {sample['device_uuid'][:8]}...: busy={sample.get('busy_pct', 'N/A')}%")
+                print(f"  - {str(sample.get('deviceUuid'))[:8]}...: busy={sample.get('busyPct', 'N/A')}%")
             return True
     except urllib.error.HTTPError as e:
         print(f"✗ 查询失败: {e.code}")

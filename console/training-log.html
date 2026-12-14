@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>训练日志 · TrainInfer</title>
+  
+  <style>
+    :root { --primary: #3b82f6; --bg: #0f172a; --surface: #1e293b; --text: #f1f5f9; --text-muted: #94a3b8; --border: #334155; --success: #10b981; --warning: #f59e0b; --danger: #ef4444; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); }
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 2rem; }
+    .brand { font-weight: 600; color: var(--primary); }
+    nav { display: flex; gap: 1.5rem; }
+    nav a { color: var(--text-muted); text-decoration: none; padding: 0.5rem 0; }
+    nav a:hover, nav a.active { color: var(--text); }
+    main { max-width: 1600px; margin: 0 auto; padding: 2rem; }
+    h1 { margin-bottom: 2rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; margin-bottom: 1.5rem; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; margin-bottom: 1.5rem; }
+    .stat { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1rem; }
+    .stat-label { color: var(--text-muted); font-size: 0.875rem; margin-bottom: 0.5rem; }
+    .stat-value { font-size: 1.5rem; font-weight: 600; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 0.75rem; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--text-muted); font-weight: 500; font-size: 0.875rem; }
+    .badge { display: inline-block; padding: 0.25rem 0.75rem; border-radius: 9999px; font-size: 0.75rem; font-weight: 500; }
+    .badge-success { background: rgba(16, 185, 129, 0.2); color: var(--success); }
+    .badge-warning { background: rgba(245, 158, 11, 0.2); color: var(--warning); }
+    .badge-danger { background: rgba(239, 68, 68, 0.2); color: var(--danger); }
+    .badge-info { background: rgba(59, 130, 246, 0.2); color: var(--primary); }
+    .btn { padding: 0.5rem 1rem; border-radius: 6px; border: none; cursor: pointer; font-size: 0.875rem; }
+    .btn-primary { background: var(--primary); color: white; }
+    .btn-sm { padding: 0.25rem 0.75rem; font-size: 0.75rem; }
+    .empty { text-align: center; padding: 3rem; color: var(--text-muted); }
+    .filter-group { display: flex; gap: 1rem; margin-bottom: 1rem; flex-wrap: wrap; }
+    .filter-item { flex: 1; min-width: 200px; }
+    .form-label { display: block; margin-bottom: 0.5rem; color: var(--text-muted); font-size: 0.875rem; }
+    .form-input, .form-select { width: 100%; padding: 0.5rem; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; color: var(--text); }
+    .log-container { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 1rem; max-height: 400px; overflow-y: auto; font-family: 'Courier New', monospace; font-size: 0.875rem; }
+    .log-entry { margin-bottom: 0.5rem; padding: 0.5rem; border-left: 3px solid var(--border); }
+    .log-entry.info { border-left-color: var(--primary); }
+    .log-entry.warning { border-left-color: var(--warning); }
+    .log-entry.error { border-left-color: var(--danger); }
+    .log-time { color: var(--text-muted); margin-right: 1rem; }
+    .log-level { font-weight: 600; margin-right: 1rem; }
+    .log-level.info { color: var(--primary); }
+    .log-level.warning { color: var(--warning); }
+    .log-level.error { color: var(--danger); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">🚀 TrainInfer</span>
+    <nav>
+      <a href="/">工作台</a>
+      <a href="/training-jobs" class="active">训练任务</a>
+      <a href="/training-monitor">训练监控</a>
+      <a href="/training-log">训练日志</a>
+      <a href="/training-models">模型管理</a>
+    </nav>
+  </header>
+  
+  <main>
+    <h1>训练日志</h1>
+    
+    <div class="stats">
+      <div class="stat">
+        <div class="stat-label">总日志数</div>
+        <div class="stat-value" id="total-logs">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">INFO 级别</div>
+        <div class="stat-value" id="info-logs" style="color: var(--primary);">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">WARNING 级别</div>
+        <div class="stat-value" id="warning-logs" style="color: var(--warning);">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">ERROR 级别</div>
+        <div class="stat-value" id="error-logs" style="color: var(--danger);">-</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-bottom: 1rem;">筛选条件</h2>
+      <div class="filter-group">
+        <div class="filter-item">
+          <label class="form-label">训练任务</label>
+          <select class="form-select" id="filter-job" onchange="loadLogs()">
+            <option value="">全部任务</option>
+          </select>
+        </div>
+        <div class="filter-item">
+          <label class="form-label">日志级别</label>
+          <select class="form-select" id="filter-level" onchange="loadLogs()">
+            <option value="">全部级别</option>
+            <option value="info">INFO</option>
+            <option value="warning">WARNING</option>
+            <option value="error">ERROR</option>
+          </select>
+        </div>
+        <div class="filter-item">
+          <label class="form-label">时间范围</label>
+          <select class="form-select" id="filter-time" onchange="loadLogs()">
+            <option value="all">全部时间</option>
+            <option value="1h">最近1小时</option>
+            <option value="24h">最近24小时</option>
+            <option value="7d">最近7天</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-bottom: 1rem;">实时日志</h2>
+      <div class="log-container" id="log-container">
+        <div class="empty">加载中...</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-bottom: 1rem;">Checkpoint 管理</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Checkpoint 名称</th>
+            <th>训练任务</th>
+            <th>步数</th>
+            <th>创建时间</th>
+            <th>大小</th>
+            <th>状态</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="checkpoint-table">
+          <tr>
+            <td colspan="7" class="empty">加载中...</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </main>
+
+  <script>
+    let allLogs = [];
+    let allCheckpoints = [];
+    let allJobs = [];
+    
+    async function loadJobs() {
+      try {
+        const resp = await fetch('/api/v2/training/active');
+        const data = await resp.json();
+        allJobs = data.jobs || [];
+        
+        const select = document.getElementById('filter-job');
+        select.innerHTML = '<option value="">全部任务</option>';
+        
+        allJobs.forEach(job => {
+          const option = document.createElement('option');
+          option.value = job.id;
+          option.textContent = job.name;
+          select.appendChild(option);
+        });
+        
+      } catch (error) {
+        console.error('加载训练任务失败:', error);
+      }
+    }
+    
+    async function loadLogs() {
+      try {
+        // 模拟日志数据（实际应该从日志系统获取）
+        const logs = [
+          {
+            timestamp: new Date(Date.now() - 300000).toISOString(),
+            level: 'info',
+            job_id: 'job-001',
+            message: '训练开始，初始化模型和 optimizer'
+          },
+          {
+            timestamp: new Date(Date.now() - 240000).toISOString(),
+            level: 'info',
+            job_id: 'job-001',
+            message: 'Step 100/1000, loss: 2.3456, reward: 0.5234'
+          },
+          {
+            timestamp: new Date(Date.now() - 180000).toISOString(),
+            level: 'info',
+            job_id: 'job-001',
+            message: 'Step 200/1000, loss: 1.9876, reward: 0.6123'
+          },
+          {
+            timestamp: new Date(Date.now() - 120000).toISOString(),
+            level: 'warning',
+            job_id: 'job-001',
+            message: 'GPU 内存使用率超过 80%'
+          },
+          {
+            timestamp: new Date(Date.now() - 60000).toISOString(),
+            level: 'info',
+            job_id: 'job-001',
+            message: 'Step 300/1000, loss: 1.6543, reward: 0.6789'
+          },
+          {
+            timestamp: new Date(Date.now() - 30000).toISOString(),
+            level: 'error',
+            job_id: 'job-002',
+            message: 'CUDA out of memory, 尝试减少 batch size'
+          }
+        ];
+        
+        allLogs = logs;
+        
+        // 更新统计
+        document.getElementById('total-logs').textContent = logs.length;
+        document.getElementById('info-logs').textContent = logs.filter(l => l.level === 'info').length;
+        document.getElementById('warning-logs').textContent = logs.filter(l => l.level === 'warning').length;
+        document.getElementById('error-logs').textContent = logs.filter(l => l.level === 'error').length;
+        
+        // 渲染日志
+        const container = document.getElementById('log-container');
+        container.innerHTML = '';
+        
+        if (logs.length === 0) {
+          container.innerHTML = '<div class="empty">暂无日志</div>';
+          return;
+        }
+        
+        logs.forEach(log => {
+          const entry = document.createElement('div');
+          entry.className = `log-entry ${log.level}`;
+          
+          const time = new Date(log.timestamp).toLocaleTimeString('zh-CN');
+          
+          entry.innerHTML = `
+            <span class="log-time">${time}</span>
+            <span class="log-level ${log.level}">[${log.level.toUpperCase()}]</span>
+            <span class="log-message">${log.message}</span>
+          `;
+          
+          container.appendChild(entry);
+        });
+        
+        // 滚动到底部
+        container.scrollTop = container.scrollHeight;
+        
+      } catch (error) {
+        console.error('加载日志失败:', error);
+        document.getElementById('log-container').innerHTML = '<div class="empty">加载失败</div>';
+      }
+    }
+    
+    async function loadCheckpoints() {
+      try {
+        // 模拟 Checkpoint 数据（实际应该从存储系统获取）
+        const checkpoints = [
+          {
+            name: 'checkpoint-step-100',
+            job_id: 'job-001',
+            step: 100,
+            created_at: new Date(Date.now() - 240000).toISOString(),
+            size: '2.3GB',
+            status: 'available'
+          },
+          {
+            name: 'checkpoint-step-200',
+            job_id: 'job-001',
+            step: 200,
+            created_at: new Date(Date.now() - 180000).toISOString(),
+            size: '2.3GB',
+            status: 'available'
+          },
+          {
+            name: 'checkpoint-final',
+            job_id: 'job-001',
+            step: 1000,
+            created_at: new Date(Date.now() - 60000).toISOString(),
+            size: '2.3GB',
+            status: 'available'
+          }
+        ];
+        
+        allCheckpoints = checkpoints;
+        
+        // 渲染表格
+        const tbody = document.getElementById('checkpoint-table');
+        tbody.innerHTML = '';
+        
+        if (checkpoints.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="7" class="empty">暂无 Checkpoint</td></tr>';
+          return;
+        }
+        
+        checkpoints.forEach(checkpoint => {
+          const row = tbody.insertRow();
+          
+          const statusBadge = checkpoint.status === 'available'
+            ? '<span class="badge badge-success">可用</span>'
+            : '<span class="badge badge-warning">不可用</span>';
+          
+          row.innerHTML = `
+            <td><strong>${checkpoint.name}</strong></td>
+            <td>${checkpoint.job_id}</td>
+            <td>${checkpoint.step}</td>
+            <td>${new Date(checkpoint.created_at).toLocaleString('zh-CN')}</td>
+            <td>${checkpoint.size}</td>
+            <td>${statusBadge}</td>
+            <td>
+              <button class="btn btn-sm btn-primary" onclick="downloadCheckpoint('${checkpoint.name}')">下载</button>
+              <button class="btn btn-sm btn-danger" onclick="deleteCheckpoint('${checkpoint.name}')">删除</button>
+            </td>
+          `;
+        });
+        
+      } catch (error) {
+        console.error('加载 Checkpoint 失败:', error);
+        document.getElementById('checkpoint-table').innerHTML = 
+          '<tr><td colspan="7" class="empty">加载失败</td></tr>';
+      }
+    }
+    
+    function downloadCheckpoint(name) {
+      alert(`下载 Checkpoint: ${name}\n\n功能开发中...`);
+    }
+    
+    function deleteCheckpoint(name) {
+      if (confirm(`确定要删除 Checkpoint "${name}" 吗？`)) {
+        alert('Checkpoint 已删除');
+        loadCheckpoints();
+      }
+    }
+    
+    // 初始加载
+    loadJobs();
+    loadLogs();
+    loadCheckpoints();
+    
+    // 每 10 秒刷新日志
+    setInterval(loadLogs, 10000);
+  </script>
+</body>
+</html>

@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>收益概览 · TrainInfer</title>
+  <script src="/static/chart.umd.js"></script>
+  <script src="/static/datasource.js"></script>
+  <style>
+    :root { --primary: #3b82f6; --success: #10b981; --warning: #f59e0b; --danger: #ef4444; --bg: #0f172a; --surface: #1e293b; --text: #f1f5f9; --text-muted: #94a3b8; --border: #334155; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); }
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 2rem; }
+    .brand { font-weight: 600; color: var(--primary); }
+    nav { display: flex; gap: 1.5rem; }
+    nav a { color: var(--text-muted); text-decoration: none; padding: 0.5rem 0; }
+    nav a:hover, nav a.active { color: var(--text); border-bottom: 2px solid var(--primary); }
+    main { max-width: 1400px; margin: 0 auto; padding: 2rem; }
+    h1 { margin-bottom: 2rem; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1.5rem; margin-bottom: 2rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; }
+    .card-header { margin-bottom: 1rem; padding-bottom: 0.75rem; border-bottom: 1px solid var(--border); }
+    .stat-value { font-size: 2.5rem; font-weight: 700; color: var(--success); margin: 0.5rem 0; }
+    .stat-label { font-size: 0.875rem; color: var(--text-muted); }
+    .chart-container { position: relative; height: 300px; margin-top: 1rem; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 0.75rem; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--text-muted); font-size: 0.875rem; text-transform: uppercase; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">🚀 TrainInfer</span>
+    <nav>
+      <a href="/">工作台</a>
+      <a href="/revenue-overview" class="active">收益概览</a>
+      <a href="/revenue-trend">收益趋势</a>
+      <a href="/revenue-cost">成本分析</a>
+    </nav>
+  </header>
+
+  <main>
+    <h1>算力收益概览</h1>
+
+    <div class="grid">
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">今日总收益</h3>
+        </div>
+        <div class="stat-value" id="today-total">¥0</div>
+        <div class="stat-label">较昨日 <span id="today-change">--</span></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">本月累计</h3>
+        </div>
+        <div class="stat-value" id="month-total">¥0</div>
+        <div class="stat-label">日均 ¥<span id="daily-avg">0</span></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">GPU 卡时</h3>
+        </div>
+        <div class="stat-value" id="gpu-hours">0</div>
+        <div class="stat-label">小时（今日）</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">API 调用</h3>
+        </div>
+        <div class="stat-value" id="api-calls">0</div>
+        <div class="stat-label">次（今日）</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h3 class="card-title">收益构成</h3>
+      </div>
+      <div class="chart-container">
+        <canvas id="revenue-breakdown-chart"></canvas>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top: 1.5rem;">
+      <div class="card-header">
+        <h3 class="card-title">服务明细</h3>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>服务类型</th>
+            <th>调用次数</th>
+            <th>卡时消耗</th>
+            <th>收益 (¥)</th>
+            <th>占比</th>
+          </tr>
+        </thead>
+        <tbody id="service-details">
+          <tr><td colspan="5" style="text-align: center; padding: 2rem; color: var(--text-muted);">加载中...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </main>
+
+  <script>
+    let breakdownChart;
+
+    function setStat(id, value, options) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      if (value === null || value === undefined) {
+        el.textContent = '未采集';
+        return;
+      }
+      el.textContent = DataSource.metric(value, options || {});
+    }
+
+    async function loadRevenueData() {
+      const tbody = document.getElementById('service-details');
+      try {
+        const response = await fetch('/api/v2/revenue/today');
+        const data = await response.json();
+
+        setStat('today-total', data.totalCost, { prefix: '¥' });
+        setStat('gpu-hours', data.cardHours, { unit: ' h' });
+        setStat('api-calls', data.apiCalls);
+        // 本月累计与日均需要按月聚合的真实数据，当前接口不提供
+        setStat('month-total', null);
+        setStat('daily-avg', null);
+        setStat('today-change', null);
+
+        if (data.details && data.details.length > 0) {
+          const total = data.details.reduce(function (sum, item) {
+            return sum + (item.cost || 0);
+          }, 0);
+          tbody.innerHTML = data.details.map(function (item) {
+            const share = total > 0 ? ((item.cost || 0) / total * 100).toFixed(1) + '%' : '—';
+            return '<tr>' +
+              '<td>' + item.serviceType + '</td>' +
+              '<td>' + DataSource.metric(item.callCount) + '</td>' +
+              '<td>' + DataSource.metric(item.cardHours, { decimals: 2, unit: ' h' }) + '</td>' +
+              '<td>' + DataSource.metric(item.cost, { prefix: '¥' }) + '</td>' +
+              '<td>' + share + '</td>' +
+              '</tr>';
+          }).join('');
+        } else {
+          tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;padding:2rem;color:var(--text-muted);">未采集：今日没有成本报告</td></tr>';
+        }
+
+        updateBreakdownChart(data);
+      } catch (error) {
+        console.error('Failed to load revenue data:', error);
+        ['today-total', 'month-total', 'gpu-hours', 'api-calls', 'daily-avg', 'today-change']
+          .forEach(function (id) {
+            const el = document.getElementById(id);
+            if (el) el.textContent = '读取失败';
+          });
+        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;padding:2rem;color:var(--text-muted);">读取失败</td></tr>';
+      }
+    }
+
+    function updateBreakdownChart(data) {
+      const ctx = document.getElementById('revenue-breakdown-chart').getContext('2d');
+      if (breakdownChart) breakdownChart.destroy();
+
+      const details = (data.details || []).filter(function (d) { return d.cost !== null && d.cost !== undefined; });
+      if (!details.length) return;
+
+      breakdownChart = new Chart(ctx, {
+        type: 'doughnut',
+        data: {
+          labels: details.map(function (d) { return d.serviceType; }),
+          datasets: [{
+            data: details.map(function (d) { return d.cost; }),
+            backgroundColor: ['#3b82f6', '#8b5cf6', '#64748b', '#10b981', '#f59e0b']
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { position: 'right' } }
+        }
+      });
+    }
+
+    loadRevenueData();
+    setInterval(loadRevenueData, 60000);
+  </script>
+</body>
+</html>

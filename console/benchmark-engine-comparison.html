@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>推理引擎对比 · TrainInfer</title>
+  <script src="/static/chart.umd.js"></script>
+  <script src="/static/datasource.js"></script>
+  <style>
+    :root { --primary: #3b82f6; --bg: #0f172a; --surface: #1e293b; --text: #f1f5f9; --text-muted: #94a3b8; --border: #334155; --success: #10b981; --warning: #f59e0b; --danger: #ef4444; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); }
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 2rem; }
+    .brand { font-weight: 600; color: var(--primary); }
+    nav { display: flex; gap: 1.5rem; }
+    nav a { color: var(--text-muted); text-decoration: none; padding: 0.5rem 0; }
+    nav a:hover, nav a.active { color: var(--text); }
+    main { max-width: 1600px; margin: 0 auto; padding: 2rem; }
+    h1 { margin-bottom: 2rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; margin-bottom: 1.5rem; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; margin-bottom: 1.5rem; }
+    .stat { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1rem; }
+    .stat-label { color: var(--text-muted); font-size: 0.875rem; margin-bottom: 0.5rem; }
+    .stat-value { font-size: 1.5rem; font-weight: 600; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); gap: 1.5rem; }
+    .chart-container { position: relative; height: 300px; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 0.75rem; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--text-muted); font-weight: 500; font-size: 0.875rem; }
+    .badge { display: inline-block; padding: 0.25rem 0.75rem; border-radius: 9999px; font-size: 0.75rem; font-weight: 500; }
+    .badge-success { background: rgba(16, 185, 129, 0.2); color: var(--success); }
+    .badge-warning { background: rgba(245, 158, 11, 0.2); color: var(--warning); }
+    .badge-info { background: rgba(59, 130, 246, 0.2); color: var(--primary); }
+    .btn { padding: 0.5rem 1rem; border-radius: 6px; border: none; cursor: pointer; font-size: 0.875rem; }
+    .btn-primary { background: var(--primary); color: white; }
+    .empty { text-align: center; padding: 3rem; color: var(--text-muted); }
+    .engine-selector { display: flex; gap: 1rem; margin-bottom: 1.5rem; flex-wrap: wrap; }
+    .engine-checkbox { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 1rem; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; cursor: pointer; }
+    .engine-checkbox input[type="checkbox"] { cursor: pointer; }
+    .engine-checkbox.selected { background: var(--primary); color: white; border-color: var(--primary); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">🚀 TrainInfer</span>
+    <nav>
+      <a href="/">工作台</a>
+      <a href="/benchmark-config">压测配置</a>
+      <a href="/benchmark-jobs">压测任务</a>
+      <a href="/benchmark-results">压测结果</a>
+      <a href="/benchmark-comparison">跨设备对比</a>
+      <a href="/benchmark-engine-comparison" class="active">推理引擎对比</a>
+      <a href="/benchmark-card-comparison">同卡与分卡对照</a>
+    </nav>
+  </header>
+  
+  <main>
+    <h1>推理引擎对比</h1>
+    
+    <div class="card">
+      <h2 style="margin-bottom: 1rem;">选择推理引擎</h2>
+      <div class="engine-selector" id="engine-selector">
+        <span class="empty" style="padding:1rem;">加载中...</span>
+      </div>
+      <button class="btn btn-primary" onclick="compareEngines()">开始对比</button>
+      <p id="engine-note" style="margin-top:.75rem;color:var(--text-muted);font-size:.85rem;"></p>
+    </div>
+
+    <div class="stats">
+      <div class="stat">
+        <div class="stat-label">对比引擎数</div>
+        <div class="stat-value" id="engine-count">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">最佳吞吐量</div>
+        <div class="stat-value" id="best-throughput" style="color: var(--success);">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">最低延迟</div>
+        <div class="stat-value" id="best-latency" style="color: var(--success);">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">最高性价比</div>
+        <div class="stat-value" id="best-value" style="color: var(--primary);">-</div>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h2 style="margin-bottom: 1rem;">吞吐量对比</h2>
+        <div class="chart-container">
+          <canvas id="throughput-chart"></canvas>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 style="margin-bottom: 1rem;">延迟对比</h2>
+        <div class="chart-container">
+          <canvas id="latency-chart"></canvas>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 style="margin-bottom: 1rem;">内存使用对比</h2>
+        <div class="chart-container">
+          <canvas id="memory-chart"></canvas>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 style="margin-bottom: 1rem;">性价比分析</h2>
+        <div class="chart-container">
+          <canvas id="value-chart"></canvas>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-bottom: 1rem;">详细对比数据</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>推理引擎</th>
+            <th>吞吐量 (req/s)</th>
+            <th>平均延迟 (ms)</th>
+            <th>P95 延迟 (ms)</th>
+            <th>P99 延迟 (ms)</th>
+            <th>内存使用 (GB)</th>
+            <th>性价比</th>
+            <th>推荐指数</th>
+            <th>数据来源</th>
+          </tr>
+        </thead>
+        <tbody id="comparison-table">
+          <tr>
+            <td colspan="9" class="empty">请选择引擎并点击"开始对比"</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </main>
+
+  <script>
+    let throughputChart, latencyChart, memoryChart, valueChart;
+    let selectedEngines = ['vllm'];
+    let engineData = {};
+
+    // 从 API 加载真实数据；没有记录时显示"未采集"，绝不回填默认数据。
+    async function loadEngineData() {
+      const selector = document.getElementById('engine-selector');
+      const note = document.getElementById('engine-note');
+      try {
+        const response = await fetch('/api/benchmark/results');
+        const data = await response.json();
+        DataSource.demoWatermark(document.body, data.hasDemoData);
+
+        engineData = data.engine_comparison || {};
+        const keys = Object.keys(engineData);
+        if (!keys.length) {
+          selector.innerHTML = '<span class="empty" style="padding:1rem;">' +
+            (data.status === 'read_failed' ? '读取失败' : '未采集：还没有引擎压测记录') + '</span>';
+          note.textContent = '需要先在"压测配置"里跑一次真实压测，结果才会出现在这里。';
+          return;
+        }
+        selector.innerHTML = keys.map(function (key, index) {
+          const engine = engineData[key];
+          return '<label class="engine-checkbox' + (index === 0 ? ' selected' : '') + '">' +
+            '<input type="checkbox" value="' + key + '"' + (index === 0 ? ' checked' : '') +
+            ' onchange="toggleEngine(this)">' +
+            '<span>' + engine.name + '</span>' +
+            DataSource.badge(engine.source).outerHTML +
+            '</label>';
+        }).join('');
+        selectedEngines = [keys[0]];
+      } catch (error) {
+        console.error('加载引擎数据失败:', error);
+        selector.innerHTML = '<span class="empty" style="padding:1rem;">读取失败</span>';
+      }
+    }
+
+    function toggleEngine(checkbox) {
+      const label = checkbox.parentElement;
+      const engine = checkbox.value;
+      
+      if (checkbox.checked) {
+        selectedEngines.push(engine);
+        label.classList.add('selected');
+      } else {
+        selectedEngines = selectedEngines.filter(e => e !== engine);
+        label.classList.remove('selected');
+      }
+    }
+    
+    function compareEngines() {
+      const engines = selectedEngines
+        .map(function (e) { return engineData[e]; })
+        .filter(Boolean);
+
+      if (engines.length === 0) {
+        document.getElementById('comparison-table').innerHTML =
+          '<tr><td colspan="9" class="empty">未采集：没有可对比的引擎记录</td></tr>';
+        return;
+      }
+
+      // 更新统计
+      document.getElementById('engine-count').textContent = engines.length;
+
+      const measured = engines.filter(function (e) { return e.source === 'measured'; });
+      const pool = measured.length ? measured : [];
+      const bestThroughput = pool.length ? Math.max.apply(null, pool.map(function (e) { return e.throughput || 0; })) : null;
+      const bestLatency = pool.length ? Math.min.apply(null, pool.map(function (e) { return e.avgLatency || Infinity; })) : null;
+      const bestValue = pool.length ? Math.max.apply(null, pool.map(function (e) { return e.value || 0; })) : null;
+
+      document.getElementById('best-throughput').textContent =
+        bestThroughput === null ? '未采集' : bestThroughput + ' req/s';
+      document.getElementById('best-latency').textContent =
+        bestLatency === null ? '未采集' : bestLatency + ' ms';
+      const bestValueEngine = pool.find(function (e) { return e.value === bestValue; });
+      document.getElementById('best-value').textContent =
+        bestValueEngine ? bestValueEngine.name : '未采集';
+      if (!measured.length) {
+        document.getElementById('engine-note').textContent =
+          '所选引擎均非实测数据，最佳值不计算。';
+      }
+
+      // 更新图表
+      updateCharts(engines);
+
+      // 更新表格
+      updateTable(engines);
+    }
+    
+    function updateCharts(engines) {
+      const labels = engines.map(e => e.name);
+      
+      // 吞吐量图表
+      const thrCtx = document.getElementById('throughput-chart').getContext('2d');
+      if (throughputChart) throughputChart.destroy();
+      throughputChart = new Chart(thrCtx, {
+        type: 'bar',
+        data: {
+          labels: labels,
+          datasets: [{
+            label: '吞吐量 (req/s)',
+            data: engines.map(e => e.throughput),
+            backgroundColor: 'rgba(59, 130, 246, 0.6)',
+            borderColor: 'rgb(59, 130, 246)',
+            borderWidth: 1
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: { y: { beginAtZero: true } }
+        }
+      });
+      
+      // 延迟图表
+      const latCtx = document.getElementById('latency-chart').getContext('2d');
+      if (latencyChart) latencyChart.destroy();
+      latencyChart = new Chart(latCtx, {
+        type: 'bar',
+        data: {
+          labels: labels,
+          datasets: [
+            {
+              label: '平均延迟',
+              data: engines.map(e => e.avgLatency),
+              backgroundColor: 'rgba(245, 158, 11, 0.6)',
+              borderColor: 'rgb(245, 158, 11)',
+              borderWidth: 1
+            },
+            {
+              label: 'P95 延迟',
+              data: engines.map(e => e.p95Latency),
+              backgroundColor: 'rgba(239, 68, 68, 0.6)',
+              borderColor: 'rgb(239, 68, 68)',
+              borderWidth: 1
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: { y: { beginAtZero: true } }
+        }
+      });
+      
+      // 内存图表
+      const memCtx = document.getElementById('memory-chart').getContext('2d');
+      if (memoryChart) memoryChart.destroy();
+      memoryChart = new Chart(memCtx, {
+        type: 'bar',
+        data: {
+          labels: labels,
+          datasets: [{
+            label: '内存使用 (GB)',
+            data: engines.map(e => e.memory),
+            backgroundColor: 'rgba(16, 185, 129, 0.6)',
+            borderColor: 'rgb(16, 185, 129)',
+            borderWidth: 1
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: { y: { beginAtZero: true } }
+        }
+      });
+      
+      // 性价比图表
+      const valCtx = document.getElementById('value-chart').getContext('2d');
+      if (valueChart) valueChart.destroy();
+      valueChart = new Chart(valCtx, {
+        type: 'bar',
+        data: {
+          labels: labels,
+          datasets: [{
+            label: '性价比 (req/s per GB)',
+            data: engines.map(e => e.value),
+            backgroundColor: 'rgba(139, 92, 246, 0.6)',
+            borderColor: 'rgb(139, 92, 246)',
+            borderWidth: 1
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: { y: { beginAtZero: true } }
+        }
+      });
+    }
+    
+    function updateTable(engines) {
+      const tbody = document.getElementById('comparison-table');
+      tbody.innerHTML = '';
+      
+      engines.forEach(engine => {
+        const row = tbody.insertRow();
+        
+        let ratingBadge = '';
+        for (let i = 0; i < engine.rating; i++) {
+          ratingBadge += '⭐';
+        }
+        
+        row.innerHTML = `
+          <td><strong>${engine.name}</strong></td>
+          <td>${DataSource.metric(engine.throughput)}</td>
+          <td>${DataSource.metric(engine.avgLatency)}</td>
+          <td>${DataSource.metric(engine.p95Latency)}</td>
+          <td>${DataSource.metric(engine.p99Latency)}</td>
+          <td>${DataSource.metric(engine.memory)}</td>
+          <td>${engine.value === null || engine.value === undefined ? '未采集' : engine.value.toFixed(1)}</td>
+          <td>${ratingBadge}</td>
+          <td>${DataSource.badge(engine.source).outerHTML}</td>
+        `;
+      });
+    }
+
+    // 页面加载时初始化
+    window.addEventListener('DOMContentLoaded', async () => {
+      await loadEngineData();
+      console.log('推理引擎对比页面加载完成');
+    });
+  </script>
+</body>
+</html>

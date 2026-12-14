@@ -10,7 +10,7 @@ import sqlite3
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 
 class GRPOTrajectory:
@@ -107,6 +107,22 @@ class GRPOTrajectory:
                 CREATE INDEX IF NOT EXISTS idx_trajectory_steps_run
                 ON trajectory_steps(run_id, step)
             """)
+
+            # P5-3: per-step version triple (sampling / training / inference).
+            # 旧库没有这几列，按需补齐，避免升级后静默丢证据。
+            existing = {
+                row[1]
+                for row in conn.execute("PRAGMA table_info(trajectory_steps)").fetchall()
+            }
+            for column, decl in (
+                ("sampling_version", "TEXT"),
+                ("training_version", "TEXT"),
+                ("inference_version", "TEXT"),
+                ("version_consistent", "INTEGER"),
+                ("weight_sync_seconds", "REAL"),
+            ):
+                if column not in existing:
+                    conn.execute(f"ALTER TABLE trajectory_steps ADD COLUMN {column} {decl}")
             conn.execute("""
                 CREATE INDEX IF NOT EXISTS idx_model_versions_run
                 ON model_versions(run_id, step)
@@ -161,22 +177,43 @@ class GRPOTrajectory:
         batch_size: Optional[int] = None,
         generation_stats: Optional[Dict] = None,
         metadata: Optional[Dict] = None,
+        sampling_version: Optional[str] = None,
+        training_version: Optional[str] = None,
+        inference_version: Optional[str] = None,
+        weight_sync_seconds: Optional[float] = None,
     ) -> Dict:
-        """Record a training step in the trajectory."""
+        """Record a training step in the trajectory.
+
+        P5-3: a step may carry the version triple actually used on each side.
+        Consistency is only claimed when all three are present; if any is
+        missing the verdict is ``None`` (unknown), never ``True``.
+        """
         step_id = f"step-{run_id}-{step}"
         now = datetime.now(timezone.utc).isoformat()
+
+        versions = (sampling_version, training_version, inference_version)
+        if all(v is None for v in versions):
+            version_consistent: Optional[bool] = None
+        elif any(v is None for v in versions):
+            version_consistent = None
+        else:
+            version_consistent = len(set(versions)) == 1
 
         with sqlite3.connect(self.db_path) as conn:
             conn.execute(
                 """INSERT OR REPLACE INTO trajectory_steps
                    (step_id, run_id, step, timestamp, loss, reward, entropy,
                     kl_divergence, gradient_norm, learning_rate, batch_size,
-                    generation_stats, metadata)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    generation_stats, metadata, sampling_version, training_version,
+                    inference_version, version_consistent, weight_sync_seconds)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (step_id, run_id, step, now, loss, reward, entropy,
                  kl_divergence, gradient_norm, learning_rate, batch_size,
                  json.dumps(generation_stats) if generation_stats else None,
-                 json.dumps(metadata) if metadata else None)
+                 json.dumps(metadata) if metadata else None,
+                 sampling_version, training_version, inference_version,
+                 None if version_consistent is None else int(version_consistent),
+                 weight_sync_seconds)
             )
 
             # Update current step
@@ -189,6 +226,10 @@ class GRPOTrajectory:
             "stepId": step_id,
             "runId": run_id,
             "step": step,
+            "samplingVersion": sampling_version,
+            "trainingVersion": training_version,
+            "inferenceVersion": inference_version,
+            "versionConsistent": version_consistent,
         }
 
     def record_model_version(
@@ -443,6 +484,85 @@ class GRPOTrajectory:
                 trajectory.append(step)
 
             return trajectory
+
+    def version_consistency_report(self, run_id: str) -> Dict:
+        """P5-3: per-step sampling / training / inference version audit.
+
+        Numbers come straight from recorded steps. Steps recorded without the
+        version triple are counted as ``unknown`` rather than consistent.
+        """
+        trajectory = self.get_trajectory(run_id)
+        if not trajectory:
+            return {
+                "runId": run_id,
+                "status": "no_steps",
+                "totalSteps": 0,
+                "judgedSteps": 0,
+                "consistentSteps": 0,
+                "inconsistentSteps": 0,
+                "unknownSteps": 0,
+                "consistencyRate": None,
+                "mismatches": [],
+                "note": "没有步骤记录，无法判定版本一致性",
+            }
+
+        consistent = 0
+        inconsistent = 0
+        unknown = 0
+        mismatches: List[Dict] = []
+        sync_samples: List[float] = []
+
+        for step in trajectory:
+            flag = step.get("version_consistent")
+            if step.get("weight_sync_seconds") is not None:
+                sync_samples.append(float(step["weight_sync_seconds"]))
+            if flag == 1:
+                consistent += 1
+            elif flag == 0:
+                inconsistent += 1
+                if len(mismatches) < 20:
+                    mismatches.append(
+                        {
+                            "step": step.get("step"),
+                            "samplingVersion": step.get("sampling_version"),
+                            "trainingVersion": step.get("training_version"),
+                            "inferenceVersion": step.get("inference_version"),
+                        }
+                    )
+            else:
+                unknown += 1
+
+        total = len(trajectory)
+        judged = consistent + inconsistent
+        report: Dict[str, Any] = {
+            "runId": run_id,
+            "status": "ok" if unknown == 0 else "partial_evidence",
+            "totalSteps": total,
+            "judgedSteps": judged,
+            "consistentSteps": consistent,
+            "inconsistentSteps": inconsistent,
+            "unknownSteps": unknown,
+            # 分母只用"判过的步"：把 unknown 混进分母会让"全未知"显示成 0% 一致，
+            # 那是在用缺失数据冒充结论。
+            "consistencyRate": round(consistent / judged, 4) if judged else None,
+            "mismatches": mismatches,
+        }
+        if sync_samples:
+            sync_samples.sort()
+            index = max(0, min(len(sync_samples) - 1, int(round(0.95 * (len(sync_samples) - 1)))))
+            report["weightSyncP95Seconds"] = round(sync_samples[index], 3)
+            report["weightSyncMeanSeconds"] = round(sum(sync_samples) / len(sync_samples), 3)
+        else:
+            report["weightSyncP95Seconds"] = None
+            report["weightSyncMeanSeconds"] = None
+
+        if inconsistent:
+            report["verdict"] = "VERSION_DRIFT_DETECTED"
+        elif unknown:
+            report["verdict"] = "EVIDENCE_INCOMPLETE"
+        else:
+            report["verdict"] = "ALL_STEPS_CONSISTENT"
+        return report
 
     def list_runs(self, limit: int = 50) -> List[Dict]:
         """List GRPO runs."""

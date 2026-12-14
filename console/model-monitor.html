@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>模型监控 · TrainInfer</title>
+  <script src="/static/chart.umd.js"></script>
+  <style>
+    :root { --primary: #3b82f6; --bg: #0f172a; --surface: #1e293b; --text: #f1f5f9; --text-muted: #94a3b8; --border: #334155; --success: #10b981; --warning: #f59e0b; --danger: #ef4444; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); }
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 2rem; }
+    .brand { font-weight: 600; color: var(--primary); }
+    nav { display: flex; gap: 1.5rem; }
+    nav a { color: var(--text-muted); text-decoration: none; padding: 0.5rem 0; }
+    nav a:hover, nav a.active { color: var(--text); }
+    main { max-width: 1600px; margin: 0 auto; padding: 2rem; }
+    h1 { margin-bottom: 2rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; margin-bottom: 1.5rem; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; margin-bottom: 1.5rem; }
+    .stat { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1rem; }
+    .stat-label { color: var(--text-muted); font-size: 0.875rem; margin-bottom: 0.5rem; }
+    .stat-value { font-size: 1.5rem; font-weight: 600; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); gap: 1.5rem; }
+    .chart-container { position: relative; height: 250px; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 0.75rem; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--text-muted); font-weight: 500; font-size: 0.875rem; }
+    .badge { display: inline-block; padding: 0.25rem 0.75rem; border-radius: 9999px; font-size: 0.75rem; font-weight: 500; }
+    .badge-success { background: rgba(16, 185, 129, 0.2); color: var(--success); }
+    .badge-warning { background: rgba(245, 158, 11, 0.2); color: var(--warning); }
+    .badge-danger { background: rgba(239, 68, 68, 0.2); color: var(--danger); }
+    .btn { padding: 0.5rem 1rem; border-radius: 6px; border: none; cursor: pointer; font-size: 0.875rem; }
+    .btn-primary { background: var(--primary); color: white; }
+    .btn-sm { padding: 0.25rem 0.75rem; font-size: 0.75rem; }
+    .empty { text-align: center; padding: 3rem; color: var(--text-muted); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">🚀 TrainInfer</span>
+    <nav>
+      <a href="/">工作台</a>
+      <a href="/model-list">模型仓库</a>
+      <a href="/model-deploy">模型部署</a>
+      <a href="/model-inference">在线推理</a>
+      <a href="/model-monitor" class="active">模型监控</a>
+    </nav>
+  </header>
+  
+  <main>
+    <h1>模型监控</h1>
+    
+    <div class="stats">
+      <div class="stat">
+        <div class="stat-label">监控模型数</div>
+        <div class="stat-value" id="monitored-models">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">总请求数</div>
+        <div class="stat-value" id="total-requests">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">平均延迟</div>
+        <div class="stat-value" id="avg-latency">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">错误率</div>
+        <div class="stat-value" id="error-rate">-</div>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h2 style="margin-bottom: 1rem;">请求量趋势</h2>
+        <div class="chart-container">
+          <canvas id="requests-chart"></canvas>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 style="margin-bottom: 1rem;">延迟趋势</h2>
+        <div class="chart-container">
+          <canvas id="latency-chart"></canvas>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 style="margin-bottom: 1rem;">吞吐量趋势</h2>
+        <div class="chart-container">
+          <canvas id="throughput-chart"></canvas>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 style="margin-bottom: 1rem;">错误率趋势</h2>
+        <div class="chart-container">
+          <canvas id="error-chart"></canvas>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-bottom: 1rem;">模型性能详情</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>模型名称</th>
+            <th>版本</th>
+            <th>请求数</th>
+            <th>平均延迟</th>
+            <th>P95 延迟</th>
+            <th>P99 延迟</th>
+            <th>吞吐量</th>
+            <th>错误率</th>
+            <th>状态</th>
+          </tr>
+        </thead>
+        <tbody id="model-table">
+          <tr>
+            <td colspan="9" class="empty">加载中...</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </main>
+
+  <script>
+    let requestsChart, latencyChart, throughputChart, errorChart;
+    const maxDataPoints = 20;
+    const timestamps = [];
+    const requestsData = [];
+    const latencyData = [];
+    const throughputData = [];
+    const errorData = [];
+    
+    async function loadMonitorData() {
+      try {
+        // 获取模型服务列表
+        const serviceResp = await fetch('/api/model-services');
+        const serviceData = await serviceResp.json();
+        const services = serviceData.items || [];
+        
+        // 实时监控指标需要 Prometheus / 推理网关遥测接入；当前没有数据源，
+        // 因此不生成任何数值，只展示"未采集"。
+        const hasTelemetry = false;
+
+        // 更新统计：没有遥测数据时如实显示"未采集"
+        document.getElementById('monitored-models').textContent = services.filter(s => s.status === 'running').length;
+        if (!hasTelemetry) {
+          ['total-requests', 'avg-latency', 'error-rate'].forEach(function (id) {
+            const el = document.getElementById(id);
+            if (el) el.textContent = '未采集';
+          });
+        }
+
+        // 更新图表（无数据时不绘制）
+        if (hasTelemetry) updateCharts();
+        
+        // 更新模型表格
+        updateModelTable(services);
+        
+      } catch (error) {
+        console.error('加载监控数据失败:', error);
+      }
+    }
+    
+    function updateCharts() {
+      // 请求量图表
+      const reqCtx = document.getElementById('requests-chart').getContext('2d');
+      if (requestsChart) requestsChart.destroy();
+      requestsChart = new Chart(reqCtx, {
+        type: 'line',
+        data: {
+          labels: timestamps,
+          datasets: [{
+            label: '请求数',
+            data: requestsData,
+            borderColor: 'rgb(59, 130, 246)',
+            backgroundColor: 'rgba(59, 130, 246, 0.1)',
+            tension: 0.4,
+            fill: true
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: { y: { beginAtZero: true } }
+        }
+      });
+      
+      // 延迟图表
+      const latCtx = document.getElementById('latency-chart').getContext('2d');
+      if (latencyChart) latencyChart.destroy();
+      latencyChart = new Chart(latCtx, {
+        type: 'line',
+        data: {
+          labels: timestamps,
+          datasets: [{
+            label: '延迟 (ms)',
+            data: latencyData,
+            borderColor: 'rgb(245, 158, 11)',
+            backgroundColor: 'rgba(245, 158, 11, 0.1)',
+            tension: 0.4,
+            fill: true
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: { y: { beginAtZero: true } }
+        }
+      });
+      
+      // 吞吐量图表
+      const thrCtx = document.getElementById('throughput-chart').getContext('2d');
+      if (throughputChart) throughputChart.destroy();
+      throughputChart = new Chart(thrCtx, {
+        type: 'line',
+        data: {
+          labels: timestamps,
+          datasets: [{
+            label: '吞吐量 (req/s)',
+            data: throughputData,
+            borderColor: 'rgb(16, 185, 129)',
+            backgroundColor: 'rgba(16, 185, 129, 0.1)',
+            tension: 0.4,
+            fill: true
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: { y: { beginAtZero: true } }
+        }
+      });
+      
+      // 错误率图表
+      const errCtx = document.getElementById('error-chart').getContext('2d');
+      if (errorChart) errorChart.destroy();
+      errorChart = new Chart(errCtx, {
+        type: 'line',
+        data: {
+          labels: timestamps,
+          datasets: [{
+            label: '错误率 (%)',
+            data: errorData,
+            borderColor: 'rgb(239, 68, 68)',
+            backgroundColor: 'rgba(239, 68, 68, 0.1)',
+            tension: 0.4,
+            fill: true
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: { y: { beginAtZero: true } }
+        }
+      });
+    }
+    
+    function updateModelTable(services) {
+      const tbody = document.getElementById('model-table');
+      tbody.innerHTML = '';
+      
+      if (services.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="9" class="empty">暂无模型服务</td></tr>';
+        return;
+      }
+      
+      services.forEach(service => {
+        const row = tbody.insertRow();
+        const statusBadge = service.status === 'running'
+          ? '<span class="badge badge-success">运行中</span>'
+          : '<span class="badge badge-warning">未就绪</span>';
+        
+        // 性能指标没有真实遥测来源，一律显示"未采集"
+        row.innerHTML = `
+          <td><strong>${service.model}</strong></td>
+          <td>${service.version || 'latest'}</td>
+          <td>未采集</td>
+          <td>未采集</td>
+          <td>未采集</td>
+          <td>未采集</td>
+          <td>未采集</td>
+          <td>未采集</td>
+          <td>${statusBadge}</td>
+        `;
+      });
+    }
+    
+    // 初始加载
+    loadMonitorData();
+    
+    // 每 5 秒刷新
+    setInterval(loadMonitorData, 5000);
+  </script>
+</body>
+</html>

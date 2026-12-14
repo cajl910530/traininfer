@@ -5,6 +5,7 @@ Implements cost calculation and value reporting as described in SOLUTION.md sect
 Calculates card-hours, energy consumption, and cost analysis for different workloads.
 """
 
+from _timeutil import utc_now  # noqa: E402
 import hashlib
 import json
 import os
@@ -52,7 +53,7 @@ class PricingConfig:
 
     def __post_init__(self):
         if self.effective_from == "":
-            self.effective_from = datetime.utcnow().isoformat() + "Z"
+            self.effective_from = utc_now().isoformat() + "Z"
         if self.other_costs is None:
             self.other_costs = {}
 
@@ -179,9 +180,13 @@ class ValueReport:
     raw_data_hash: str
 
     created_at: str
+    card_hours: Optional[float] = None
+    request_count: Optional[int] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
+            "cardHours": self.card_hours,
+            "requestCount": self.request_count,
             "reportId": self.report_id,
             "poolId": self.pool_id,
             "night": self.night,
@@ -298,7 +303,7 @@ class CostCalculator:
 
     def save_pricing_config(self, config: PricingConfig) -> bool:
         """Save pricing configuration."""
-        now = datetime.utcnow().isoformat() + "Z"
+        now = utc_now().isoformat() + "Z"
 
         with sqlite3.connect(self.db_path) as conn:
             conn.execute(
@@ -326,7 +331,7 @@ class CostCalculator:
     def get_active_pricing_config(self, as_of_time: Optional[str] = None) -> Optional[PricingConfig]:
         """Get active pricing configuration for given time."""
         if as_of_time is None:
-            as_of_time = datetime.utcnow().isoformat() + "Z"
+            as_of_time = utc_now().isoformat() + "Z"
 
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
@@ -361,7 +366,7 @@ class CostCalculator:
             json.dumps(metrics.to_dict(), sort_keys=True).encode()
         ).hexdigest()
 
-        now = datetime.utcnow().isoformat() + "Z"
+        now = utc_now().isoformat() + "Z"
         metrics_id = f"metrics-{uuid.uuid4().hex[:12]}"
 
         with sqlite3.connect(self.db_path) as conn:
@@ -441,7 +446,7 @@ class CostCalculator:
     def save_baseline(self, baseline_id: str, pool_id: str, baseline_type: BaselineType,
                       description: str, config: Dict[str, Any]) -> bool:
         """Save baseline configuration."""
-        now = datetime.utcnow().isoformat() + "Z"
+        now = utc_now().isoformat() + "Z"
 
         with sqlite3.connect(self.db_path) as conn:
             conn.execute(
@@ -561,7 +566,7 @@ class CostCalculator:
 
         # Create report
         report_id = f"report-{uuid.uuid4().hex[:12]}"
-        created_at = datetime.utcnow().isoformat() + "Z"
+        created_at = utc_now().isoformat() + "Z"
 
         # Compute raw data hash
         raw_data = {
@@ -575,6 +580,8 @@ class CostCalculator:
 
         report = ValueReport(
             report_id=report_id,
+            card_hours=total_card_hours if metrics_list else None,
+            request_count=sum(m.text_requests_total for m in metrics_list) if metrics_list else None,
             pool_id=pool_id,
             night=night,
             baseline_id=baseline_id,
@@ -647,6 +654,8 @@ class CostCalculator:
                 report_dict = json.loads(row["report_json"])
                 return ValueReport(
                     report_id=report_dict["reportId"],
+                    card_hours=report_dict.get("cardHours"),
+                    request_count=report_dict.get("requestCount"),
                     pool_id=report_dict["poolId"],
                     night=report_dict["night"],
                     baseline_id=report_dict["baselineId"],
@@ -699,6 +708,8 @@ class CostCalculator:
                 reports.append(
                     ValueReport(
                         report_id=report_dict["reportId"],
+                        card_hours=report_dict.get("cardHours"),
+                        request_count=report_dict.get("requestCount"),
                         pool_id=report_dict["poolId"],
                         night=report_dict["night"],
                         baseline_id=report_dict["baselineId"],
@@ -731,8 +742,15 @@ _calculator: Optional[CostCalculator] = None
 
 
 def get_cost_calculator(db_path: Optional[str] = None) -> CostCalculator:
-    """Get or create the global CostCalculator instance."""
+    """Get or create the global CostCalculator instance.
+
+    A cached instance is only reused when it points at the requested database;
+    otherwise reports would silently read another deployment's pricing.
+    """
     global _calculator
+    if _calculator is not None and db_path is not None:
+        if str(getattr(_calculator, "db_path", "")) != str(db_path):
+            _calculator = CostCalculator(db_path)
     if _calculator is None:
         _calculator = CostCalculator(db_path)
     return _calculator

@@ -5,6 +5,7 @@ Implements monitoring and alerting system as described in SOLUTION.md section 6.
 Provides health monitoring, alert generation, and operational insights.
 """
 
+from _timeutil import utc_now  # noqa: E402
 import hashlib
 import json
 import os
@@ -250,7 +251,7 @@ class MonitoringAlerts:
 
     def record_health_check(self, check: HealthCheck) -> bool:
         """Record a health check result."""
-        now = datetime.utcnow().isoformat() + "Z"
+        now = utc_now().isoformat() + "Z"
 
         with sqlite3.connect(self.db_path) as conn:
             conn.execute(
@@ -337,7 +338,7 @@ class MonitoringAlerts:
             return {
                 "overallStatus": overall_status.value,
                 "components": components,
-                "timestamp": datetime.utcnow().isoformat() + "Z",
+                "timestamp": utc_now().isoformat() + "Z",
             }
 
     def create_alert(
@@ -357,7 +358,7 @@ class MonitoringAlerts:
             Tuple of (alert, is_new) where is_new indicates if this is a new alert
             or an update to an existing one.
         """
-        now = datetime.utcnow().isoformat() + "Z"
+        now = utc_now().isoformat() + "Z"
         alert_id = f"alert-{uuid.uuid4().hex[:12]}"
 
         alert = Alert(
@@ -420,7 +421,7 @@ class MonitoringAlerts:
 
     def resolve_alert(self, alert_id: str, resolution_note: Optional[str] = None) -> bool:
         """Resolve an alert."""
-        now = datetime.utcnow().isoformat() + "Z"
+        now = utc_now().isoformat() + "Z"
 
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
@@ -458,7 +459,7 @@ class MonitoringAlerts:
         self, alert_id: str, acknowledged_by: str, note: Optional[str] = None
     ) -> bool:
         """Acknowledge an alert."""
-        now = datetime.utcnow().isoformat() + "Z"
+        now = utc_now().isoformat() + "Z"
 
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
@@ -548,7 +549,7 @@ class MonitoringAlerts:
     def record_metric(self, metric: MonitoringMetric) -> bool:
         """Record a monitoring metric."""
         metric_hash = metric.compute_hash()
-        now = datetime.utcnow().isoformat() + "Z"
+        now = utc_now().isoformat() + "Z"
 
         with sqlite3.connect(self.db_path) as conn:
             try:
@@ -670,7 +671,7 @@ class MonitoringAlerts:
 
         # Record health check
         check_id = f"health-{uuid.uuid4().hex[:12]}"
-        timestamp = datetime.utcnow().isoformat() + "Z"
+        timestamp = utc_now().isoformat() + "Z"
 
         system_check = HealthCheck(
             check_id=check_id,
@@ -698,7 +699,7 @@ class MonitoringAlerts:
     ) -> str:
         """Create an alert rule."""
         rule_id = f"rule-{uuid.uuid4().hex[:12]}"
-        now = datetime.utcnow().isoformat() + "Z"
+        now = utc_now().isoformat() + "Z"
 
         with sqlite3.connect(self.db_path) as conn:
             conn.execute(

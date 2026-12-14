@@ -5,7 +5,7 @@ import json
 import urllib.request
 import urllib.error
 
-BASE_URL = "http://localhost:8081"
+BASE_URL = "http://127.0.0.1:8081"
 
 
 def test_create_operation():
@@ -29,7 +29,7 @@ def test_create_operation():
         data=json.dumps(operation).encode(),
         headers={
             "Content-Type": "application/json",
-            "Origin": "http://localhost:8081",
+            "Origin": "http://127.0.0.1:8081",
         },
         method="POST",
     )
@@ -72,7 +72,7 @@ def test_commit_event():
         data=json.dumps(event).encode(),
         headers={
             "Content-Type": "application/json",
-            "Origin": "http://localhost:8081",
+            "Origin": "http://127.0.0.1:8081",
         },
         method="POST",
     )
@@ -151,7 +151,7 @@ def test_event_deduplication():
             data=json.dumps(event).encode(),
             headers={
                 "Content-Type": "application/json",
-                "Origin": "http://localhost:8081",
+                "Origin": "http://127.0.0.1:8081",
             },
             method="POST",
         )

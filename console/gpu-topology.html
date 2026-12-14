@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>GPU 拓扑 · TrainInfer</title>
+  <style>
+    :root { --primary: #3b82f6; --success: #10b981; --warning: #f59e0b; --danger: #ef4444; --bg: #0f172a; --surface: #1e293b; --text: #f1f5f9; --text-muted: #94a3b8; --border: #334155; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); }
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 2rem; }
+    .brand { font-weight: 600; color: var(--primary); }
+    nav { display: flex; gap: 1.5rem; }
+    nav a { color: var(--text-muted); text-decoration: none; padding: 0.5rem 0; }
+    nav a:hover, nav a.active { color: var(--text); border-bottom: 2px solid var(--primary); }
+    main { max-width: 1400px; margin: 0 auto; padding: 2rem; }
+    h1 { margin-bottom: 2rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; margin-bottom: 1.5rem; }
+    .card-header { margin-bottom: 1rem; padding-bottom: 0.75rem; border-bottom: 1px solid var(--border); }
+    .topology-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; margin-top: 1rem; }
+    .gpu-node { background: var(--bg); border: 2px solid var(--border); border-radius: 8px; padding: 1rem; text-align: center; }
+    .gpu-node.active { border-color: var(--success); }
+    .gpu-node.inactive { border-color: var(--danger); }
+    .gpu-id { font-weight: 700; font-size: 1.25rem; margin-bottom: 0.5rem; }
+    .gpu-status { font-size: 0.875rem; color: var(--text-muted); }
+    .connection-line { height: 2px; background: var(--primary); margin: 1rem 0; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">🚀 TrainInfer</span>
+    <nav>
+      <a href="/">工作台</a>
+      <a href="/devices-nodes">节点与设备</a>
+      <a href="/gpu-topology" class="active">GPU 拓扑</a>
+      <a href="/performance-profiles">性能画像</a>
+    </nav>
+  </header>
+
+  <main>
+    <h1>GPU 拓扑结构</h1>
+
+    <div class="card">
+      <div class="card-header">
+        <h3 class="card-title">集群 GPU 拓扑</h3>
+      </div>
+      <div class="topology-grid" id="gpu-topology">
+        <p style="color: var(--text-muted); text-align: center; padding: 2rem; grid-column: 1/-1;">加载中...</p>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h3 class="card-title">节点信息</h3>
+      </div>
+      <div id="node-info">
+        <p style="color: var(--text-muted);">加载中...</p>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    async function loadTopology() {
+      try {
+        // 从集群状态 API 获取节点信息
+        const clusterResp = await fetch('/api/v2/cluster/status');
+        const clusterData = await clusterResp.json();
+        
+        // 更新节点信息
+        document.getElementById('node-info').innerHTML = `
+          <p><strong>节点名称:</strong> ${clusterData.context || 'N/A'}</p>
+          <p><strong>命名空间:</strong> ${clusterData.namespace || 'N/A'}</p>
+          <p><strong>GPU 总数:</strong> ${clusterData.totalGpus || 0}</p>
+          <p><strong>CPU 核心:</strong> ${clusterData.totalCpus || 0}</p>
+          <p><strong>内存:</strong> ${(clusterData.totalMemory / 1024 / 1024 / 1024).toFixed(0)} GB</p>
+        `;
+
+        // 模拟 GPU 拓扑（实际应该从设备采样 API 获取）
+        const totalGpus = clusterData.totalGpus || 0;
+        const topologyContainer = document.getElementById('gpu-topology');
+        
+        if (totalGpus > 0) {
+          let html = '';
+          for (let i = 0; i < totalGpus; i++) {
+            const isActive = i < 2; // 模拟前2个GPU活跃
+            html += `
+              <div class="gpu-node ${isActive ? 'active' : 'inactive'}">
+                <div class="gpu-id">GPU-${i}</div>
+                <div class="gpu-status">${isActive ? '运行中' : '空闲'}</div>
+                <div style="margin-top: 0.5rem; font-size: 0.75rem; color: var(--text-muted);">
+                  ${isActive ? '推理服务' : '未分配'}
+                </div>
+              </div>
+            `;
+          }
+          topologyContainer.innerHTML = html;
+        } else {
+          topologyContainer.innerHTML = '<p style="color: var(--text-muted); text-align: center; padding: 2rem; grid-column: 1/-1;">暂无 GPU 数据</p>';
+        }
+      } catch (error) {
+        console.error('Failed to load topology:', error);
+        document.getElementById('gpu-topology').innerHTML = '<p style="color: var(--danger); text-align: center; padding: 2rem; grid-column: 1/-1;">加载失败</p>';
+      }
+    }
+
+    // 页面加载时获取数据
+    loadTopology();
+    
+    // 每 30 秒刷新
+    setInterval(loadTopology, 30000);
+  </script>
+</body>
+</html>

@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>同卡与分卡对照 · TrainInfer</title>
+  <script src="/static/chart.umd.js"></script>
+  <script src="/static/datasource.js"></script>
+  <style>
+    :root { --primary: #3b82f6; --bg: #0f172a; --surface: #1e293b; --text: #f1f5f9; --text-muted: #94a3b8; --border: #334155; --success: #10b981; --warning: #f59e0b; --danger: #ef4444; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); }
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 2rem; }
+    .brand { font-weight: 600; color: var(--primary); }
+    nav { display: flex; gap: 1.5rem; }
+    nav a { color: var(--text-muted); text-decoration: none; padding: 0.5rem 0; }
+    nav a:hover, nav a.active { color: var(--text); }
+    main { max-width: 1600px; margin: 0 auto; padding: 2rem; }
+    h1 { margin-bottom: 2rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; margin-bottom: 1.5rem; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; margin-bottom: 1.5rem; }
+    .stat { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1rem; }
+    .stat-label { color: var(--text-muted); font-size: 0.875rem; margin-bottom: 0.5rem; }
+    .stat-value { font-size: 1.5rem; font-weight: 600; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); gap: 1.5rem; }
+    .chart-container { position: relative; height: 300px; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 0.75rem; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--text-muted); font-weight: 500; font-size: 0.875rem; }
+    .badge { display: inline-block; padding: 0.25rem 0.75rem; border-radius: 9999px; font-size: 0.75rem; font-weight: 500; }
+    .badge-success { background: rgba(16, 185, 129, 0.2); color: var(--success); }
+    .badge-warning { background: rgba(245, 158, 11, 0.2); color: var(--warning); }
+    .badge-info { background: rgba(59, 130, 246, 0.2); color: var(--primary); }
+    .btn { padding: 0.5rem 1rem; border-radius: 6px; border: none; cursor: pointer; font-size: 0.875rem; }
+    .btn-primary { background: var(--primary); color: white; }
+    .empty { text-align: center; padding: 3rem; color: var(--text-muted); }
+    .config-group { margin-bottom: 1.5rem; }
+    .config-label { display: block; margin-bottom: 0.5rem; color: var(--text-muted); font-size: 0.875rem; }
+    .config-select { width: 100%; padding: 0.5rem; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; color: var(--text); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">🚀 TrainInfer</span>
+    <nav>
+      <a href="/">工作台</a>
+      <a href="/benchmark-config">压测配置</a>
+      <a href="/benchmark-jobs">压测任务</a>
+      <a href="/benchmark-results">压测结果</a>
+      <a href="/benchmark-comparison">跨设备对比</a>
+      <a href="/benchmark-engine-comparison">推理引擎对比</a>
+      <a href="/benchmark-card-comparison" class="active">同卡与分卡对照</a>
+    </nav>
+  </header>
+  
+  <main>
+    <h1>同卡与分卡对照</h1>
+    
+    <div class="card">
+      <h2 style="margin-bottom: 1rem;">配置对比</h2>
+      <div class="grid">
+        <div class="config-group">
+          <label class="config-label">模型选择</label>
+          <select class="config-select" id="model-select" onchange="updateComparison()">
+            <option value="qwen3-35b">Qwen3-35B-A3B-FP8</option>
+            <option value="llama-3-8b">Llama-3-8B-Instruct</option>
+            <option value="chatglm-6b">ChatGLM-6B</option>
+          </select>
+        </div>
+        <div class="config-group">
+          <label class="config-label">GPU 型号</label>
+          <select class="config-select" id="gpu-select" onchange="updateComparison()">
+            <option value="rtx-6000">NVIDIA RTX PRO 6000</option>
+            <option value="a100">NVIDIA A100 80GB</option>
+            <option value="h100">NVIDIA H100</option>
+          </select>
+        </div>
+      </div>
+      <button class="btn btn-primary" onclick="runComparison()">开始对照测试</button>
+      <p id="comparison-note" style="margin-top:.75rem;color:var(--text-muted);font-size:.85rem;"></p>
+    </div>
+
+    <div class="stats">
+      <div class="stat">
+        <div class="stat-label">同卡模式</div>
+        <div class="stat-value" id="same-card-throughput" style="color: var(--primary);">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">分卡模式</div>
+        <div class="stat-value" id="diff-card-throughput" style="color: var(--success);">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">性能提升</div>
+        <div class="stat-value" id="performance-gain" style="color: var(--warning);">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">资源效率</div>
+        <div class="stat-value" id="resource-efficiency">-</div>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h2 style="margin-bottom: 1rem;">吞吐量对比</h2>
+        <div class="chart-container">
+          <canvas id="throughput-chart"></canvas>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 style="margin-bottom: 1rem;">延迟对比</h2>
+        <div class="chart-container">
+          <canvas id="latency-chart"></canvas>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 style="margin-bottom: 1rem;">资源使用对比</h2>
+        <div class="chart-container">
+          <canvas id="resource-chart"></canvas>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 style="margin-bottom: 1rem;">成本效益分析</h2>
+        <div class="chart-container">
+          <canvas id="cost-chart"></canvas>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-bottom: 1rem;">详细对比数据</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>配置模式</th>
+            <th>GPU 数量</th>
+            <th>吞吐量 (req/s)</th>
+            <th>平均延迟 (ms)</th>
+            <th>P95 延迟 (ms)</th>
+            <th>内存使用 (GB)</th>
+            <th>功耗 (W)</th>
+            <th>成本效益</th>
+          </tr>
+        </thead>
+        <tbody id="comparison-table">
+          <tr>
+            <td colspan="8" class="empty">点击"开始对照测试"查看结果</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-bottom: 1rem;">推荐配置</h2>
+      <div id="recommendation" style="padding: 1rem; background: var(--bg); border-radius: 6px;">
+        <p style="color: var(--text-muted);">完成对照测试后将显示推荐配置</p>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    let throughputChart, latencyChart, resourceChart, costChart;
+    let comparisonData = {};
+
+    // 从 API 加载真实数据；没有记录时显示"未采集"，绝不回填默认数据。
+    async function loadComparisonData() {
+      try {
+        const response = await fetch('/api/benchmark/results');
+        const data = await response.json();
+        DataSource.demoWatermark(document.body, data.hasDemoData);
+
+        comparisonData = {};
+        if (data.card_comparison && data.card_comparison.same_card) {
+          comparisonData['same-card'] = data.card_comparison.same_card;
+        }
+        if (data.card_comparison && data.card_comparison.diff_card) {
+          comparisonData['diff-card'] = data.card_comparison.diff_card;
+        }
+
+        if (!Object.keys(comparisonData).length) {
+          document.getElementById('comparison-note').textContent =
+            data.status === 'read_failed'
+              ? '读取失败'
+              : '未采集：还没有同卡/分卡对照实验记录。';
+        }
+      } catch (error) {
+        console.error('加载对比数据失败:', error);
+        comparisonData = {};
+        document.getElementById('comparison-note').textContent = '读取失败';
+      }
+    }
+
+    function updateComparison() {
+      // 当选择变化时可以在这里更新UI
+    }
+    
+    function runComparison() {
+      const sameCard = comparisonData['same-card'];
+      const diffCard = comparisonData['diff-card'];
+
+      if (!sameCard || !diffCard) {
+        document.getElementById('comparison-note').textContent =
+          '未采集：缺少同卡或分卡实验记录，无法计算收益。';
+        ['same-card-throughput', 'diff-card-throughput', 'performance-gain', 'resource-efficiency']
+          .forEach(function (id) {
+            var el = document.getElementById(id);
+            if (el) el.textContent = '未采集';
+          });
+        return;
+      }
+
+      // 更新统计
+      document.getElementById('same-card-throughput').textContent =
+        DataSource.metric(sameCard.throughput, { unit: ' req/s' });
+      document.getElementById('diff-card-throughput').textContent =
+        DataSource.metric(diffCard.throughput, { unit: ' req/s' });
+
+      const gain = ((diffCard.throughput - sameCard.throughput) / sameCard.throughput * 100).toFixed(1);
+      document.getElementById('performance-gain').textContent = '+' + gain + '%';
+
+      const efficiency = (diffCard.throughput / diffCard.gpuCount / (sameCard.throughput / sameCard.gpuCount) * 100).toFixed(1);
+      document.getElementById('resource-efficiency').textContent = efficiency + '%';
+
+      document.getElementById('comparison-note').textContent =
+        '数据来源：' + [sameCard.source, diffCard.source].join(' / ');
+
+      // 更新图表
+      updateCharts(sameCard, diffCard);
+
+      // 更新表格
+      updateTable(sameCard, diffCard);
+
+      // 更新推荐
+      updateRecommendation(sameCard, diffCard, gain);
+    }
+    
+    function updateCharts(sameCard, diffCard) {
+      const labels = ['同卡模式', '分卡模式'];
+      
+      // 吞吐量图表
+      const thrCtx = document.getElementById('throughput-chart').getContext('2d');
+      if (throughputChart) throughputChart.destroy();
+      throughputChart = new Chart(thrCtx, {
+        type: 'bar',
+        data: {
+          labels: labels,
+          datasets: [{
+            label: '吞吐量 (req/s)',
+            data: [sameCard.throughput, diffCard.throughput],
+            backgroundColor: ['rgba(59, 130, 246, 0.6)', 'rgba(16, 185, 129, 0.6)'],
+            borderColor: ['rgb(59, 130, 246)', 'rgb(16, 185, 129)'],
+            borderWidth: 1
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: { y: { beginAtZero: true } }
+        }
+      });
+      
+      // 延迟图表
+      const latCtx = document.getElementById('latency-chart').getContext('2d');
+      if (latencyChart) latencyChart.destroy();
+      latencyChart = new Chart(latCtx, {
+        type: 'bar',
+        data: {
+          labels: labels,
+          datasets: [
+            {
+              label: '平均延迟',
+              data: [sameCard.avgLatency, diffCard.avgLatency],
+              backgroundColor: 'rgba(245, 158, 11, 0.6)',
+              borderColor: 'rgb(245, 158, 11)',
+              borderWidth: 1
+            },
+            {
+              label: 'P95 延迟',
+              data: [sameCard.p95Latency, diffCard.p95Latency],
+              backgroundColor: 'rgba(239, 68, 68, 0.6)',
+              borderColor: 'rgb(239, 68, 68)',
+              borderWidth: 1
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: { y: { beginAtZero: true } }
+        }
+      });
+      
+      // 资源使用图表
+      const resCtx = document.getElementById('resource-chart').getContext('2d');
+      if (resourceChart) resourceChart.destroy();
+      resourceChart = new Chart(resCtx, {
+        type: 'bar',
+        data: {
+          labels: labels,
+          datasets: [
+            {
+              label: '内存使用 (GB)',
+              data: [sameCard.memory, diffCard.memory],
+              backgroundColor: 'rgba(139, 92, 246, 0.6)',
+              borderColor: 'rgb(139, 92, 246)',
+              borderWidth: 1
+            },
+            {
+              label: '功耗 (W)',
+              data: [sameCard.power / 100, diffCard.power / 100],
+              backgroundColor: 'rgba(236, 72, 153, 0.6)',
+              borderColor: 'rgb(236, 72, 153)',
+              borderWidth: 1
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: { y: { beginAtZero: true } }
+        }
+      });
+      
+      // 成本效益图表
+      const costCtx = document.getElementById('cost-chart').getContext('2d');
+      if (costChart) costChart.destroy();
+      costChart = new Chart(costCtx, {
+        type: 'bar',
+        data: {
+          labels: labels,
+          datasets: [{
+            label: '成本效益 (req/s per 100W)',
+            data: [sameCard.costEfficiency, diffCard.costEfficiency],
+            backgroundColor: ['rgba(59, 130, 246, 0.6)', 'rgba(16, 185, 129, 0.6)'],
+            borderColor: ['rgb(59, 130, 246)', 'rgb(16, 185, 129)'],
+            borderWidth: 1
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: { y: { beginAtZero: true } }
+        }
+      });
+    }
+    
+    function updateTable(sameCard, diffCard) {
+      const tbody = document.getElementById('comparison-table');
+      tbody.innerHTML = '';
+      
+      [sameCard, diffCard].forEach(config => {
+        const row = tbody.insertRow();
+        row.innerHTML = `
+          <td><strong>${config.name}</strong></td>
+          <td>${config.gpuCount}</td>
+          <td>${config.throughput}</td>
+          <td>${config.avgLatency}</td>
+          <td>${config.p95Latency}</td>
+          <td>${config.memory}</td>
+          <td>${config.power}</td>
+          <td>${config.costEfficiency.toFixed(1)}</td>
+        `;
+      });
+    }
+    
+    function updateRecommendation(sameCard, diffCard, gain) {
+      const recommendation = document.getElementById('recommendation');
+      
+      let html = '<h3 style="margin-bottom: 1rem; color: var(--success);">推荐配置</h3>';
+      
+      if (parseFloat(gain) > 30) {
+        html += `
+          <p style="margin-bottom: 1rem;">
+            <strong>推荐使用分卡模式</strong>：性能提升 ${gain}%，虽然成本增加，但显著提升了吞吐量和降低了延迟。
+          </p>
+          <ul style="list-style: none; padding: 0;">
+            <li style="margin-bottom: 0.5rem;">✅ 吞吐量提升：${diffCard.throughput} req/s vs ${sameCard.throughput} req/s</li>
+            <li style="margin-bottom: 0.5rem;">✅ 延迟降低：${diffCard.avgLatency}ms vs ${sameCard.avgLatency}ms</li>
+            <li style="margin-bottom: 0.5rem;">⚠️ 成本增加：需要 ${diffCard.gpuCount} 块 GPU</li>
+          </ul>
+        `;
+      } else {
+        html += `
+          <p style="margin-bottom: 1rem;">
+            <strong>推荐使用同卡模式</strong>：性能提升有限（${gain}%），同卡模式更加经济高效。
+          </p>
+          <ul style="list-style: none; padding: 0;">
+            <li style="margin-bottom: 0.5rem;">✅ 成本效益：${sameCard.costEfficiency} vs ${diffCard.costEfficiency}</li>
+            <li style="margin-bottom: 0.5rem;">✅ 资源利用：单卡即可满足需求</li>
+            <li style="margin-bottom: 0.5rem;">✅ 管理简单：易于维护和扩展</li>
+          </ul>
+        `;
+      }
+      
+      recommendation.innerHTML = html;
+    }
+
+    // 页面加载时初始化
+    window.addEventListener('DOMContentLoaded', async () => {
+      await loadComparisonData();
+      console.log('同卡与分卡对照页面加载完成');
+    });
+  </script>
+</body>
+</html>

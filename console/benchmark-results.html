@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>压测结果 · TrainInfer</title>
+  <script src="/static/chart.umd.js"></script>
+  <style>
+    :root { --primary: #3b82f6; --success: #10b981; --warning: #f59e0b; --danger: #ef4444; --bg: #0f172a; --surface: #1e293b; --text: #f1f5f9; --text-muted: #94a3b8; --border: #334155; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); }
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 2rem; }
+    .brand { font-weight: 600; color: var(--primary); }
+    nav { display: flex; gap: 1.5rem; }
+    nav a { color: var(--text-muted); text-decoration: none; padding: 0.5rem 0; }
+    nav a:hover, nav a.active { color: var(--text); border-bottom: 2px solid var(--primary); }
+    main { max-width: 1400px; margin: 0 auto; padding: 2rem; }
+    h1 { margin-bottom: 2rem; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1.5rem; margin-bottom: 2rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; }
+    .card-header { margin-bottom: 1rem; padding-bottom: 0.75rem; border-bottom: 1px solid var(--border); }
+    .stat-value { font-size: 2rem; font-weight: 700; color: var(--primary); }
+    .stat-label { font-size: 0.875rem; color: var(--text-muted); margin-top: 0.5rem; }
+    .chart-container { position: relative; height: 300px; margin-top: 1rem; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 0.75rem; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--text-muted); font-size: 0.875rem; text-transform: uppercase; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">🚀 TrainInfer</span>
+    <nav>
+      <a href="/">工作台</a>
+      <a href="/benchmark-config">压测配置</a>
+      <a href="/benchmark-jobs">压测任务</a>
+      <a href="/benchmark-results" class="active">压测结果</a>
+      <a href="/benchmark-comparison">跨设备对比</a>
+    </nav>
+  </header>
+
+  <main>
+    <h1>压测结果分析</h1>
+
+    <div class="grid">
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">总请求数</h3>
+        </div>
+        <div class="stat-value" id="total-requests">0</div>
+        <div class="stat-label">累计处理</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">平均吞吐量</h3>
+        </div>
+        <div class="stat-value" id="avg-throughput">0</div>
+        <div class="stat-label">RPS</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">P99 延迟</h3>
+        </div>
+        <div class="stat-value" id="p99-latency">0</div>
+        <div class="stat-label">毫秒</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">错误率</h3>
+        </div>
+        <div class="stat-value" id="error-rate">0%</div>
+        <div class="stat-label">请求失败</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h3 class="card-title">性能趋势</h3>
+      </div>
+      <div class="chart-container">
+        <canvas id="performance-chart"></canvas>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top: 1.5rem;">
+      <div class="card-header">
+        <h3 class="card-title">详细结果</h3>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>任务 ID</th>
+            <th>模型</th>
+            <th>设备</th>
+            <th>吞吐量 (RPS)</th>
+            <th>P50 (ms)</th>
+            <th>P99 (ms)</th>
+            <th>错误率</th>
+            <th>完成时间</th>
+          </tr>
+        </thead>
+        <tbody id="results-tbody">
+          <tr><td colspan="8" style="text-align: center; padding: 2rem; color: var(--text-muted);">加载中...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </main>
+
+  <script>
+    let performanceChart;
+
+    async function loadResults() {
+      try {
+        const response = await fetch('/api/benchmark');
+        const data = await response.json();
+        
+        const items = (data.items || []).filter(item => item.status === 'completed');
+        
+        // 更新统计
+        const totalRequests = items.reduce((sum, item) => sum + (item.result?.totalRequests || 0), 0);
+        const avgThroughput = items.length > 0 ? items.reduce((sum, item) => sum + (item.result?.throughput || 0), 0) / items.length : 0;
+        const avgP99 = items.length > 0 ? items.reduce((sum, item) => sum + (item.result?.latencyP99 || 0), 0) / items.length : 0;
+        const avgErrorRate = items.length > 0 ? items.reduce((sum, item) => sum + (item.result?.errorRate || 0), 0) / items.length : 0;
+        
+        document.getElementById('total-requests').textContent = totalRequests.toLocaleString();
+        document.getElementById('avg-throughput').textContent = avgThroughput.toFixed(1);
+        document.getElementById('p99-latency').textContent = avgP99.toFixed(0);
+        document.getElementById('error-rate').textContent = (avgErrorRate * 100).toFixed(2) + '%';
+        
+        // 更新表格
+        const tbody = document.getElementById('results-tbody');
+        if (items.length > 0) {
+          tbody.innerHTML = items.map(item => {
+            const result = item.result || {};
+            return `
+              <tr>
+                <td>${item.id}</td>
+                <td>${item.config?.model || '--'}</td>
+                <td>${item.config?.device || '--'}</td>
+                <td>${result.throughput?.toFixed(1) || '--'}</td>
+                <td>${result.latencyP50?.toFixed(1) || '--'}</td>
+                <td>${result.latencyP99?.toFixed(1) || '--'}</td>
+                <td>${((result.errorRate || 0) * 100).toFixed(2)}%</td>
+                <td>${new Date(item.completedAt).toLocaleString('zh-CN')}</td>
+              </tr>
+            `;
+          }).join('');
+        } else {
+          tbody.innerHTML = '<tr><td colspan="8" style="text-align: center; padding: 2rem; color: var(--text-muted);">暂无压测结果</td></tr>';
+        }
+
+        updateChart(items);
+      } catch (error) {
+        console.error('Failed to load results:', error);
+      }
+    }
+
+    function updateChart(items) {
+      const ctx = document.getElementById('performance-chart').getContext('2d');
+      
+      if (performanceChart) performanceChart.destroy();
+      
+      const labels = items.map(item => new Date(item.completedAt).toLocaleDateString('zh-CN'));
+      const throughputData = items.map(item => item.result?.throughput || 0);
+      const latencyData = items.map(item => item.result?.latencyP99 || 0);
+      
+      performanceChart = new Chart(ctx, {
+        type: 'line',
+        data: {
+          labels: labels,
+          datasets: [
+            {
+              label: '吞吐量 (RPS)',
+              data: throughputData,
+              borderColor: '#3b82f6',
+              yAxisID: 'y'
+            },
+            {
+              label: 'P99 延迟 (ms)',
+              data: latencyData,
+              borderColor: '#f59e0b',
+              yAxisID: 'y1'
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: {
+            mode: 'index',
+            intersect: false,
+          },
+          scales: {
+            y: {
+              type: 'linear',
+              display: true,
+              position: 'left'
+            },
+            y1: {
+              type: 'linear',
+              display: true,
+              position: 'right',
+              grid: {
+                drawOnChartArea: false
+              }
+            }
+          }
+        }
+      });
+    }
+
+    loadResults();
+    setInterval(loadResults, 60000);
+  </script>
+</body>
+</html>

@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>训练模型管理 · TrainInfer</title>
+  <script src="/static/chart.umd.js"></script>
+  <style>
+    :root { --primary: #3b82f6; --bg: #0f172a; --surface: #1e293b; --text: #f1f5f9; --text-muted: #94a3b8; --border: #334155; --success: #10b981; --warning: #f59e0b; --danger: #ef4444; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); }
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 2rem; }
+    .brand { font-weight: 600; color: var(--primary); }
+    nav { display: flex; gap: 1.5rem; }
+    nav a { color: var(--text-muted); text-decoration: none; padding: 0.5rem 0; }
+    nav a:hover, nav a.active { color: var(--text); }
+    main { max-width: 1600px; margin: 0 auto; padding: 2rem; }
+    h1 { margin-bottom: 2rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; margin-bottom: 1.5rem; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; margin-bottom: 1.5rem; }
+    .stat { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1rem; }
+    .stat-label { color: var(--text-muted); font-size: 0.875rem; margin-bottom: 0.5rem; }
+    .stat-value { font-size: 1.5rem; font-weight: 600; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 0.75rem; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--text-muted); font-weight: 500; font-size: 0.875rem; }
+    .badge { display: inline-block; padding: 0.25rem 0.75rem; border-radius: 9999px; font-size: 0.75rem; font-weight: 500; }
+    .badge-success { background: rgba(16, 185, 129, 0.2); color: var(--success); }
+    .badge-warning { background: rgba(245, 158, 11, 0.2); color: var(--warning); }
+    .badge-info { background: rgba(59, 130, 246, 0.2); color: var(--primary); }
+    .btn { padding: 0.5rem 1rem; border-radius: 6px; border: none; cursor: pointer; font-size: 0.875rem; margin-right: 0.5rem; }
+    .btn-primary { background: var(--primary); color: white; }
+    .btn-success { background: var(--success); color: white; }
+    .btn-warning { background: var(--warning); color: white; }
+    .btn-sm { padding: 0.25rem 0.5rem; font-size: 0.75rem; }
+    .empty { text-align: center; padding: 3rem; color: var(--text-muted); }
+    .filter-group { display: flex; gap: 1rem; margin-bottom: 1.5rem; flex-wrap: wrap; }
+    .filter-item { display: flex; flex-direction: column; gap: 0.5rem; }
+    .filter-label { color: var(--text-muted); font-size: 0.875rem; }
+    .filter-select { padding: 0.5rem; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; color: var(--text); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">🚀 TrainInfer</span>
+    <nav>
+      <a href="/">工作台</a>
+      <a href="/training-jobs">训练任务</a>
+      <a href="/training-monitor">训练监控</a>
+      <a href="/training-log">训练日志</a>
+      <a href="/training-models" class="active">训练模型</a>
+    </nav>
+  </header>
+  
+  <main>
+    <h1>训练模型管理</h1>
+    
+    <div class="stats">
+      <div class="stat">
+        <div class="stat-label">总模型数</div>
+        <div class="stat-value" id="total-models">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">已部署</div>
+        <div class="stat-value" id="deployed-models" style="color: var(--success);">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">训练中</div>
+        <div class="stat-value" id="training-models" style="color: var(--warning);">-</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">待评估</div>
+        <div class="stat-value" id="pending-models" style="color: var(--primary);">-</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-bottom: 1rem;">筛选条件</h2>
+      <div class="filter-group">
+        <div class="filter-item">
+          <label class="filter-label">训练任务</label>
+          <select class="filter-select" id="filter-job" onchange="filterModels()">
+            <option value="">全部任务</option>
+            <option value="grpo-qwen3">GRPO-Qwen3</option>
+            <option value="grpo-llama3">GRPO-Llama3</option>
+            <option value="sft-custom">SFT-Custom</option>
+          </select>
+        </div>
+        <div class="filter-item">
+          <label class="filter-label">模型状态</label>
+          <select class="filter-select" id="filter-status" onchange="filterModels()">
+            <option value="">全部状态</option>
+            <option value="training">训练中</option>
+            <option value="evaluating">评估中</option>
+            <option value="ready">就绪</option>
+            <option value="deployed">已部署</option>
+          </select>
+        </div>
+        <div class="filter-item">
+          <label class="filter-label">基础模型</label>
+          <select class="filter-select" id="filter-base" onchange="filterModels()">
+            <option value="">全部模型</option>
+            <option value="qwen3-35b">Qwen3-35B-A3B-FP8</option>
+            <option value="llama-3-8b">Llama-3-8B-Instruct</option>
+            <option value="chatglm-6b">ChatGLM-6B</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-bottom: 1rem;">训练模型列表</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>模型名称</th>
+            <th>训练任务</th>
+            <th>基础模型</th>
+            <th>训练步数</th>
+            <th>状态</th>
+            <th>评估分数</th>
+            <th>创建时间</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="model-table">
+          <tr>
+            <td colspan="8" class="empty">加载中...</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-bottom: 1rem;">模型评估对比</h2>
+      <div id="evaluation-charts" class="grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); gap: 1.5rem;">
+        <div>
+          <h3 style="margin-bottom: 1rem;">训练前后准确率对比</h3>
+          <div style="position: relative; height: 300px;">
+            <canvas id="accuracy-chart"></canvas>
+          </div>
+        </div>
+        <div>
+          <h3 style="margin-bottom: 1rem;">模型性能指标</h3>
+          <div style="position: relative; height: 300px;">
+            <canvas id="performance-chart"></canvas>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    let accuracyChart, performanceChart;
+    
+    // 训练产出的模型列表来自 /api/training/jobs（真实训练记录）。
+    // 历史实现在这里硬编码了 5 个虚构模型和评估分数，已移除。
+    let trainingModels = [];
+
+    async function fetchModels() {
+      try {
+        const response = await fetch('/api/training/jobs');
+        const data = await response.json();
+        trainingModels = (data.training_jobs || []).map(function (job) {
+          return {
+            name: job.jobName,
+            job: job.jobName,
+            baseModel: job.baseModel || '—',
+            steps: job.totalSteps,
+            status: job.status,
+            evalScore: job.reward,
+            createdAt: job.startTime || '—',
+            baseAccuracy: null,
+            trainedAccuracy: null,
+            source: job.source
+          };
+        });
+        if (!trainingModels.length) {
+          document.getElementById('model-table').innerHTML =
+            '<tr><td colspan="8" class="empty">' +
+            (data.status === 'read_failed' ? '读取失败' : '未采集：还没有训练记录') +
+            '</td></tr>';
+        }
+      } catch (error) {
+        console.error('Failed to load training models:', error);
+        trainingModels = [];
+        document.getElementById('model-table').innerHTML =
+          '<tr><td colspan="8" class="empty">读取失败</td></tr>';
+      }
+    }
+
+    async function loadModels() {
+      await fetchModels();
+      updateStats();
+      filterModels();
+      updateCharts();
+    }
+    
+    function updateStats() {
+      const total = trainingModels.length;
+      const deployed = trainingModels.filter(m => m.status === 'deployed').length;
+      const training = trainingModels.filter(m => m.status === 'training').length;
+      const pending = trainingModels.filter(m => m.status === 'evaluating').length;
+      
+      document.getElementById('total-models').textContent = total;
+      document.getElementById('deployed-models').textContent = deployed;
+      document.getElementById('training-models').textContent = training;
+      document.getElementById('pending-models').textContent = pending;
+    }
+    
+    function filterModels() {
+      const jobFilter = document.getElementById('filter-job').value;
+      const statusFilter = document.getElementById('filter-status').value;
+      const baseFilter = document.getElementById('filter-base').value;
+      
+      const filtered = trainingModels.filter(model => {
+        if (jobFilter && model.job !== jobFilter) return false;
+        if (statusFilter && model.status !== statusFilter) return false;
+        if (baseFilter && model.baseModel !== baseFilter) return false;
+        return true;
+      });
+      
+      renderTable(filtered);
+    }
+    
+    function renderTable(models) {
+      const tbody = document.getElementById('model-table');
+      tbody.innerHTML = '';
+      
+      if (models.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="8" class="empty">没有找到匹配的模型</td></tr>';
+        return;
+      }
+      
+      models.forEach(model => {
+        const row = tbody.insertRow();
+        
+        let statusBadge = '';
+        if (model.status === 'training') {
+          statusBadge = '<span class="badge badge-warning">训练中</span>';
+        } else if (model.status === 'evaluating') {
+          statusBadge = '<span class="badge badge-info">评估中</span>';
+        } else if (model.status === 'ready') {
+          statusBadge = '<span class="badge badge-success">就绪</span>';
+        } else if (model.status === 'deployed') {
+          statusBadge = '<span class="badge badge-success">已部署</span>';
+        }
+        
+        const evalScore = model.evalScore ? model.evalScore.toFixed(2) : '-';
+        
+        row.innerHTML = `
+          <td><strong>${model.name}</strong></td>
+          <td>${model.job}</td>
+          <td>${model.baseModel}</td>
+          <td>${model.steps}</td>
+          <td>${statusBadge}</td>
+          <td>${evalScore}</td>
+          <td>${model.createdAt}</td>
+          <td>
+            <button class="btn btn-primary btn-sm" onclick="deployModel('${model.name}')">部署</button>
+            <button class="btn btn-warning btn-sm" onclick="evaluateModel('${model.name}')">评估</button>
+            <button class="btn btn-success btn-sm" onclick="viewDetails('${model.name}')">详情</button>
+          </td>
+        `;
+      });
+    }
+    
+    function updateCharts() {
+      // 准确率对比图表
+      const accCtx = document.getElementById('accuracy-chart').getContext('2d');
+      if (accuracyChart) accuracyChart.destroy();
+      
+      const evaluatedModels = trainingModels.filter(m => m.trainedAccuracy !== null);
+      if (!evaluatedModels.length) return;
+      const labels = evaluatedModels.map(m => m.name);
+      
+      accuracyChart = new Chart(accCtx, {
+        type: 'bar',
+        data: {
+          labels: labels,
+          datasets: [
+            {
+              label: '训练前准确率',
+              data: evaluatedModels.map(m => m.baseAccuracy * 100),
+              backgroundColor: 'rgba(148, 163, 184, 0.6)',
+              borderColor: 'rgb(148, 163, 184)',
+              borderWidth: 1
+            },
+            {
+              label: '训练后准确率',
+              data: evaluatedModels.map(m => m.trainedAccuracy * 100),
+              backgroundColor: 'rgba(16, 185, 129, 0.6)',
+              borderColor: 'rgb(16, 185, 129)',
+              borderWidth: 1
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: {
+            y: {
+              beginAtZero: true,
+              max: 100,
+              title: { display: true, text: '准确率 (%)' }
+            }
+          }
+        }
+      });
+      
+      // 性能指标图表
+      const perfCtx = document.getElementById('performance-chart').getContext('2d');
+      if (performanceChart) performanceChart.destroy();
+      
+      const readyModels = trainingModels.filter(m => m.evalScore !== null);
+      if (!readyModels.length) return;
+
+      performanceChart = new Chart(perfCtx, {
+        type: 'radar',
+        data: {
+          labels: ['准确率', '响应速度', '内存效率', '稳定性', '泛化能力'],
+          datasets: readyModels.map((model, idx) => ({
+            label: model.name,
+            // 只有 reward 是真实采集值；其余维度没有数据源，不生成随机数
+            data: [model.evalScore * 100, null, null, null, null],
+            backgroundColor: `hsla(${idx * 60}, 70%, 60%, 0.2)`,
+            borderColor: `hsl(${idx * 60}, 70%, 60%)`,
+            borderWidth: 2
+          }))
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: {
+            r: {
+              beginAtZero: true,
+              max: 100
+            }
+          }
+        }
+      });
+    }
+    
+    function deployModel(name) {
+      alert(`部署模型: ${name}\n\n将创建推理服务并加载此训练模型。`);
+    }
+    
+    function evaluateModel(name) {
+      alert(`评估模型: ${name}\n\n将在测试集上运行评估，计算准确率和其他指标。`);
+    }
+    
+    function viewDetails(name) {
+      const model = trainingModels.find(m => m.name === name);
+      if (!model) return;
+      
+      alert(`模型详情: ${name}\n\n` +
+            `训练任务: ${model.job}\n` +
+            `基础模型: ${model.baseModel}\n` +
+            `训练步数: ${model.steps}\n` +
+            `状态: ${model.status}\n` +
+            `评估分数: ${model.evalScore || '评估中'}\n` +
+            `创建时间: ${model.createdAt}`);
+    }
+    
+    // 页面加载时初始化
+    window.addEventListener('DOMContentLoaded', loadModels);
+  </script>
+</body>
+</html>

@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>成本分析 · TrainInfer</title>
+  <script src="/static/chart.umd.js"></script>
+  <script src="/static/datasource.js"></script>
+  <style>
+    :root { --primary: #3b82f6; --success: #10b981; --warning: #f59e0b; --danger: #ef4444; --bg: #0f172a; --surface: #1e293b; --text: #f1f5f9; --text-muted: #94a3b8; --border: #334155; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); }
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 2rem; }
+    .brand { font-weight: 600; color: var(--primary); }
+    nav { display: flex; gap: 1.5rem; }
+    nav a { color: var(--text-muted); text-decoration: none; padding: 0.5rem 0; }
+    nav a:hover, nav a.active { color: var(--text); border-bottom: 2px solid var(--primary); }
+    main { max-width: 1400px; margin: 0 auto; padding: 2rem; }
+    h1 { margin-bottom: 2rem; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1.5rem; margin-bottom: 2rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; }
+    .card-header { margin-bottom: 1rem; padding-bottom: 0.75rem; border-bottom: 1px solid var(--border); }
+    .stat-value { font-size: 2rem; font-weight: 700; color: var(--warning); margin: 0.5rem 0; }
+    .stat-label { font-size: 0.875rem; color: var(--text-muted); }
+    .chart-container { position: relative; height: 300px; margin-top: 1rem; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 0.75rem; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--text-muted); font-size: 0.875rem; text-transform: uppercase; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">🚀 TrainInfer</span>
+    <nav>
+      <a href="/">工作台</a>
+      <a href="/revenue-overview">收益概览</a>
+      <a href="/revenue-trend">收益趋势</a>
+      <a href="/revenue-cost" class="active">成本分析</a>
+    </nav>
+  </header>
+
+  <main>
+    <h1>算力成本分析</h1>
+
+    <div class="grid">
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">今日成本</h3>
+        </div>
+        <div class="stat-value" id="today-cost">¥0</div>
+        <div class="stat-label">GPU 卡时成本</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">本月成本</h3>
+        </div>
+        <div class="stat-value" id="month-cost">¥0</div>
+        <div class="stat-label">预计月度总成本</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">单位成本</h3>
+        </div>
+        <div class="stat-value" id="unit-cost">¥0</div>
+        <div class="stat-label">每卡时成本</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">成本效率</h3>
+        </div>
+        <div class="stat-value" id="cost-efficiency">--%</div>
+        <div class="stat-label">收益/成本比率</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h3 class="card-title">成本构成</h3>
+      </div>
+      <div class="chart-container">
+        <canvas id="cost-breakdown-chart"></canvas>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top: 1.5rem;">
+      <div class="card-header">
+        <h3 class="card-title">成本明细</h3>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>资源类型</th>
+            <th>使用量</th>
+            <th>单价</th>
+            <th>成本 (¥)</th>
+            <th>占比</th>
+          </tr>
+        </thead>
+        <tbody id="cost-details">
+          <tr><td colspan="5" style="text-align: center; padding: 2rem; color: var(--text-muted);">加载中...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </main>
+
+  <script>
+    let costChart;
+
+    function setStat(id, value, options) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      if (value === null || value === undefined || Number.isNaN(value)) {
+        el.textContent = '未采集';
+        return;
+      }
+      el.textContent = DataSource.metric(value, options || {});
+    }
+
+    async function loadCostData() {
+      const tbody = document.getElementById('cost-details');
+      try {
+        const response = await fetch('/api/revenue/data');
+        const result = await response.json();
+        DataSource.demoWatermark(document.body, result.hasDemoData);
+
+        const rows = (result.revenue_data || []).filter(function (r) {
+          return r.totalCost !== null && r.totalCost !== undefined;
+        });
+
+        if (!rows.length) {
+          ['today-cost', 'month-cost', 'unit-cost', 'cost-efficiency'].forEach(function (id) {
+            document.getElementById(id).textContent =
+              result.status === 'read_failed' ? '读取失败' : '未采集';
+          });
+          tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;padding:2rem;color:var(--text-muted);">未采集：没有成本记录</td></tr>';
+          if (costChart) { costChart.destroy(); costChart = null; }
+          return;
+        }
+
+        const today = rows[rows.length - 1];
+        const todayCost = today.totalCost;
+        // 月度成本按当月已记录天数求和，不做 "今日 × 30" 外推
+        const monthPrefix = today.date.slice(0, 7);
+        const monthRows = rows.filter(function (r) { return r.date.slice(0, 7) === monthPrefix; });
+        const monthCost = monthRows.reduce(function (sum, r) { return sum + r.totalCost; }, 0);
+        const gpuHours = today.gpuHours;
+        const unitCost = gpuHours ? todayCost / gpuHours : null;
+        // 成本效率需要真实收入；没有收入来源时不计算
+        const efficiency = today.totalRevenue ? (today.totalRevenue / todayCost) * 100 : null;
+
+        setStat('today-cost', Math.round(todayCost), { prefix: '¥' });
+        setStat('month-cost', Math.round(monthCost), { prefix: '¥' });
+        setStat('unit-cost', unitCost === null ? null : unitCost, { prefix: '¥', decimals: 2 });
+        setStat('cost-efficiency', efficiency === null ? null : efficiency, { decimals: 1, unit: '%' });
+
+        const breakdown = [
+          ['GPU 计算', gpuHours, unitCost, today.gpuCost],
+          ['存储费用', null, null, today.storageCost],
+          ['网络费用', null, null, today.networkCost]
+        ];
+        tbody.innerHTML = breakdown.map(function (row) {
+          const cost = row[3];
+          const share = cost !== null && cost !== undefined && todayCost > 0
+            ? (cost / todayCost * 100).toFixed(1) + '%'
+            : '—';
+          return '<tr>' +
+            '<td>' + row[0] + '</td>' +
+            '<td>' + (row[1] === null ? '—' : Math.round(row[1]) + ' 卡时') + '</td>' +
+            '<td>' + (row[2] === null ? '—' : '¥' + row[2].toFixed(2) + '/卡时') + '</td>' +
+            '<td>' + DataSource.metric(cost === null || cost === undefined ? null : Math.round(cost), { prefix: '¥' }) + '</td>' +
+            '<td>' + share + '</td>' +
+            '</tr>';
+        }).join('');
+
+        updateCostChart(today);
+      } catch (error) {
+        console.error('Failed to load cost data:', error);
+        ['today-cost', 'month-cost', 'unit-cost', 'cost-efficiency'].forEach(function (id) {
+          document.getElementById(id).textContent = '读取失败';
+        });
+        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;padding:2rem;color:var(--text-muted);">读取失败</td></tr>';
+      }
+    }
+
+    function updateCostChart(today) {
+      const ctx = document.getElementById('cost-breakdown-chart').getContext('2d');
+      if (costChart) costChart.destroy();
+
+      const parts = [
+        ['GPU 计算', today.gpuCost],
+        ['存储', today.storageCost],
+        ['网络', today.networkCost]
+      ].filter(function (p) { return p[1] !== null && p[1] !== undefined; });
+      if (!parts.length) return;
+
+      costChart = new Chart(ctx, {
+        type: 'pie',
+        data: {
+          labels: parts.map(function (p) { return p[0]; }),
+          datasets: [{
+            data: parts.map(function (p) { return p[1]; }),
+            backgroundColor: ['#f59e0b', '#3b82f6', '#8b5cf6']
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { position: 'right' } }
+        }
+      });
+    }
+
+    loadCostData();
+    setInterval(loadCostData, 300000);
+  </script>
+</body>
+</html>

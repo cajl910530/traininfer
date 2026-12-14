@@ -5,7 +5,7 @@ import json
 import urllib.request
 import urllib.error
 
-BASE_URL = "http://localhost:8081"
+BASE_URL = "http://127.0.0.1:8081"
 
 
 def test_verify_night_cycle():
@@ -22,7 +22,7 @@ def test_verify_night_cycle():
         data=json.dumps(data).encode(),
         headers={
             "Content-Type": "application/json",
-            "Origin": "http://localhost:8081",
+            "Origin": "http://127.0.0.1:8081",
         },
         method="POST",
     )
@@ -59,7 +59,7 @@ def test_generate_report():
         data=json.dumps(data).encode(),
         headers={
             "Content-Type": "application/json",
-            "Origin": "http://localhost:8081",
+            "Origin": "http://127.0.0.1:8081",
         },
         method="POST",
     )

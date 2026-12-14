@@ -5,6 +5,7 @@ Implements video workflow management as described in SOLUTION.md section 5.
 Manages video generation jobs with deadline-based admission control.
 """
 
+from _timeutil import utc_now  # noqa: E402
 import hashlib
 import json
 import os
@@ -260,7 +261,7 @@ class VideoWorkflowManager:
     def register_workflow(self, workflow_spec: WorkflowSpec) -> bool:
         """Register a workflow specification."""
         workflow_hash = workflow_spec.compute_hash()
-        now = datetime.utcnow().isoformat() + "Z"
+        now = utc_now().isoformat() + "Z"
 
         with sqlite3.connect(self.db_path) as conn:
             try:
@@ -335,7 +336,7 @@ class VideoWorkflowManager:
 
         # Generate job ID and idempotency key
         job_id = f"job-{uuid.uuid4().hex[:12]}"
-        submitted_at = datetime.utcnow().isoformat() + "Z"
+        submitted_at = utc_now().isoformat() + "Z"
 
         # Create temporary job for idempotency key calculation
         temp_job = VideoJob(
@@ -418,8 +419,8 @@ class VideoWorkflowManager:
         estimated_duration = workflow_spec.estimated_duration_seconds
 
         # Calculate if we can complete before deadline
-        # Normalize deadline to naive UTC (strip any tz info) to match datetime.utcnow()
-        now = datetime.utcnow()
+        # Normalize deadline to naive UTC (strip any tz info) to match utc_now()
+        now = utc_now()
         deadline_dt = datetime.fromisoformat(deadline.replace("Z", "+00:00"))
         if deadline_dt.tzinfo is not None:
             deadline_dt = deadline_dt.astimezone(timezone.utc).replace(tzinfo=None)
@@ -455,7 +456,7 @@ class VideoWorkflowManager:
     def _save_job(self, job: VideoJob):
         """Save job to database."""
         idempotency_key = job.compute_idempotency_key()
-        now = datetime.utcnow().isoformat() + "Z"
+        now = utc_now().isoformat() + "Z"
 
         with sqlite3.connect(self.db_path) as conn:
             conn.execute(
@@ -649,7 +650,7 @@ class VideoWorkflowManager:
                     SET status = ?, started_at = ?
                     WHERE job_id = ?
                     """,
-                    (status.value, datetime.utcnow().isoformat() + "Z", job_id),
+                    (status.value, utc_now().isoformat() + "Z", job_id),
                 )
             elif status in [JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED]:
                 conn.execute(
@@ -662,7 +663,7 @@ class VideoWorkflowManager:
                     """,
                     (
                         status.value,
-                        datetime.utcnow().isoformat() + "Z",
+                        utc_now().isoformat() + "Z",
                         output_ref,
                         output_hash,
                         quality_score,
@@ -684,7 +685,7 @@ class VideoWorkflowManager:
     def _log_admission_decision(self, job_id: str, decision: AdmissionDecision):
         """Log admission decision."""
         decision_id = f"decision-{uuid.uuid4().hex[:12]}"
-        now = datetime.utcnow().isoformat() + "Z"
+        now = utc_now().isoformat() + "Z"
 
         # Update job_id in decision
         decision.job_id = job_id

@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>设备兼容性 · TrainInfer</title>
+  <style>
+    :root { --primary: #3b82f6; --success: #10b981; --warning: #f59e0b; --danger: #ef4444; --bg: #0f172a; --surface: #1e293b; --text: #f1f5f9; --text-muted: #94a3b8; --border: #334155; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); }
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 2rem; }
+    .brand { font-weight: 600; color: var(--primary); }
+    nav { display: flex; gap: 1.5rem; }
+    nav a { color: var(--text-muted); text-decoration: none; padding: 0.5rem 0; }
+    nav a:hover, nav a.active { color: var(--text); border-bottom: 2px solid var(--primary); }
+    main { max-width: 1400px; margin: 0 auto; padding: 2rem; }
+    h1 { margin-bottom: 2rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; margin-bottom: 1.5rem; }
+    .card-header { margin-bottom: 1rem; padding-bottom: 0.75rem; border-bottom: 1px solid var(--border); }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 0.75rem; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--text-muted); font-size: 0.875rem; text-transform: uppercase; }
+    .badge { display: inline-block; padding: 0.25rem 0.75rem; border-radius: 12px; font-size: 0.75rem; font-weight: 600; }
+    .badge-success { background: rgba(16,185,129,0.2); color: var(--success); }
+    .badge-warning { background: rgba(245,158,11,0.2); color: var(--warning); }
+    .badge-danger { background: rgba(239,68,68,0.2); color: var(--danger); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">🚀 TrainInfer</span>
+    <nav>
+      <a href="/">工作台</a>
+      <a href="/devices-nodes">节点与设备</a>
+      <a href="/gpu-topology">GPU 拓扑</a>
+      <a href="/device-compatibility" class="active">设备兼容性</a>
+    </nav>
+  </header>
+
+  <main>
+    <h1>设备兼容性矩阵</h1>
+
+    <div class="card">
+      <div class="card-header">
+        <h3 class="card-title">模型与设备兼容性</h3>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>模型</th>
+            <th>NVIDIA</th>
+            <th>昇腾 910B</th>
+            <th>海光 DCU</th>
+            <th>备注</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Qwen3-8B</strong></td>
+            <td><span class="badge badge-success">✓ 支持</span></td>
+            <td><span class="badge badge-warning">⚠ 待验证</span></td>
+            <td><span class="badge badge-warning">⚠ 待验证</span></td>
+            <td style="color: var(--text-muted);">NVIDIA 已验证，其他设备待测试</td>
+          </tr>
+          <tr>
+            <td><strong>Qwen3-35B-A3B</strong></td>
+            <td><span class="badge badge-success">✓ 支持</span></td>
+            <td><span class="badge badge-danger">✗ 不支持</span></td>
+            <td><span class="badge badge-danger">✗ 不支持</span></td>
+            <td style="color: var(--text-muted);">需要 96GB 显存，仅 NVIDIA 支持</td>
+          </tr>
+          <tr>
+            <td><strong>Wan2.2 (视频生成)</strong></td>
+            <td><span class="badge badge-success">✓ 支持</span></td>
+            <td><span class="badge badge-warning">⚠ 待验证</span></td>
+            <td><span class="badge badge-danger">✗ 不支持</span></td>
+            <td style="color: var(--text-muted);">需要 ComfyUI 支持</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h3 class="card-title">推理引擎兼容性</h3>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>推理引擎</th>
+            <th>NVIDIA</th>
+            <th>昇腾 910B</th>
+            <th>海光 DCU</th>
+            <th>版本要求</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>vLLM</strong></td>
+            <td><span class="badge badge-success">✓ 支持</span></td>
+            <td><span class="badge badge-warning">⚠ 待验证</span></td>
+            <td><span class="badge badge-danger">✗ 不支持</span></td>
+            <td style="color: var(--text-muted);">v0.4.0+</td>
+          </tr>
+          <tr>
+            <td><strong>vLLM-Ascend</strong></td>
+            <td><span class="badge badge-danger">✗ 不支持</span></td>
+            <td><span class="badge badge-success">✓ 支持</span></td>
+            <td><span class="badge badge-danger">✗ 不支持</span></td>
+            <td style="color: var(--text-muted);">v0.4.0+ (CANN 适配)</td>
+          </tr>
+          <tr>
+            <td><strong>MindIE</strong></td>
+            <td><span class="badge badge-danger">✗ 不支持</span></td>
+            <td><span class="badge badge-warning">⚠ 待验证</span></td>
+            <td><span class="badge badge-danger">✗ 不支持</span></td>
+            <td style="color: var(--text-muted);">待测试</td>
+          </tr>
+          <tr>
+            <td><strong>ComfyUI</strong></td>
+            <td><span class="badge badge-success">✓ 支持</span></td>
+            <td><span class="badge badge-warning">⚠ 待验证</span></td>
+            <td><span class="badge badge-danger">✗ 不支持</span></td>
+            <td style="color: var(--text-muted);">最新稳定版</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h3 class="card-title">环境要求</h3>
+      </div>
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1.5rem;">
+        <div>
+          <h4 style="margin-bottom: 1rem; color: var(--primary);">NVIDIA</h4>
+          <ul style="list-style: none; color: var(--text-muted);">
+            <li>• CUDA 12.0+</li>
+            <li>• Driver 535+</li>
+            <li>• PyTorch 2.0+</li>
+            <li>• vLLM 0.4.0+</li>
+          </ul>
+        </div>
+        <div>
+          <h4 style="margin-bottom: 1rem; color: var(--primary);">昇腾 910B</h4>
+          <ul style="list-style: none; color: var(--text-muted);">
+            <li>• CANN 7.0+</li>
+            <li>• Driver 23.0+</li>
+            <li>• torch-npu 适配版</li>
+            <li>• vLLM-Ascend 0.4.0+</li>
+          </ul>
+        </div>
+        <div>
+          <h4 style="margin-bottom: 1rem; color: var(--primary);">海光 DCU</h4>
+          <ul style="list-style: none; color: var(--text-muted);">
+            <li>• DTK 23.04+</li>
+            <li>• 适配的推理引擎</li>
+            <li>• 待验证</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    // 静态页面，暂无需加载数据
+    console.log('Device compatibility page loaded');
+  </script>
+</body>
+</html>

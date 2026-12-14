@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>交接记录 · TrainInfer</title>
+  <style>
+    :root { --primary: #3b82f6; --success: #10b981; --warning: #f59e0b; --danger: #ef4444; --bg: #0f172a; --surface: #1e293b; --text: #f1f5f9; --text-muted: #94a3b8; --border: #334155; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); }
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 2rem; }
+    .brand { font-weight: 600; color: var(--primary); }
+    nav { display: flex; gap: 1.5rem; }
+    nav a { color: var(--text-muted); text-decoration: none; padding: 0.5rem 0; }
+    nav a:hover, nav a.active { color: var(--text); border-bottom: 2px solid var(--primary); }
+    main { max-width: 1400px; margin: 0 auto; padding: 2rem; }
+    h1 { margin-bottom: 0.5rem; }
+    .subtitle { color: var(--text-muted); margin-bottom: 2rem; font-size: 0.9rem; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 1.5rem; margin-bottom: 2rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; }
+    .card-header { margin-bottom: 1rem; padding-bottom: 0.75rem; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+    .stat-value { font-size: 2rem; font-weight: 700; color: var(--primary); }
+    .stat-label { font-size: 0.875rem; color: var(--text-muted); margin-top: 0.5rem; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 0.75rem; text-align: left; border-bottom: 1px solid var(--border); font-size: 0.9rem; }
+    th { color: var(--text-muted); font-size: 0.8rem; text-transform: uppercase; }
+    .badge { display: inline-block; padding: 0.25rem 0.75rem; border-radius: 12px; font-size: 0.75rem; font-weight: 600; }
+    .badge-success { background: rgba(16,185,129,0.2); color: var(--success); }
+    .badge-warning { background: rgba(245,158,11,0.2); color: var(--warning); }
+    .badge-danger { background: rgba(239,68,68,0.2); color: var(--danger); }
+    .badge-muted { background: rgba(148,163,184,0.2); color: var(--text-muted); }
+    .btn { border: 1px solid var(--border); background: transparent; color: var(--text); padding: 0.35rem 0.8rem; border-radius: 6px; cursor: pointer; font-size: 0.8rem; }
+    .btn:hover { border-color: var(--primary); color: var(--primary); }
+    .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .timeline { position: relative; padding: 1rem 0; }
+    .timeline-item { position: relative; padding-left: 2.5rem; margin-bottom: 1.25rem; }
+    .timeline-dot { position: absolute; left: 0; top: 0.35rem; width: 12px; height: 12px; border-radius: 50%; background: var(--primary); }
+    .timeline-dot.failed { background: var(--danger); }
+    .timeline-dot.blocked { background: var(--warning); }
+    .timeline-time { font-size: 0.8rem; color: var(--text-muted); margin-bottom: 0.25rem; }
+    .timeline-content { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 0.85rem 1rem; }
+    pre.evidence { margin-top: 0.5rem; font-size: 0.75rem; color: var(--text-muted); white-space: pre-wrap; word-break: break-all; }
+    .empty { color: var(--text-muted); text-align: center; padding: 2rem; }
+    .error { color: var(--danger); text-align: center; padding: 2rem; }
+    .meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0.75rem; margin-bottom: 1rem; font-size: 0.85rem; }
+    .meta div span { color: var(--text-muted); display: block; font-size: 0.75rem; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">🚀 TrainInfer</span>
+    <nav>
+      <a href="/">工作台</a>
+      <a href="/tidal-policies">潮汐策略</a>
+      <a href="/tidal-scheduler">调度时间轴</a>
+      <a href="/tidal-handoff" class="active">交接记录</a>
+    </nav>
+  </header>
+
+  <main>
+    <h1>资源交接记录</h1>
+    <p class="subtitle">数据来源：HandoffExecutor 事件表（append-only）。每条记录都带真实阶段耗时与观测证据；没有记录就是没有发生交接。</p>
+
+    <div class="grid">
+      <div class="card">
+        <div class="card-header"><h3 class="card-title">今日交接</h3></div>
+        <div class="stat-value" id="today-handoffs">--</div>
+        <div class="stat-label" id="today-detail">成功 / 失败</div>
+      </div>
+      <div class="card">
+        <div class="card-header"><h3 class="card-title">最近一次耗时</h3></div>
+        <div class="stat-value" id="last-duration">--</div>
+        <div class="stat-label">秒（按事件累计）</div>
+      </div>
+      <div class="card">
+        <div class="card-header"><h3 class="card-title">成功率</h3></div>
+        <div class="stat-value" id="success-rate">--</div>
+        <div class="stat-label" id="success-detail">已结束操作</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h3 class="card-title">交接历史</h3>
+        <button class="btn" onclick="loadHandoffs()">刷新</button>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>开始时间</th>
+            <th>调度日</th>
+            <th>源 → 目标</th>
+            <th>阶段</th>
+            <th>结果</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="handoffs-tbody">
+          <tr><td colspan="6" class="empty">加载中...</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card" style="margin-top: 1.5rem;">
+      <div class="card-header">
+        <h3 class="card-title">交接详情</h3>
+        <button class="btn" id="run-btn" onclick="runOperation()" disabled>触发执行</button>
+      </div>
+      <div id="handoff-details">
+        <p class="empty">选择一条交接记录查看阶段、耗时与证据</p>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    const TERMINAL = ['SUCCEEDED', 'FAILED', 'ROLLED_BACK', 'CANCELLED'];
+    let currentOperationId = null;
+
+    function phaseBadge(phase) {
+      if (phase === 'SUCCEEDED') return '<span class="badge badge-success">SUCCEEDED</span>';
+      if (phase === 'FAILED' || phase === 'ROLLED_BACK') return `<span class="badge badge-danger">${phase}</span>`;
+      if (phase === 'BLOCKED') return '<span class="badge badge-warning">BLOCKED</span>';
+      if (TERMINAL.includes(phase)) return `<span class="badge badge-muted">${phase}</span>`;
+      return `<span class="badge badge-muted">${phase || '--'}</span>`;
+    }
+
+    function fmtTime(value) {
+      if (!value) return '--';
+      const date = new Date(value);
+      return isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN');
+    }
+
+    function fmtDuration(ms) {
+      if (ms === null || ms === undefined) return '--';
+      return `${(ms / 1000).toFixed(1)}s`;
+    }
+
+    async function loadHandoffs() {
+      const tbody = document.getElementById('handoffs-tbody');
+      try {
+        const response = await fetch('/api/v2/handoffs');
+        const data = await response.json();
+        const operations = data.operations || [];
+
+        if (!operations.length) {
+          tbody.innerHTML = '<tr><td colspan="6" class="empty">没有交接记录（尚未发生交接，或执行器未启用）</td></tr>';
+          document.getElementById('today-handoffs').textContent = '0';
+          document.getElementById('today-detail').textContent = '成功 0 / 失败 0';
+          document.getElementById('success-rate').textContent = '--';
+          document.getElementById('last-duration').textContent = '--';
+          return;
+        }
+
+        const today = new Date().toISOString().slice(0, 10);
+        const todayOps = operations.filter(op => (op.night || '').slice(0, 10) === today);
+        const succeeded = todayOps.filter(op => op.phase === 'SUCCEEDED').length;
+        const failed = todayOps.filter(op => op.phase === 'FAILED' || op.phase === 'ROLLED_BACK').length;
+        document.getElementById('today-handoffs').textContent = todayOps.length;
+        document.getElementById('today-detail').textContent = `成功 ${succeeded} / 失败 ${failed}`;
+
+        const finished = operations.filter(op => TERMINAL.includes(op.phase));
+        if (finished.length) {
+          const rate = Math.round(finished.filter(op => op.phase === 'SUCCEEDED').length / finished.length * 100);
+          document.getElementById('success-rate').textContent = `${rate}%`;
+          document.getElementById('success-detail').textContent = `已结束 ${finished.length} 次`;
+        } else {
+          document.getElementById('success-rate').textContent = '--';
+          document.getElementById('success-detail').textContent = '尚无已结束操作';
+        }
+
+        tbody.innerHTML = operations.map(op => `
+          <tr>
+            <td>${fmtTime(op.startedAt)}</td>
+            <td>${op.night || '--'}</td>
+            <td>${op.sourceUid || '--'} → ${op.targetUid || '--'}</td>
+            <td>${phaseBadge(op.phase)}</td>
+            <td>${op.outcome || '--'}</td>
+            <td><button class="btn" onclick="showDetails('${op.operationId}')">详情</button></td>
+          </tr>
+        `).join('');
+      } catch (error) {
+        tbody.innerHTML = '<tr><td colspan="6" class="error">读取交接记录失败：' + error.message + '</td></tr>';
+      }
+    }
+
+    async function showDetails(operationId) {
+      currentOperationId = operationId;
+      const container = document.getElementById('handoff-details');
+      container.innerHTML = '<p class="empty">加载中...</p>';
+      try {
+        const response = await fetch(`/api/v2/handoffs/${operationId}`);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const detail = await response.json();
+        const events = detail.events || [];
+
+        const totalMs = events.reduce((sum, e) => sum + (e.durationMs || 0), 0);
+        document.getElementById('last-duration').textContent = events.length ? (totalMs / 1000).toFixed(1) : '--';
+
+        const runnable = ['PREFLIGHT', 'BLOCKED'].includes(detail.phase);
+        const runBtn = document.getElementById('run-btn');
+        runBtn.disabled = !runnable;
+
+        const meta = `
+          <div class="meta">
+            <div><span>操作 ID</span>${detail.operationId}</div>
+            <div><span>资源池</span>${detail.poolId || '--'}</div>
+            <div><span>源 → 目标</span>${detail.sourceUid || '--'} → ${detail.targetUid || '--'}</div>
+            <div><span>当前阶段</span>${phaseBadge(detail.phase)}</div>
+            <div><span>开始 / 结束</span>${fmtTime(detail.startedAt)} / ${fmtTime(detail.finishedAt)}</div>
+            <div><span>截止时间</span>${fmtTime(detail.deadline)}</div>
+            <div><span>结果</span>${detail.outcome || '--'}</div>
+            <div><span>最近错误</span>${detail.lastError || '无'}</div>
+          </div>
+        `;
+
+        const timeline = events.length ? events.map(event => {
+          const dotClass = event.phase === 'FAILED' || event.phase === 'ROLLED_BACK' ? 'failed'
+            : (event.phase === 'BLOCKED' ? 'blocked' : '');
+          return `
+            <div class="timeline-item">
+              <div class="timeline-dot ${dotClass}"></div>
+              <div class="timeline-time">#${event.seq} · ${fmtTime(event.at)} · 耗时 ${fmtDuration(event.durationMs)}</div>
+              <div class="timeline-content">
+                <strong>${event.phase}</strong>
+                ${event.outcome ? `<span class="badge badge-muted" style="margin-left:0.5rem">${event.outcome}</span>` : ''}
+                <pre class="evidence">${JSON.stringify(event.evidence || {}, null, 2)}</pre>
+              </div>
+            </div>
+          `;
+        }).join('') : '<p class="empty">该操作还没有事件（意图已受理，尚未开始执行）</p>';
+
+        container.innerHTML = meta + `<div class="timeline">${timeline}</div>`;
+      } catch (error) {
+        container.innerHTML = '<p class="error">读取详情失败：' + error.message + '</p>';
+      }
+    }
+
+    async function runOperation() {
+      if (!currentOperationId) return;
+      const btn = document.getElementById('run-btn');
+      btn.disabled = true;
+      try {
+        const response = await fetch(`/api/v2/handoffs/${currentOperationId}/run`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+        });
+        const result = await response.json();
+        if (!response.ok) {
+          alert(`触发失败：${(result.error && result.error.message) || response.status}`);
+        }
+      } catch (error) {
+        alert('触发失败：' + error.message);
+      } finally {
+        await showDetails(currentOperationId);
+      }
+    }
+
+    loadHandoffs();
+  </script>
+</body>
+</html>

@@ -109,6 +109,18 @@ Session.vim
 .zcode/
 .codex/
 .cursor/
+.workbuddy/
+
+# ---------------------------------------------------------------------------
+# SQLite sidecar files and local DB snapshots
+#
+# ``*.db`` alone did not cover the ``-shm``/``-wal`` sidecars or the ad-hoc
+# ``*.db.bak-YYYYMMDD`` dumps taken before a migration, so runtime state kept
+# showing up as untracked and could be committed by accident.
+# ---------------------------------------------------------------------------
+*.db-shm
+*.db-wal
+*.db.bak*
 
 # ---------------------------------------------------------------------------
 # Ad-hoc debugging dumps (Kubernetes patch/replace payloads)

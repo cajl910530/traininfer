@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>节点与设备 · TrainInfer</title>
+  
+  <style>
+    :root { --primary: #3b82f6; --bg: #0f172a; --surface: #1e293b; --text: #f1f5f9; --text-muted: #94a3b8; --border: #334155; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); }
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 2rem; }
+    .brand { font-weight: 600; color: var(--primary); }
+    nav { display: flex; gap: 1.5rem; }
+    nav a { color: var(--text-muted); text-decoration: none; padding: 0.5rem 0; }
+    nav a:hover { color: var(--text); }
+    main { max-width: 1400px; margin: 0 auto; padding: 2rem; }
+    h1 { margin-bottom: 2rem; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1.5rem; margin-bottom: 2rem; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.5rem; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 0.75rem; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--text-muted); font-size: 0.875rem; text-transform: uppercase; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">🚀 TrainInfer</span>
+    <nav>
+      <a href="/">工作台</a>
+      <a href="/models">模型</a>
+      <a href="/cluster">集群</a>
+    </nav>
+  </header>
+  <main>
+    <h1>节点与设备管理</h1>
+    <div class="card">
+      <h3 style="margin-bottom: 1rem;">集群节点</h3>
+      <table>
+        <thead><tr><th>节点</th><th>状态</th><th>GPU</th><th>CPU</th><th>内存</th></tr></thead>
+        <tbody id="nodes-tbody"><tr><td colspan="5">加载中...</td></tr></tbody>
+      </table>
+    </div>
+  </main>
+  <script>
+    const esc = t => String(t ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+    const gib = b => (typeof b === 'number' ? (b / 1024 ** 3).toFixed(1) + ' GB' : '未知');
+
+    fetch('/api/v2/cluster/nodes').then(r => {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    }).then(data => {
+      const rows = (data.nodes || []).map(n => `
+        <tr>
+          <td>${esc(n.name)}</td>
+          <td>${n.ready === true ? '在线' : n.ready === false ? '未就绪' : '未知'}</td>
+          <td>${n.gpuCount ?? '未知'}</td>
+          <td>${n.cpuCores ?? '未知'}</td>
+          <td>${gib(n.memory)}</td>
+        </tr>`).join('');
+      document.getElementById('nodes-tbody').innerHTML =
+        rows || '<tr><td colspan="5">暂无节点数据</td></tr>';
+    }).catch(err => {
+      document.getElementById('nodes-tbody').innerHTML =
+        '<tr><td colspan="5">读取失败：' + esc(err.message) + '</td></tr>';
+    });
+  </script>
+</body>
+</html>

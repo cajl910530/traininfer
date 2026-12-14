@@ -1,0 +1,89 @@
+# 业务侧指标采集器（CronJob）
+#
+# 作用：把"请求量 / TTFT / TPOT / 错误率 / 收入"从真实指标端点取回来，
+# 而不是继续用假设值。没有这一层，日报里的收入和 SLA 永远是 null。
+#
+# 数据源（NVIDIA 技术栈，一个命令覆盖三路）：
+#   vllm    -> 文本推理 /metrics（OpenAI 兼容端点，Prometheus 文本格式）
+#   comfyui -> 视频生成 /history（成功任务数）
+#   dcgm    -> NVIDIA DCGM exporter /metrics（GPU 交叉校验，不替代本地采样器）
+#
+# 单价必须显式给：--price-table 指向 ConfigMap 里的 model -> 单价 映射。
+# 没有单价时，请求量照常记录，收入保持 null —— 这是刻意的。
+#
+# 部署前请把占位地址换成你的实际端点：
+#   TRAININFER_BUSINESS_TARGETS={"vllm":"http://<text-svc>:8000", ...}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: traininfer-business-targets
+  namespace: default
+data:
+  targets.json: |
+    {
+      "vllm": "http://192.168.110.186:11434",
+      "comfyui": "http://sdmai-wan22:8188",
+      "dcgm": "http://nvidia-dcgm-exporter:9400"
+    }
+  prices.json: |
+    {
+      "qwen3-coder:30b": 0.02
+    }
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: traininfer-business-sampler
+  namespace: default
+spec:
+  schedule: "*/5 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: sampler
+              image: python:3.12-slim
+              command: ["/bin/sh", "-c"]
+              args:
+                - >
+                  python3 /app/scripts/collect/business_sampler.py
+                  --provider nvidia
+                  --endpoint "$(cat /config/targets.json)"
+                  --model qwen3-coder:30b
+                  --price-table /config/prices.json
+                  --data-dir /data
+                  --once
+              volumeMounts:
+                - name: repo
+                  mountPath: /app
+                  readOnly: true
+                - name: config
+                  mountPath: /config
+                  readOnly: true
+                - name: data
+                  mountPath: /data
+              resources:
+                requests:
+                  cpu: 20m
+                  memory: 64Mi
+                limits:
+                  cpu: 200m
+                  memory: 128Mi
+          volumes:
+            - name: repo
+              hostPath:
+                path: /opt/traininfer
+                type: Directory
+            - name: config
+              configMap:
+                name: traininfer-business-targets
+            - name: data
+              hostPath:
+                path: /var/lib/traininfer/data
+                type: DirectoryOrCreate

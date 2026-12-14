@@ -9,7 +9,7 @@ import sqlite3
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 
 class HistoricalReplay:
@@ -358,6 +358,204 @@ class HistoricalReplay:
             "byType": by_type,
             "recentDivergences": recent,
         }
+
+    # ------------------------------------------------------------------
+    # P4-6: real simulation on top of replay_engine
+    # ------------------------------------------------------------------
+    def _load_events(self, session_id: str) -> List[Dict]:
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            cursor = conn.execute(
+                "SELECT event_data FROM replay_events WHERE session_id = ? ORDER BY created_at",
+                (session_id,),
+            )
+            payloads = []
+            for row in cursor.fetchall():
+                try:
+                    payloads.append(json.loads(row["event_data"]))
+                except (TypeError, ValueError):
+                    continue
+            return payloads
+
+    @staticmethod
+    def _extract_inputs(events: List[Dict]) -> Tuple[List[Dict], List[float], List[str]]:
+        """Pull video arrivals and per-minute text demand out of imported events.
+
+        Returns ``(jobs, text_demand, missing)``. Anything absent is reported in
+        ``missing`` — the simulator is never fed invented traffic.
+        """
+        jobs: List[Dict] = []
+        demand_by_minute: Dict[int, float] = {}
+        missing: List[str] = []
+
+        for index, event in enumerate(events):
+            etype = str(event.get("eventType") or event.get("type") or "").lower()
+            if etype in {"video_job", "video_task", "video.task", "video_arrival"}:
+                arrival = event.get("arrivalSeconds", event.get("arrival_seconds"))
+                duration = event.get("durationSeconds", event.get("duration_seconds"))
+                if arrival is None or duration is None:
+                    missing.append(f"video_job[{index}]")
+                    continue
+                jobs.append(
+                    {
+                        "jobId": str(event.get("jobId") or event.get("id") or f"job-{index}"),
+                        "arrivalSeconds": float(arrival),
+                        "durationSeconds": float(duration),
+                    }
+                )
+            elif etype in {"text_demand", "text_demand_sample", "text.load"}:
+                minute = event.get("minute")
+                value = event.get("demand", event.get("utilization"))
+                if minute is None or value is None:
+                    missing.append(f"text_demand[{index}]")
+                    continue
+                demand_by_minute[int(minute)] = max(0.0, min(1.0, float(value)))
+
+        text_demand: List[float] = []
+        if demand_by_minute:
+            last_minute = max(demand_by_minute)
+            text_demand = [demand_by_minute.get(m, 0.0) for m in range(last_minute + 1)]
+        else:
+            missing.append("text_demand")
+
+        return jobs, text_demand, missing
+
+    def simulate_session(
+        self,
+        session_id: str,
+        switch_cost_seconds: Optional[float] = None,
+        card_hour_rate: Optional[float] = None,
+        policies: Optional[Dict[str, str]] = None,
+    ) -> Dict:
+        """Run the real replay engine over this session's imported events.
+
+        ``switch_cost_seconds`` must be a measured value (handoff P99); when it
+        is missing the simulation refuses to run instead of assuming a cost.
+        """
+        import replay_engine
+
+        session = self.get_session(session_id)
+        if session is None:
+            raise ValueError(f"replay session {session_id} not found")
+
+        events = self._load_events(session_id)
+        jobs, text_demand, missing = self._extract_inputs(events)
+
+        if switch_cost_seconds is None:
+            config_payload = session.get("config") or {}
+            switch_cost_seconds = config_payload.get("switchCostSeconds")
+        if switch_cost_seconds is None:
+            missing.append("switch_cost_seconds")
+        card_hour_rate = card_hour_rate if card_hour_rate is not None else (
+            (session.get("config") or {}).get("cardHourRate")
+        )
+
+        if missing:
+            return {
+                "sessionId": session_id,
+                "status": "insufficient_events",
+                "missing": sorted(set(missing)),
+                "jobCount": len(jobs),
+                "textDemandSamples": len(text_demand),
+                "note": "回放引擎不做任何假设补全：缺少输入或实测切换成本时拒绝出结论",
+            }
+
+        config = replay_engine.ReplayConfig(
+            switch_cost_seconds=float(switch_cost_seconds),
+            card_hour_rate=card_hour_rate,
+        )
+        video_jobs = [
+            replay_engine.VideoJob(
+                job_id=job["jobId"],
+                arrival_seconds=job["arrivalSeconds"],
+                duration_seconds=job["durationSeconds"],
+            )
+            for job in jobs
+        ]
+
+        policy_map: Dict[str, Any] = {}
+        specs = policies or {
+            "fixed_window_07_22": "fixed",
+            "threshold_0.30_0.75": "threshold",
+        }
+        for name, kind in specs.items():
+            if kind == "fixed":
+                policy_map[name] = replay_engine.fixed_window_policy(
+                    text_hours=list(range(7, 22)), video_hours=[22, 23, 0, 1, 2, 3, 4, 5, 6]
+                )
+            elif kind == "threshold":
+                policy_map[name] = replay_engine.threshold_policy(0.30, 0.75, text_demand)
+            else:
+                raise ValueError(f"unknown policy kind {kind!r}")
+
+        if len(policy_map) < 2:
+            raise ValueError("至少需要两个策略才有对比意义")
+
+        outcome = replay_engine.compare_policies(
+            video_jobs, text_demand, policy_map, config
+        )
+        now = datetime.now(timezone.utc).isoformat()
+        simulation_id = f"sim-{session_id}-{int(time.time() * 1000)}"
+
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS replay_simulations (
+                    simulation_id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    result_json TEXT NOT NULL,
+                    generated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO replay_simulations VALUES (?, ?, ?, ?)",
+                (simulation_id, session_id, json.dumps(outcome), now),
+            )
+
+        return {
+            "sessionId": session_id,
+            "simulationId": simulation_id,
+            "status": outcome["status"],
+            "generatedAt": now,
+            "input": {
+                "jobCount": len(video_jobs),
+                "textDemandSamples": len(text_demand),
+                "switchCostSeconds": float(switch_cost_seconds),
+                "cardHourRate": card_hour_rate,
+            },
+            **{
+                key: outcome[key]
+                for key in (
+                    "results",
+                    "best",
+                    "baseline",
+                    "rejected",
+                    "comparison",
+                    "config",
+                )
+                if key in outcome
+            },
+        }
+
+    def get_simulation(self, session_id: str) -> Optional[Dict]:
+        """Latest stored simulation for a session."""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            try:
+                cursor = conn.execute(
+                    """
+                    SELECT result_json, generated_at FROM replay_simulations
+                    WHERE session_id = ? ORDER BY generated_at DESC LIMIT 1
+                    """,
+                    (session_id,),
+                )
+            except sqlite3.Error:
+                return None
+            row = cursor.fetchone()
+            if not row:
+                return None
+            return {"generatedAt": row["generated_at"], **json.loads(row["result_json"])}
 
     def complete_replay(self, session_id: str) -> Dict:
         """Complete a replay session."""

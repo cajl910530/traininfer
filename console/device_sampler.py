@@ -5,6 +5,7 @@ Implements device sampling and card-hour calculation as described in SOLUTION.md
 Collects device telemetry and calculates utilization metrics for cost analysis.
 """
 
+from _timeutil import utc_now  # noqa: E402
 import hashlib
 import json
 import os
@@ -210,7 +211,7 @@ class DeviceSampler:
         memory_total_bytes: Optional[int] = None,
     ) -> bool:
         """Register a device for sampling."""
-        now = datetime.utcnow().isoformat() + "Z"
+        now = utc_now().isoformat() + "Z"
 
         with sqlite3.connect(self.db_path) as conn:
             conn.execute(
@@ -228,7 +229,7 @@ class DeviceSampler:
     def record_sample(self, sample: DeviceSample) -> bool:
         """Record a device sample."""
         sample_hash = sample.compute_hash()
-        now = datetime.utcnow().isoformat() + "Z"
+        now = utc_now().isoformat() + "Z"
 
         with sqlite3.connect(self.db_path) as conn:
             try:
@@ -422,7 +423,7 @@ class DeviceSampler:
 
     def _save_intervals(self, device_uuid: str, intervals: List[TimeInterval]):
         """Save time intervals to database."""
-        now = datetime.utcnow().isoformat() + "Z"
+        now = utc_now().isoformat() + "Z"
 
         with sqlite3.connect(self.db_path) as conn:
             for interval in intervals:
@@ -544,8 +545,8 @@ class DeviceSampler:
     def check_device_health(self, device_uuid: str) -> Dict[str, Any]:
         """Check device health based on recent samples."""
         # Get recent samples (last 5 minutes)
-        end_time = datetime.utcnow().isoformat() + "Z"
-        start_time = (datetime.utcnow() - timedelta(minutes=5)).isoformat() + "Z"
+        end_time = utc_now().isoformat() + "Z"
+        start_time = (utc_now() - timedelta(minutes=5)).isoformat() + "Z"
 
         samples = self.get_samples(device_uuid, start_time, end_time, limit=100)
 
@@ -560,7 +561,7 @@ class DeviceSampler:
         # Check for staleness
         latest_sample = max(samples, key=lambda s: s.sample_at)
         latest_time = datetime.fromisoformat(latest_sample.sample_at.replace("Z", "+00:00"))
-        current_time = datetime.utcnow().replace(tzinfo=latest_time.tzinfo)
+        current_time = utc_now().replace(tzinfo=latest_time.tzinfo)
         time_since_last = (current_time - latest_time).total_seconds()
 
         stale_threshold = self.DEFAULT_SAMPLE_INTERVAL_SECONDS * self.STALE_THRESHOLD_CYCLES
@@ -592,8 +593,17 @@ _sampler: Optional[DeviceSampler] = None
 
 
 def get_device_sampler(db_path: Optional[str] = None) -> DeviceSampler:
-    """Get or create the global DeviceSampler instance."""
+    """Get or create the global DeviceSampler instance.
+
+    A cached instance is only reused when it points at the requested database.
+    Silently keeping a sampler bound to another path would write samples into
+    the wrong store — exactly the kind of invisible data corruption this
+    platform must not have.
+    """
     global _sampler
+    if _sampler is not None and db_path is not None:
+        if str(getattr(_sampler, "db_path", "")) != str(db_path):
+            _sampler = DeviceSampler(db_path)
     if _sampler is None:
         _sampler = DeviceSampler(db_path)
     return _sampler
