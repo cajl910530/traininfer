@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>调度驾驶舱 · TrainInfer</title>
+  <link rel="stylesheet" href="/static/console.css">
+  <link rel="stylesheet" href="/static/records.css">
+  <link rel="stylesheet" href="/static/cockpit.css">
+</head>
+<body>
+<main class="inventory">
+  <div class="page-head">
+    <div><h1>智能调度驾驶舱</h1><p>业务目标 → 真实资源与历史画像 → 统一决策接口。评估不会直接修改生产环境。</p></div>
+    <div class="btn-row">
+      <select id="mode" aria-label="运行模式">
+        <option value="shadow">影子模式（只记录）</option>
+        <option value="simulation">仿真评估</option>
+        <option value="replay">历史回放</option>
+        <option value="production">生产模式（仅待授权）</option>
+      </select>
+      <button class="btn" id="decide" type="button">计算调度决策</button>
+    </div>
+  </div>
+
+  <div class="metrics" aria-live="polite">
+    <div class="metric"><div class="k">当前业务</div><div class="v" id="m-current">—</div></div>
+    <div class="metric"><div class="k">可用 GPU</div><div class="v" id="m-gpu">—</div></div>
+    <div class="metric"><div class="k">等待任务</div><div class="v" id="m-queue">—</div></div>
+    <div class="metric"><div class="k">下一约束剩余窗口</div><div class="v" id="m-window">—</div></div>
+  </div>
+
+  <div class="split">
+    <section class="card">
+      <h2>业务目标</h2>
+      <p class="muted small">支持 YAML。缺证据时决策会明确暂缓，不会用常数猜测。</p>
+      <textarea id="yaml" spellcheck="false" rows="16" aria-label="业务目标 YAML"></textarea>
+      <div class="btn-row">
+        <button class="btn btn-ghost" id="sample" type="button">加载示例目标</button>
+        <button class="btn btn-ghost" id="refresh" type="button">刷新面板</button>
+      </div>
+      <p id="msg" role="status" class="small"></p>
+    </section>
+
+    <section class="card">
+      <h2>24 小时调度窗口</h2>
+      <div id="timeline" class="timeline" aria-live="polite"><p class="muted">计算决策后显示当前时间窗、截止时间与最晚开始时间。</p></div>
+      <h2>当前智能决策</h2>
+      <div id="decision" class="decision" aria-live="polite"><p class="muted">尚未计算。</p></div>
+      <details id="evidence"><summary>查看决策依据（原始 JSON）</summary><pre id="decision-json">—</pre></details>
+    </section>
+  </div>
+
+  <div class="split">
+    <section class="card">
+      <h2>等待队列</h2>
+      <div id="queue" class="records" aria-live="polite">读取中…</div>
+    </section>
+    <section class="card">
+      <h2>今日调度收益</h2>
+      <div id="benefit" class="records"><p class="muted">计算决策后显示预测收益；实际收益为待采集，需 M4 对照实验。</p></div>
+      <h2>最近调度决策</h2>
+      <div id="recent" class="records" aria-live="polite">读取中…</div>
+    </section>
+  </div>
+</main>
+<script src="/static/console.js"></script>
+<script>
+(() => {
+  const {api, post, esc} = window.Console;
+  const $ = id => document.getElementById(id);
+  const ACTION = {execute_job:'允许执行下一个任务', switch:'提前切回下一业务', hold:'保持当前业务', defer:'证据不足，暂缓', idle:'空闲等待'};
+  const MODE = {production:'生产（仅待授权）', shadow:'影子（只记录）', replay:'历史回放', simulation:'仿真'};
+  const fmt = v => v && Number.isFinite(Date.parse(v)) ? new Date(v).toLocaleString('zh-CN', {hour12:false}) : '—';
+  const num = (v, unit='') => (v === null || v === undefined) ? '待采集' : (Math.round(v * 100) / 100) + unit;
+  let latestDecision = null;
+  let measuredGpuIds = [];
+
+  async function loadGpu() {
+    try {
+      const data = await api('/api/v2/devices/gpu-usage');
+      const latest = new Map();
+      for (const row of data.gpus || []) {
+        const ts = Date.parse(row.timestamp);
+        if (row.source !== 'measured' || !Number.isFinite(ts) || row.gpuId == null) continue;
+        if (!latest.has(row.gpuId) || ts > latest.get(row.gpuId).ts) latest.set(row.gpuId, {ts, value: row.utilization});
+      }
+      const fresh = [...latest.entries()].filter(([, v]) => Math.abs(Date.now() - v.ts) < 120000);
+      measuredGpuIds = fresh.map(([id]) => id);
+      $('m-gpu').textContent = fresh.length ? fresh.length + ' 张' : '未采集';
+    } catch { $('m-gpu').textContent = '未采集'; }
+  }
+
+  async function loadSample() {
+    try {
+      const sample = await api('/api/v2/scheduling/objectives/sample');
+      $('yaml').value = sample.yaml || '';
+    } catch (error) { $('msg').textContent = '示例目标读取失败：' + error.message; }
+  }
+
+  function renderTimeline(d) {
+    const day = new Date(d.timestamp);
+    const local = new Date(day.getTime() + 8 * 3600000); // display in Asia/Shanghai
+    const minutesOf = iso => {
+      if (!iso) return null;
+      const t = new Date(new Date(iso).getTime() + 8 * 3600000);
+      return t.getUTCHours() * 60 + t.getUTCMinutes() + t.getUTCSeconds() / 60;
+    };
+    const nowMin = local.getUTCHours() * 60 + local.getUTCMinutes();
+    const deadline = minutesOf(d.input.business_deadline);
+    const earliest = minutesOf(d.decision.execute_at || d.timestamp);
+    const latest = minutesOf(d.decision.latest_start_at);
+    const marks = [];
+    if (deadline !== null) marks.push(`<i class="mark deadline" style="left:${deadline / 1440 * 100}%" title="截止 ${esc(fmt(d.input.business_deadline))}"></i>`);
+    if (earliest !== null) marks.push(`<i class="mark start" style="left:${earliest / 1440 * 100}%" title="建议执行 ${esc(fmt(d.decision.execute_at || d.timestamp))}"></i>`);
+    if (latest !== null) marks.push(`<i class="mark latest" style="left:${latest / 1440 * 100}%" title="最晚开始 ${esc(fmt(d.decision.latest_start_at))}"></i>`);
+    const winStart = Math.min(...[nowMin, earliest, latest, deadline].filter(v => v !== null));
+    const winEnd = Math.max(...[nowMin, earliest, latest, deadline].filter(v => v !== null));
+    $('timeline').innerHTML = `<div class="track" role="img" aria-label="24 小时时间轴">
+        <i class="mark now" style="left:${nowMin / 1440 * 100}%" title="当前 ${esc(local.toISOString().slice(11,16))}"></i>${marks.join('')}
+      </div>
+      <div class="ticks"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div>
+      ${(() => { const win = (d.explanation?.constraints || []).find(c => typeof c.remaining_seconds === 'number'); return `<p class="small muted">时间来自本次决策：当前 ${esc(fmt(d.timestamp))} · 截止 ${esc(fmt(d.input.business_deadline))} · 最晚开始 ${esc(fmt(d.decision.latest_start_at))} · 窗口宽度 ${win ? Math.max(0, Math.round(win.remaining_seconds / 60)) + ' 分钟' : '待采集'}。</p>`; })()}`;
+  }
+
+  function renderDecision(d) {
+    latestDecision = d;
+    const action = d.decision?.action;
+    $('m-current').textContent = (d.input?.current_workload || '未识别') + (d.input?.current_workload_inferred ? '（窗口推断）' : '');
+    $('m-queue').textContent = d.input?.pending_jobs ?? '—';
+    if (!measuredGpuIds.length) $('m-gpu').textContent = (d.input?.available_devices || []).length || '未采集';
+    const win = (d.explanation?.constraints || []).find(c => typeof c.remaining_seconds === 'number');
+    $('m-window').textContent = win ? Math.max(0, Math.round(win.remaining_seconds / 60)) + ' 分钟' : '—';
+    $('decision').innerHTML = `<div class="decision-head">
+        <strong class="action action-${esc(action)}">${esc(ACTION[action] || action)}</strong>
+        <span class="badge info">${esc(MODE[d.mode] || d.mode)}</span>
+        <span class="badge idle">置信度 ${esc(d.prediction?.confidence ?? '—')}</span>
+      </div>
+      <dl class="kv">
+        <dt>目标业务</dt><dd>${esc(d.decision?.target_workload || '—')}</dd>
+        <dt>建议执行</dt><dd>${esc(fmt(d.decision?.execute_at))}</dd>
+        <dt>最晚开始</dt><dd>${esc(fmt(d.decision?.latest_start_at))}</dd>
+        <dt>安全余量</dt><dd>${esc(num(d.decision?.safety_margin, ' s'))}</dd>
+        <dt>回退策略</dt><dd>${esc(d.decision?.fallback_policy || '—')}</dd>
+        <dt>执行状态</dt><dd>${esc(d.execution?.status || '—')}</dd>
+      </dl>
+      <h3>决策依据</h3><ul class="reasons">${(d.explanation?.reasons || []).map(r => `<li>${esc(r)}</li>`).join('') || '<li>无</li>'}</ul>
+      <h3>未选择的方案</h3><ul class="reasons">${(d.explanation?.rejected_alternatives || []).map(r => `<li>${esc(ACTION[r.action] || r.action)}：${esc(r.reason)}</li>`).join('') || '<li>无</li>'}</ul>
+      <h3>证据来源</h3><ul class="reasons">${(d.explanation?.evidence_refs || []).map(r => `<li><code>${esc(r.ref)}</code> · ${esc(r.source)}${r.samples ? ' · 样本 ' + esc(r.samples) : ''}${r.bucket_level ? ' · 分桶 ' + esc(r.bucket_level) : ''}${r.detail ? ' · ' + esc(r.detail) : ''}</li>`).join('') || '<li>无</li>'}</ul>`;
+    $('decision-json').textContent = JSON.stringify(d, null, 2);
+    renderTimeline(d);
+    const eff = d.expected_effect || {};
+    $('benefit').innerHTML = `<div class="table-wrap"><table class="grid"><thead><tr><th>指标</th><th>预测</th><th>实际</th></tr></thead><tbody>
+      <tr><td>有效 GPU 卡时</td><td>${esc(num(eff.productive_gpu_hours, ' h'))}</td><td>${esc(d.execution?.actual_result ? '见实际执行记录' : '待采集')}</td></tr>
+      <tr><td>完成任务数</td><td>${esc(num(eff.completed_jobs))}</td><td>待采集</td></tr>
+      <tr><td>估算成本</td><td>${esc(num(eff.estimated_cost))}</td><td>待采集</td></tr>
+      <tr><td>SLA 风险</td><td>${esc(eff.sla_risk || '待采集')}</td><td>待采集</td></tr>
+      </tbody></table></div>
+      <p class="small muted">预测与实际分列；没有实测的单元格显示“待采集”。</p>`;
+  }
+
+  async function decide() {
+    $('decide').disabled = true;
+    $('msg').textContent = '正在读取真实画像并评估…';
+    try {
+      const body = {
+        objectivesYaml: $('yaml').value,
+        mode: $('mode').value,
+        snapshot: {available_devices: measuredGpuIds.map(id => ({gpuId: id, source: 'measured'}))}
+      };
+      const d = await post('/api/v2/scheduling/decision', body);
+      renderDecision(d);
+      $('msg').textContent = d.mode === 'production'
+        ? '生产模式仅生成待授权决策；执行器校验策略版本后才可执行。'
+        : `已记录 ${d.decision_id}（${d.mode}）。`;
+      loadRecent();
+    } catch (error) {
+      $('msg').textContent = '评估失败：' + error.message;
+    } finally { $('decide').disabled = false; }
+  }
+
+  async function loadQueue() {
+    try {
+      const data = await api('/api/v2/video/jobs?limit=20');
+      const jobs = (data.jobs || []).slice(0, 10);
+      $('queue').innerHTML = jobs.length ? '<table class="grid"><thead><tr><th>任务</th><th>工作流</th><th>状态</th><th>提交时间</th></tr></thead><tbody>' +
+        jobs.map(j => `<tr><td><code>${esc(j.jobId)}</code></td><td>${esc(j.workflowSpec?.name || '—')}</td><td>${esc(j.status)}</td><td>${esc(fmt(j.submittedAt))}</td></tr>`).join('') +
+        '</tbody></table>' : '<p class="muted">队列为空或暂无视频任务记录。</p>';
+    } catch (error) { $('queue').innerHTML = `<p class="problem">队列读取失败 · ${esc(error.message)}</p>`; }
+  }
+
+  async function loadRecent() {
+    try {
+      const data = await api('/api/v2/scheduling/decisions?limit=10');
+      const rows = data.decisions || [];
+      $('recent').innerHTML = rows.length ? '<table class="grid"><thead><tr><th>时间</th><th>模式</th><th>动作</th><th>预测/实际</th></tr></thead><tbody>' +
+        rows.map(r => `<tr><td>${esc(fmt(r.timestamp))}</td><td>${esc(r.mode)}</td><td>${esc(ACTION[r.decision?.action] || r.decision?.action)}</td><td>${esc(r.prediction?.workload_duration_p95 === null || r.prediction?.workload_duration_p95 === undefined ? '待采集' : Math.round(r.prediction.workload_duration_p95) + ' s')} / ${esc(r.execution?.actual_result ? '有' : '待采集')}</td></tr>`).join('') +
+        '</tbody></table>' : '<p class="muted">暂无调度决策记录。</p>';
+    } catch (error) { $('recent').innerHTML = `<p class="problem">记录读取失败 · ${esc(error.message)}</p>`; }
+  }
+
+  async function init() {
+    await loadSample();
+    await Promise.all([loadGpu(), loadQueue(), loadRecent()]);
+    if ($('yaml').value.trim()) decide();
+  }
+  $('decide').onclick = decide;
+  $('refresh').onclick = init;
+  $('sample').onclick = loadSample;
+  $('mode').onchange = () => { if ($('yaml').value.trim()) decide(); };
+  init();
+})();
+</script>
+</body>
+</html>

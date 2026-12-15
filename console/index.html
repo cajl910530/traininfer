@@ -58,18 +58,18 @@ a{color:inherit;text-decoration:none}
     <div class="actions"><small id="updated" role="status"></small><button id="refresh" type="button">刷新数据</button></div>
   </div>
   <div class="metrics">
-    <a class="metric" href="/cluster-resources" id="cluster" style="--tone:#80b2ff"><div>集群节点<svg viewBox="0 0 24 24"><path d="M3 4h18v6H3zM3 14h18v6H3zM6 7h2M6 17h2"/></svg></div><b>—</b><small>读取中</small></a>
-    <a class="metric" href="/gpu-monitor" id="gpu" style="--tone:#62dcc8"><div>GPU 平均利用率<svg viewBox="0 0 24 24"><path d="M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3m-6 14v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></svg></div><b>—</b><small>读取中</small></a>
-    <a class="metric" href="/training-jobs" id="training" style="--tone:#b6a0ff"><div>运行中训练<svg viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg></div><b>—</b><small>读取中</small></a>
-    <a class="metric" href="/revenue" id="cost" style="--tone:#f0b86e"><div>今日算力成本<svg viewBox="0 0 24 24"><path d="M4 4h15v4H4a2 2 0 0 1 0-4M2 6v14h20V8h-4M22 12h-6v4h6"/></svg></div><b>—</b><small>读取中</small></a>
+    <a class="metric" href="/resources/cluster-devices?tab=overview" id="cluster" style="--tone:#80b2ff"><div>集群节点<svg viewBox="0 0 24 24"><path d="M3 4h18v6H3zM3 14h18v6H3zM6 7h2M6 17h2"/></svg></div><b>—</b><small>读取中</small></a>
+    <a class="metric" href="/resources/cluster-devices?tab=gpu" id="gpu" style="--tone:#62dcc8"><div>GPU 平均利用率<svg viewBox="0 0 24 24"><path d="M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3m-6 14v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></svg></div><b>—</b><small>读取中</small></a>
+    <a class="metric" href="/workloads/training" id="training" style="--tone:#b6a0ff"><div>运行中训练<svg viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg></div><b>—</b><small>读取中</small></a>
+    <a class="metric" href="/operations/cost?tab=today" id="cost" style="--tone:#f0b86e"><div>今日算力成本<svg viewBox="0 0 24 24"><path d="M4 4h15v4H4a2 2 0 0 1 0-4M2 6v14h20V8h-4M22 12h-6v4h6"/></svg></div><b>—</b><small>读取中</small></a>
   </div>
   <section class="box">
     <div class="box-title"><h2>常用流程</h2><small>选择任一步骤进入对应页面</small></div>
     <div class="flow-grid" id="flows"></div>
   </section>
   <div class="lower">
-    <section class="box"><div class="box-title"><h2>最近资源交接</h2><a href="/tidal-handoff">全部记录 →</a></div><div id="ops"><div class="hint">正在读取交接记录…</div></div></section>
-    <section class="box"><div class="box-title"><h2>达标输出吞吐</h2><a href="/perf-profile">性能画像 →</a></div><div id="perf"><div class="hint">正在读取压测记录…</div></div></section>
+    <section class="box"><div class="box-title"><h2>最近资源交接</h2><a href="/scheduling/handoff?tab=records">全部记录 →</a></div><div id="ops"><div class="hint">正在读取交接记录…</div></div></section>
+    <section class="box"><div class="box-title"><h2>达标输出吞吐</h2><a href="/lab/selection">性能画像 →</a></div><div id="perf"><div class="hint">正在读取压测记录…</div></div></section>
   </div>
 </main>
 <style>.home svg{stroke:currentColor;fill:none;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}</style>

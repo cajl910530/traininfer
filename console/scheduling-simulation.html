@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>仿真与回放 · TrainInfer</title>
+  <link rel="stylesheet" href="/static/console.css">
+  <link rel="stylesheet" href="/static/records.css">
+  <link rel="stylesheet" href="/static/cockpit.css">
+</head>
+<body>
+<main class="inventory">
+  <div class="page-head">
+    <div><h1>仿真与回放</h1><p>与驾驶舱共用同一个策略评估入口，分别以仿真 / 回放模式运行，不产生任何 Kubernetes 写操作。</p></div>
+    <button class="btn btn-ghost" id="refresh" type="button">刷新</button>
+  </div>
+  <div class="split">
+    <section class="card">
+      <h2>策略仿真</h2>
+      <p class="muted small">业务目标 YAML 与驾驶舱相同；运行模式固定为 simulation。</p>
+      <textarea id="yaml" spellcheck="false" rows="14" aria-label="业务目标 YAML"></textarea>
+      <div class="btn-row"><button class="btn" id="run" type="button">运行仿真</button></div>
+      <p id="msg" role="status" class="small"></p>
+      <div id="result" class="records"><p class="muted">尚未运行仿真。</p></div>
+    </section>
+    <section class="card">
+      <h2>影子会话</h2>
+      <div id="shadow" class="records" aria-live="polite">读取中…</div>
+      <h2>回放会话</h2>
+      <div id="replay" class="records" aria-live="polite">读取中…</div>
+    </section>
+  </div>
+  <section class="card">
+    <h2>决策记录（全部模式）</h2>
+    <div id="decisions" class="records" aria-live="polite">读取中…</div>
+  </section>
+</main>
+<script src="/static/console.js"></script>
+<script>
+(() => {
+  const {api, post, esc} = window.Console;
+  const $ = id => document.getElementById(id);
+  const ACTION = {execute_job:'允许执行下一个任务', switch:'提前切回下一业务', hold:'保持当前业务', defer:'证据不足，暂缓', idle:'空闲等待'};
+  const when = v => v && Number.isFinite(Date.parse(v)) ? new Date(v).toLocaleString('zh-CN',{hour12:false}) : '—';
+  function table(rows, cols) {
+    if (!rows.length) return '<p class="muted">暂无记录。</p>';
+    return '<div class="table-wrap"><table class="grid"><thead><tr>' + cols.map(([k, label]) => `<th>${label}</th>`).join('') + '</tr></thead><tbody>' +
+      rows.map(row => '<tr>' + cols.map(([k]) => `<td>${esc(typeof row?.[k] === 'object' && row?.[k] !== null ? JSON.stringify(row[k]) : (row?.[k] ?? '—'))}</td>`).join('') + '</tr>').join('') + '</tbody></table></div>';
+  }
+  async function runSim() {
+    $('run').disabled = true;
+    $('msg').textContent = '正在仿真…';
+    try {
+      const d = await post('/api/v2/scheduling/decision', {objectivesYaml: $('yaml').value, mode: 'simulation'});
+      $('result').innerHTML = `<p><strong>${esc(ACTION[d.decision?.action] || d.decision?.action)}</strong> · 目标 ${esc(d.decision?.target_workload || '—')} · 置信度 ${esc(d.prediction?.confidence ?? '—')}</p>
+        <ul class="reasons">${(d.explanation?.reasons || []).map(r => `<li>${esc(r)}</li>`).join('')}</ul>
+        <p class="small muted">决策编号 ${esc(d.decision_id)} · 已写入决策记录，执行状态 ${esc(d.execution?.status)}。</p>`;
+      $('msg').textContent = '';
+      loadDecisions();
+    } catch (error) { $('msg').textContent = '仿真失败：' + error.message; }
+    finally { $('run').disabled = false; }
+  }
+  async function loadDecisions() {
+    try {
+      const data = await api('/api/v2/scheduling/decisions?limit=30');
+      const rows = (data.decisions || []).map(d => ({time: when(d.timestamp), mode: d.mode, policy: d.policy_id + '@' + d.policy_version, action: ACTION[d.decision?.action] || d.decision?.action, status: d.execution?.status, reasons: (d.explanation?.reasons || [])[0] || ''}));
+      $('decisions').innerHTML = table(rows, [['time','时间'],['mode','模式'],['policy','策略'],['action','动作'],['status','执行状态'],['reasons','首要依据']]);
+    } catch (error) { $('decisions').innerHTML = `<p class="problem">读取失败 · ${esc(error.message)}</p>`; }
+  }
+  async function loadSession(url, box) {
+    try {
+      const data = await api(url);
+      const listKey = Object.keys(data || {}).find(k => Array.isArray(data[k]));
+      const rows = listKey ? data[listKey] : [];
+      if (!rows.length) { box.innerHTML = '<p class="muted">暂无会话记录。</p>'; return; }
+      const cols = [...new Set(rows.flatMap(r => Object.keys(r || {})))].slice(0, 7).map(k => [k, k]);
+      box.innerHTML = table(rows, cols);
+    } catch (error) { box.innerHTML = `<p class="problem">读取失败 · ${esc(error.message)}</p>`; }
+  }
+  async function load() {
+    try { $('yaml').value = (await api('/api/v2/scheduling/objectives/sample')).yaml || ''; }
+    catch (error) { $('msg').textContent = '示例目标读取失败：' + error.message; }
+    loadDecisions();
+    loadSession('/api/v2/shadow/sessions?limit=20', $('shadow'));
+    loadSession('/api/v2/replay/sessions?limit=20', $('replay'));
+  }
+  $('run').onclick = runSim;
+  $('refresh').onclick = load;
+  load();
+})();
+</script>
+</body>
+</html>

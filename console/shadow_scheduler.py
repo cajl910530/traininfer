@@ -8,7 +8,10 @@ recorded separately, and the two are compared into a divergence report.
 Design rules that keep this honest:
 
 * The shadow action is never caller-supplied: it always comes from
-  ``PolicyEvaluator.evaluate_policy`` (the same code path that active mode uses).
+  ``PolicyEvaluator.evaluate_policy``, which is now a thin adapter over the
+  single unified implementation ``decision_center.evaluate`` (legacy
+  strategies are evaluated there and stored in the decision-center audit DB).
+  Shadow mode executes nothing.
 * State is built from measured sources only. A missing field stays missing and
   is surfaced as ``missingFields`` / ``UTILIZATION_UNKNOWN``-style protection
   failures, instead of being defaulted to a comfortable zero.

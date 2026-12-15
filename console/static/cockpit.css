@@ -1,0 +1,22 @@
+/* M2 scheduling cockpit shared components (kept in one stylesheet). */
+.split { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; align-items: start; }
+.split > .card { min-width: 0; }
+#yaml { width: 100%; box-sizing: border-box; font: 12.5px/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; color: #dbe6f7; background: #0a1222; border: 1px solid #2a3b57; border-radius: 8px; padding: 10px; resize: vertical; }
+.timeline .track { position: relative; height: 30px; margin: 14px 0 4px; border-radius: 6px; background: repeating-linear-gradient(90deg, #142137 0, #142137 calc(25% - 1px), #22304a calc(25% - 1px), #22304a 25%); border: 1px solid #2a3b57; }
+.timeline .mark { position: absolute; top: -4px; bottom: -4px; width: 2px; background: #7fb5ff; }
+.timeline .mark.now { background: #73e5d5; }
+.timeline .mark.deadline { background: #fda4af; }
+.timeline .mark.latest { background: #fcd34d; }
+.timeline .mark.start { background: #b19bff; }
+.timeline .ticks { display: flex; justify-content: space-between; color: #7b8ead; font-size: 11px; }
+.decision .decision-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.decision .action { font-size: 17px; margin-right: 6px; }
+.decision .action-execute_job, .decision .action-switch { color: #6ee7b7; }
+.decision .action-defer { color: #fcd34d; }
+.decision .action-hold, .decision .action-idle { color: #93c5fd; }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 8px 0 12px; font-size: 13px; }
+.kv dt { color: #8ba0be; }
+.kv dd { margin: 0; }
+.reasons { margin: 6px 0 12px; padding-left: 18px; font-size: 13px; line-height: 1.65; }
+.decision h3, .card h3 { font-size: 13px; color: #9db2d0; margin: 12px 0 4px; }
+#evidence pre { max-height: 300px; overflow: auto; font-size: 12px; background: #0a1222; border: 1px solid #2a3b57; border-radius: 8px; padding: 10px; }

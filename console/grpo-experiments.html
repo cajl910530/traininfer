@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>GRPO 训推实验 · TrainInfer</title>
+  <link rel="stylesheet" href="/static/console.css">
+  <link rel="stylesheet" href="/static/records.css">
+  <link rel="stylesheet" href="/static/cockpit.css">
+</head>
+<body>
+<main class="inventory">
+  <div class="page-head">
+    <div><h1>GRPO 训推协同实验</h1><p>按 GRPO 运行查看落盘、同卡分时、分卡三种资源布局的实测汇总；未采集的指标保持为“待采集”。</p></div>
+    <div class="btn-row">
+      <a class="btn btn-ghost" href="/lab/grpo?tab=cards">同卡与分卡对照 →</a>
+      <button class="btn btn-ghost" id="refresh" type="button">刷新</button>
+    </div>
+  </div>
+  <section class="card">
+    <h2>GRPO 运行</h2>
+    <div id="runs" class="records" aria-live="polite">读取中…</div>
+  </section>
+  <section class="card">
+    <h2>三模式汇总</h2>
+    <div id="summary" class="records" aria-live="polite"><p class="muted">选择上方运行的“查看汇总”。</p></div>
+  </section>
+  <section class="card">
+    <h2>实验边界</h2>
+    <ul class="reasons">
+      <li>复用现有 GRPO 运行、轨迹与三模式实验记录，不新建训练框架。</li>
+      <li>落盘模式、同卡分时、分卡并行分别记录实际测量值；缺失字段不在前端补默认值。</li>
+      <li>真实硬件对照实验完成前，页面只展示已有记录，不生成排名或成本结论。</li>
+    </ul>
+  </section>
+</main>
+<script src="/static/console.js"></script>
+<script>
+(() => {
+  const {api, esc} = window.Console;
+  const $ = id => document.getElementById(id);
+  const when = v => v && Number.isFinite(Date.parse(v)) ? new Date(v).toLocaleString('zh-CN',{hour12:false}) : '—';
+  const showValue = v => v === null || v === undefined ? '待采集' : (typeof v === 'object' ? JSON.stringify(v) : v);
+  let runs = [];
+  function renderSummary(data) {
+    if (!data || typeof data !== 'object') return '<p class="muted">接口未返回汇总数据。</p>';
+    if (data.error) return `<p class="problem">${esc(data.error.message || data.error)}</p>`;
+    const lines = [];
+    if (Array.isArray(data.modes)) {
+      for (const item of data.modes) {
+        const metrics = item.metrics || item.summary || item;
+        const rows = Object.entries(metrics || {}).filter(([k]) => !['mode','label','runId','run_id'].includes(k))
+          .map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(showValue(v))}</td></tr>`).join('');
+        lines.push(`<h3>${esc(item.mode || item.label || 'mode')}</h3><div class="table-wrap"><table class="grid"><tbody>${rows}</tbody></table></div>`);
+      }
+    } else {
+      const rows = Object.entries(data).map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(showValue(v))}</td></tr>`).join('');
+      lines.push(`<div class="table-wrap"><table class="grid"><tbody>${rows}</tbody></table></div>`);
+    }
+    return lines.join('');
+  }
+  async function summary(runId) {
+    const box = $('summary');
+    box.textContent = '读取中…';
+    try { box.innerHTML = renderSummary(await api('/api/v2/grpo/modes/summary?runId=' + encodeURIComponent(runId))); }
+    catch (error) { box.innerHTML = `<p class="problem">汇总读取失败 · ${esc(error.message)}</p>`; }
+  }
+  async function load() {
+    $('refresh').disabled = true;
+    const box = $('runs');
+    box.textContent = '读取中…';
+    try {
+      const data = await api('/api/v2/grpo/runs');
+      runs = Array.isArray(data.runs) ? data.runs : [];
+      if (!runs.length) { box.innerHTML = '<p class="muted">暂无 GRPO 运行记录。</p>'; return; }
+      box.innerHTML = '<div class="table-wrap"><table class="grid"><thead><tr><th>运行</th><th>模型</th><th>状态</th><th>进度</th><th>训练版本</th><th>开始时间</th><th>操作</th></tr></thead><tbody>' +
+        runs.map(r => `<tr><td><code>${esc(r.run_id)}</code></td><td>${esc(r.model_name || '—')}</td>
+          <td><span class="badge ${r.status === 'running' ? 'run' : r.status === 'failed' ? 'err' : 'info'}">${esc(r.status || '未知')}</span></td>
+          <td>${esc(r.current_step ?? '—')} / ${esc(r.total_steps ?? '—')}</td>
+          <td>${esc(r.training_version || '—')}</td><td>${when(r.started_at)}</td>
+          <td><button class="btn btn-ghost" type="button" data-run="${esc(r.run_id)}">查看汇总</button></td></tr>`).join('') + '</tbody></table></div>';
+      box.querySelectorAll('button[data-run]').forEach(btn => btn.onclick = () => summary(btn.dataset.run));
+    } catch (error) { box.innerHTML = `<p class="problem">读取失败 · ${esc(error.message)}</p>`; }
+    finally { $('refresh').disabled = false; }
+  }
+  $('refresh').onclick = load;
+  load();
+})();
+</script>
+</body>
+</html>

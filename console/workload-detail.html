@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>工作负载详情 · TrainInfer</title>
+  <link rel="stylesheet" href="/static/console.css">
+  <link rel="stylesheet" href="/static/records.css">
+  <link rel="stylesheet" href="/static/cockpit.css">
+</head>
+<body>
+<main class="inventory">
+  <div class="page-head">
+    <div>
+      <p class="small muted" id="crumb">工作负载</p>
+      <h1 id="title">任务详情</h1>
+      <p id="meta" class="small muted">读取中…</p>
+    </div>
+    <div class="btn-row" id="actions"></div>
+  </div>
+  <p id="missing" class="notice" role="status" hidden></p>
+  <nav id="detail-tabs" class="detail-tabs" aria-label="详情标签"></nav>
+  <section class="card" id="panel" aria-live="polite"><p class="muted">读取中…</p></section>
+  <section class="card" id="config-card" hidden><h2>任务配置</h2><pre id="config-json" class="json-box"></pre></section>
+</main>
+<script src="/static/console.js"></script>
+<script>
+(() => {
+  const {api, post, esc} = window.Console;
+  const $ = id => document.getElementById(id);
+  const isTraining = location.pathname.startsWith('/workloads/training');
+  const params = new URLSearchParams(location.search);
+  const id = params.get('job') || params.get('session') || params.get('id') || params.get('service') || '';
+  const when = v => v && Number.isFinite(Date.parse(v)) ? new Date(v).toLocaleString('zh-CN',{hour12:false}) : '—';
+  const show = v => esc(v === null || v === undefined ? '待采集' : (typeof v === 'object' ? JSON.stringify(v) : v));
+  const TABS = isTraining
+    ? [['overview','概览'],['metrics','训练指标'],['phases','训推阶段'],['logs','日志'],['checkpoints','检查点'],['artifacts','模型产物'],['resources','资源消耗'],['history','操作历史']]
+    : [['overview','概览'],['instances','实例'],['metrics','推理指标'],['test','请求测试'],['profile','性能画像'],['resources','资源配置'],['lifecycle','生命周期'],['history','操作历史']];
+  let active = TABS.some(([k]) => k === params.get('tab')) ? params.get('tab') : 'overview';
+  let state = {};
+
+  function setTab(key) {
+    active = key;
+    params.set('tab', key);
+    history.replaceState(null, '', location.pathname + '?' + params.toString());
+    renderTabs();
+    renderPanel();
+  }
+  function renderTabs() {
+    $('detail-tabs').innerHTML = TABS.map(([key, label]) =>
+      `<button type="button" role="tab" aria-selected="${key === active}" data-tab="${key}">${label}</button>`).join('');
+    $('detail-tabs').querySelectorAll('button').forEach(btn => btn.onclick = () => setTab(btn.dataset.tab));
+  }
+  function table(headers, rows) {
+    if (!rows.length) return '<p class="muted">暂无记录。</p>';
+    return '<div class="table-wrap"><table class="grid"><thead><tr>' + headers.map(h => `<th>${esc(h)}</th>`).join('') +
+      '</tr></thead><tbody>' + rows.map(r => '<tr>' + r.map(c => `<td>${c}</td>`).join('') + '</tr>').join('') + '</tbody></table></div>';
+  }
+  function kv(rows) {
+    return '<dl class="kv">' + rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join('') + '</dl>';
+  }
+  function genericObject(title, obj) {
+    if (!obj || typeof obj !== 'object') return '';
+    const rows = Object.entries(obj).filter(([, v]) => v !== undefined).map(([k, v]) => `<tr><th>${esc(k)}</th><td>${show(v)}</td></tr>`).join('');
+    return `<h3>${esc(title)}</h3><div class="table-wrap"><table class="grid"><tbody>${rows}</tbody></table></div>`;
+  }
+  function genericTable(rows, limit = 8) {
+    if (!Array.isArray(rows) || !rows.length) return '<p class="muted">暂无记录。</p>';
+    const cols = [...new Set(rows.flatMap(r => Object.keys(r || {})))].slice(0, limit);
+    return table(cols, rows.map(r => cols.map(c => show(r?.[c]))));
+  }
+
+  async function safe(fn, fallback = null) { try { return await fn(); } catch (e) { return fallback ?? {__error: e.message}; } }
+
+  async function loadTraining() {
+    const sessionsP = api('/api/v2/training/sessions?limit=100');
+    const verlP = safe(() => api('/api/cluster/verl-jobs'), {items: []});
+    const runsP = safe(() => api('/api/v2/grpo/runs'), {runs: []});
+    const versionsP = safe(() => api('/api/v2/versions/models'), {versions: []});
+    const [sessions, verl, runs, versions] = await Promise.all([sessionsP, verlP, runsP, versionsP]);
+    const allSessions = sessions.sessions || [];
+    let session = allSessions.find(s => s.session_id === id || s.session_id === params.get('session') || s.job_id === id);
+    const jobId = params.get('job') || session?.job_id || id;
+    const job = (verl.items || []).find(j => j.name === jobId) || (verl.__error ? null : (verl.items || [])[0] && params.get('job') ? null : null);
+    const run = (runs.runs || []).find(r => r.run_id === id || r.session_id === session?.session_id || r.session_id === id);
+    state = {session, job, jobId, run, versions: versions.versions || [], verlError: verl.__error};
+    if (!id && !params.get('id')) $('missing').hidden = false, $('missing').textContent = '未指定任务标识。请从训练作业列表进入某个任务。';
+    else if (!session && !job && !run) $('missing').hidden = false, $('missing').textContent = `未找到任务 ${id} 的训练记录（会话 / verl 作业 / GRPO 运行）。`;
+    $('title').textContent = '训练作业 / ' + (id || '未指定');
+    const status = session?.status || job?.phase || run?.status || '未知';
+    $('meta').innerHTML = `状态 <span class="badge ${status === 'running' || status === 'Running' ? 'run' : status === 'failed' || status === 'Failed' ? 'err' : 'info'}">${esc(status)}</span> · 模型 ${esc(session?.model_name || run?.model_name || '—')} · 步数 ${esc(session?.current_step ?? run?.current_step ?? '—')} / ${esc(session?.total_steps ?? run?.total_steps ?? '—')} · GPU 待采集`;
+    $('actions').innerHTML = '<button class="btn btn-ghost" type="button" id="toggle-config">查看配置</button>' +
+      (session ? '<button class="btn btn-ghost" type="button" id="pause-btn">暂停</button><button class="btn btn-ghost" type="button" id="resume-btn">恢复</button>' : '');
+    $('toggle-config').onclick = () => { $('config-card').hidden = !$('config-card').hidden; $('config-json').textContent = JSON.stringify({session, job, run}, null, 2); };
+    if (session) {
+      $('pause-btn').onclick = async () => {
+        try { await post('/api/v2/training/pause', {sessionId: session.session_id, reason: 'manual_pause'}); location.reload(); }
+        catch (e) { $('missing').hidden = false; $('missing').textContent = '暂停失败：' + e.message; }
+      };
+      $('resume-btn').onclick = async () => {
+        try { await post('/api/v2/training/resume', {sessionId: session.session_id}); location.reload(); }
+        catch (e) { $('missing').hidden = false; $('missing').textContent = '恢复失败：' + e.message; }
+      };
+    }
+    const [logs, checkpoints, pauseHistory] = await Promise.all([
+      jobId ? safe(() => api('/api/cluster/verl-jobs/' + encodeURIComponent(jobId) + '/log')) : null,
+      session ? safe(() => api('/api/v2/training/checkpoints?sessionId=' + encodeURIComponent(session.session_id)), {checkpoints: []}) : {checkpoints: []},
+      session ? safe(() => api('/api/v2/training/pause-history?sessionId=' + encodeURIComponent(session.session_id)), {history: []}) : {history: []},
+    ]);
+    state.logs = logs;
+    state.checkpoints = checkpoints.checkpoints || [];
+    state.pauseHistory = pauseHistory.history || [];
+    if (run) {
+      const [traj, modes] = await Promise.all([
+        safe(() => api('/api/v2/grpo/trajectory?runId=' + encodeURIComponent(run.run_id)), {trajectory: []}),
+        safe(() => api('/api/v2/grpo/modes/summary?runId=' + encodeURIComponent(run.run_id))),
+      ]);
+      state.trajectory = traj.trajectory || [];
+      state.modes = modes;
+    }
+    renderPanel();
+  }
+
+  function renderTrainingPanel() {
+    const {session, job, run, logs, checkpoints, pauseHistory, versions, modes, trajectory} = state;
+    switch (active) {
+      case 'overview': return kv([
+        ['任务', show(session?.job_id || job?.name || run?.run_id || id)],
+        ['训练会话', show(session?.session_id || '—')],
+        ['模型', show(session?.model_name || run?.model_name)],
+        ['状态', show(session?.status || job?.phase || run?.status)],
+        ['进度', show(session ? `${session.current_step ?? '—'} / ${session.total_steps ?? '—'}` : run ? `${run.current_step ?? '—'} / ${run.total_steps ?? '—'}` : '—')],
+        ['开始时间', show(when(session?.started_at || run?.started_at || job?.createdAt))],
+        ['配置', session?.config ? show(session.config) : '—'],
+        ['数据说明', '以上字段来自训练会话 / verl 作业 / GRPO 运行接口；无记录时显示待采集。'],
+      ]);
+      case 'metrics': return genericTable(trajectory || []) + '<p class="small muted">数据来源：/api/v2/grpo/trajectory。</p>';
+      case 'phases': {
+        if (!modes) return '<p class="muted">该运行暂无三模式实验记录。</p>';
+        if (modes.__error) return `<p class="problem">${esc(modes.__error)}</p>`;
+        const rows = Array.isArray(modes.modes) ? modes.modes.map(m => kv(Object.entries(m.metrics || m.summary || m).map(([k, v]) => [k, show(v)]))) : [kv(Object.entries(modes).map(([k, v]) => [k, show(v)]))];
+        return '<p class="small muted">落盘 / 同卡分时 / 分卡三种布局的实测汇总（缺失指标为待采集）。</p>' + rows.join('<hr>');
+      }
+      case 'logs': {
+        if (!logs && !jobId) return '<p class="muted">未指定 verl 作业，无法读取日志。</p>';
+        if (!logs) return '<p class="muted">暂无日志接口响应。</p>';
+        if (logs.__error) return `<p class="problem">日志读取失败 · ${esc(logs.__error)}</p>`;
+        return `<p class="small muted">Pod · ${esc(logs.pod || '—')}</p><pre class="json-box">${esc([logs.diagnostic, logs.log].filter(Boolean).join('\\n') || '当前 Pod 暂无日志输出。')}</pre>`;
+      }
+      case 'checkpoints': return table(['步数','保存时间','存储位置','大小','校验'], (checkpoints || []).map(c => [
+        show(c.step), show(when(c.created_at)), show(c.checkpoint_path), Number.isFinite(c.size_bytes) ? (c.size_bytes / 1048576).toFixed(1) + ' MiB' : '—',
+        c.validation_error ? show(c.validation_error) : c.validated ? '已通过' : '待校验']));
+      case 'artifacts': {
+        const all = versions || [];
+        const mine = all.filter(v => v.sourceJob === (session?.job_id || jobId) || v.source_job === (session?.job_id || jobId) || v.job_id === (session?.job_id || jobId));
+        return '<p class="small muted">仅列出由该任务登记的模型版本。</p>' + table(['模型','版本','来源作业','状态','时间'], mine.map(v => [show(v.model || v.name), show(v.version), show(v.sourceJob || v.source_job), show(v.status), show(when(v.createdAt || v.created_at))]));
+      }
+      case 'resources': {
+        const gpuSeconds = modes && !modes.__error ? (Array.isArray(modes.modes) ? modes.modes.map(m => m.gpuSeconds ?? m.gpu_seconds).filter(v => v !== undefined && v !== null) : []) : [];
+        return kv([
+          ['GPU 卡时', gpuSeconds.length ? show(gpuSeconds.join(' / ')) : '待采集'],
+          ['说明', '任务级 GPU 卡时来自三模式实验记录；缺失时不做估算，完整成本见成本与效率页面。'],
+        ]) + '<p><a href="/operations/cost">查看成本与效率 →</a></p>';
+      }
+      case 'history': return table(['时间','原因','状态'], (pauseHistory || []).map(h => [show(when(h.created_at || h.timestamp || h.at)), show(h.reason || h.action || '—'), show(h.status || '—')]));
+      default: return '<p class="muted">无此标签页。</p>';
+    }
+  }
+
+  async function loadInference() {
+    const [services, perf, operations, health, gpu] = await Promise.all([
+      safe(() => api('/api/model-services'), {items: []}),
+      safe(() => api('/api/v2/perf/runs'), {runs: []}),
+      safe(() => api('/api/v2/operations'), {operations: []}),
+      safe(() => api('/api/v2/monitoring/health'), null),
+      safe(() => api('/api/v2/devices/gpu-usage'), {gpus: []}),
+    ]);
+    const items = services.items || [];
+    const svc = items.find(item => item.metadata?.name === id);
+    state = {services, svc, perf: perf.runs || [], operations: operations.operations || [], health, gpu: gpu.gpus || [], servicesError: services.__error};
+    if (!id) { $('missing').hidden = false; $('missing').textContent = '未指定服务名称。请从推理服务列表进入某个服务。'; }
+    else if (!svc) { $('missing').hidden = false; $('missing').textContent = services.__error ? `部署列表读取失败：${services.__error}` : `未在集群部署中找到服务 ${id}。`; }
+    $('title').textContent = '推理服务 / ' + (id || '未指定');
+    const ready = svc?.status?.readyReplicas ?? 0, desired = svc?.spec?.replicas ?? '—';
+    $('meta').innerHTML = `状态 <span class="badge ${ready ? 'ok' : 'warn'}">${svc ? (ready ? '就绪' : '未就绪') : '未知'}</span> · 副本 ${esc(ready)} / ${esc(desired)} · 镜像 ${esc(svc?.spec?.template?.spec?.containers?.[0]?.image || '—')}`;
+    renderPanel();
+  }
+
+  function renderInferencePanel() {
+    const {svc, perf, operations, health, gpu, servicesError} = state;
+    if (!svc) {
+      if (active === 'test' && id) return '<form id="req-form" class="form-grid"><label>提示词<textarea id="req-prompt" rows="3" required></textarea></label><button class="btn" type="submit">发送请求</button></form><pre id="req-out" class="json-box"></pre>';
+      return '<p class="muted">服务未在集群部署列表中找到，无法展示该服务的数据。</p>';
+    }
+    switch (active) {
+      case 'overview': return kv([
+        ['部署', show(svc.metadata?.name)], ['命名空间', show(svc.metadata?.namespace)],
+        ['就绪副本', show(`${svc.status?.readyReplicas ?? 0} / ${svc.spec?.replicas ?? '—'}`)],
+        ['服务地址', show(svc.clusterAddress || '—')],
+        ['创建时间', show(when(svc.metadata?.creationTimestamp))],
+        ['容器镜像', show(svc.spec?.template?.spec?.containers?.[0]?.image)],
+      ]);
+      case 'instances': return table(['Pod/副本','状态','重启','节点'], (svc.status?.conditions || []).map(c => [show(c.type), show(c.status), show(c.reason || '—'), show(c.message || '—')])) +
+        '<p class="small muted">来源：Deployment 状态（/api/model-services）。实例级字段缺失时不做推测。</p>';
+      case 'metrics': {
+        const measured = (gpu || []).filter(g => g.source === 'measured').length;
+        return kv([
+          ['集群健康', health?.status ? show(health.status) : '待采集'],
+          ['GPU 采样条数', measured ? String(measured) : '待采集'],
+          ['TTFT / TPOT P99', '待采集（暂无按服务聚合的实测样本）'],
+          ['说明', '只展示接口返回的观测值，不以估算值代替。'],
+        ]);
+      }
+      case 'test': return `<form id="req-form" class="form-grid"><label>提示词<textarea id="req-prompt" rows="3" required>你好，请用一句话介绍你自己。</textarea></label><div class="btn-row"><button class="btn" type="submit">发送请求</button></div></form><pre id="req-out" class="json-box">等待请求…</pre>`;
+      case 'profile': return genericTable(perf || [], 8) + '<p class="small muted">数据来源：/api/v2/perf/runs（性能实验实测记录）。</p>';
+      case 'resources': return kv([
+        ['副本数', show(svc.spec?.replicas ?? '—')],
+        ['资源请求/限制', show(JSON.stringify(svc.spec?.template?.spec?.containers?.[0]?.resources || {}))],
+        ['GPU 分配', show(svc.spec?.template?.spec?.containers?.[0]?.resources?.limits?.['nvidia.com/gpu'] ?? '待采集')],
+      ]);
+      case 'lifecycle': return kv([
+        ['创建时间', show(when(svc.metadata?.creationTimestamp))],
+        ['代次', show(svc.metadata?.generation ?? '—')],
+        ['观测代次', show(svc.status?.observedGeneration ?? '—')],
+        ['条件', show((svc.status?.conditions || []).map(c => `${c.type}=${c.status}`).join(', ') || '—')],
+      ]);
+      case 'history': return table(['操作','资源','状态','时间'], (operations || []).slice(0, 20).map(o => [show(o.operationType || o.type || o.action || '—'), show(o.resourceUid || o.resource || '—'), show(o.status || o.phase || '—'), show(when(o.createdAt || o.startedAt || o.timestamp))])) +
+        '<p class="small muted">数据来源：/api/v2/operations 最近 20 条操作记录。</p>';
+      default: return '<p class="muted">无此标签页。</p>';
+    }
+  }
+
+  function renderPanel() {
+    const panel = $('panel');
+    if (isTraining) { panel.innerHTML = renderTrainingPanel(); return; }
+    panel.innerHTML = renderInferencePanel();
+    const form = document.getElementById('req-form');
+    if (form) form.onsubmit = async event => {
+      event.preventDefault();
+      const out = document.getElementById('req-out');
+      out.textContent = '请求中…';
+      try {
+        const started = performance.now();
+        const data = await post('/api/inference/' + encodeURIComponent(id), {prompt: document.getElementById('req-prompt').value, max_tokens: 64, temperature: 0.7});
+        out.textContent = `耗时 ${Math.round(performance.now() - started)} ms\\n` + (data.text || data.output || JSON.stringify(data, null, 2));
+      } catch (error) { out.textContent = '请求失败：' + error.message; }
+    };
+  }
+
+  renderTabs();
+  (isTraining ? loadTraining() : loadInference()).catch(error => {
+    $('panel').innerHTML = `<p class="problem">读取失败 · ${esc(error.message)}</p>`;
+  });
+})();
+</script>
+</body>
+</html>

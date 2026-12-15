@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>视频与批处理 · TrainInfer</title>
+  <link rel="stylesheet" href="/static/console.css">
+  <link rel="stylesheet" href="/static/records.css">
+</head>
+<body>
+<main class="inventory">
+  <div class="page-head">
+    <div><h1>视频与批处理</h1><p>视频生成作业队列与执行状态，数据来自任务队列实测记录。</p></div>
+    <button class="btn btn-ghost" id="refresh" type="button">刷新</button>
+  </div>
+  <div class="metrics" aria-live="polite">
+    <div class="metric"><div class="k">全部任务</div><div class="v" id="m-total">—</div></div>
+    <div class="metric"><div class="k">等待 / 运行中</div><div class="v" id="m-active">—</div></div>
+    <div class="metric"><div class="k">已完成</div><div class="v" id="m-done">—</div></div>
+    <div class="metric"><div class="k">失败</div><div class="v" id="m-failed">—</div></div>
+  </div>
+  <section class="card">
+    <h2>视频作业</h2>
+    <div id="jobs" class="records" aria-live="polite">读取中…</div>
+  </section>
+</main>
+<script src="/static/console.js"></script>
+<script>
+(() => {
+  const {api, esc} = window.Console;
+  const $ = id => document.getElementById(id);
+  const when = v => v && Number.isFinite(Date.parse(v)) ? new Date(v).toLocaleString('zh-CN',{hour12:false}) : '—';
+  const statusLabel = {queued:'排队中', pending:'等待中', running:'运行中', succeeded:'已完成', completed:'已完成', failed:'失败', cancelled:'已取消', deferred:'已顺延'};
+  async function load() {
+    $('refresh').disabled = true;
+    const box = $('jobs');
+    box.textContent = '读取中…';
+    try {
+      const data = await api('/api/v2/video/jobs?limit=100');
+      const jobs = Array.isArray(data.jobs) ? data.jobs : [];
+      const count = predicate => jobs.filter(predicate).length;
+      $('m-total').textContent = jobs.length;
+      $('m-active').textContent = count(j => ['queued','pending','running','deferred'].includes(String(j.status).toLowerCase()));
+      $('m-done').textContent = count(j => ['succeeded','completed'].includes(String(j.status).toLowerCase()));
+      $('m-failed').textContent = count(j => ['failed','cancelled'].includes(String(j.status).toLowerCase()));
+      if (!jobs.length) {
+        box.innerHTML = '<p>当前没有视频作业。视频任务提交后会出现在这里。</p>';
+        return;
+      }
+      const rows = jobs.map(j => {
+        const spec = j.workflowSpec || {};
+        const dur = Number.isFinite(j.actualDurationSeconds) ? j.actualDurationSeconds.toFixed(1) + ' s'
+          : (Number.isFinite(spec.estimatedDurationSeconds) ? '预计 ' + spec.estimatedDurationSeconds + ' s' : '待采集');
+        return `<tr>
+          <td><code>${esc(j.jobId)}</code></td>
+          <td>${esc(spec.name || '—')}<br><small class="muted">${esc(spec.resolution || '')} ${spec.frameCount ? '· ' + esc(spec.frameCount) + ' 帧' : ''}</small></td>
+          <td><span class="badge ${j.status === 'failed' ? 'err' : j.status === 'running' ? 'run' : 'info'}">${esc(statusLabel[j.status] || j.status || '未知')}</span></td>
+          <td>${esc(j.priority ?? '—')}</td>
+          <td>${when(j.submittedAt)}</td>
+          <td>${when(j.deadline)}</td>
+          <td>${esc(dur)}</td>
+        </tr>`;
+      }).join('');
+      box.innerHTML = `<div class="table-wrap"><table class="grid"><thead><tr><th>任务</th><th>工作流</th><th>状态</th><th>优先级</th><th>提交时间</th><th>截止时间</th><th>耗时</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    } catch (error) {
+      box.innerHTML = `<p class="problem">读取失败 · ${esc(error.message)}</p><p><button class="btn btn-ghost" type="button" onclick="document.getElementById('refresh').click()">重新读取</button></p>`;
+    } finally { $('refresh').disabled = false; }
+  }
+  $('refresh').onclick = load;
+  load();
+})();
+</script>
+</body>
+</html>

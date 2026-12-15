@@ -295,3 +295,26 @@ def test_cluster_config_post_calls_sidecar_connect(monkeypatch):
     handler.send.assert_called_once()
     assert handler.send.call_args.args[0] == 200
     assert handler.send.call_args.args[1]["connected"] is True
+
+
+def test_cluster_jobs_missing_route_falls_back_only_for_404(monkeypatch):
+    monkeypatch.setattr(console, "CLUSTER", ("staging", "training"), raising=False)
+    monkeypatch.setattr(console, "kube_http_available", lambda: True)
+    sidecar = Mock(side_effect=console.KubeHTTPError(404, "route missing"))
+    monkeypatch.setattr(console, "kube_http_traininferjobs", sidecar)
+    items = [{"metadata": {"uid": "a"}, "spec": {"distributedTraining": {}}}]
+    runner = Mock(return_value=Mock(returncode=0, stdout=json.dumps({"items": items})))
+    monkeypatch.setattr(console.subprocess, "run", runner)
+    handler = _handler(path="/api/cluster/jobs", send_error=Mock())
+    handler.cluster_jobs_list()
+    assert handler.send.call_args.args[0] == 200
+    assert handler.send.call_args.args[1]["items"] == items
+    assert runner.call_args.args[0] == [
+        "kubectl", "--context", "staging", "-n", "training", "--request-timeout=10s",
+        "get", "traininferjobs.traininfer.io", "-o", "json",
+    ]
+    runner.reset_mock()
+    sidecar.side_effect = console.KubeHTTPError(403, "forbidden")
+    handler.cluster_jobs_list()
+    runner.assert_not_called()
+    assert handler.send_error.call_args.args[0] == 502

@@ -1,8 +1,21 @@
 #!/usr/bin/env python3
-"""Policy Evaluator for TrainInfer v2.1.
+"""Policy Evaluator adapter for TrainInfer v2.1.
 
-Implements policy evaluation and recommendation as described in SOLUTION.md section 8.
-Evaluates different scheduling strategies and provides recommendations.
+The policy *decision logic* no longer lives here: every strategy
+(``fixed_window`` / ``load_watermark`` / ``history_prediction`` /
+``deadline_driven`` / ``cost_aware``) is evaluated by the single unified
+implementation in ``decision_center.evaluate`` (``policy["strategy"]``).
+
+This module keeps the legacy public surface — ``PolicyType``, ``EvaluationMode``,
+``PolicyEvaluation`` and ``PolicyEvaluator.evaluate_policy`` — as a thin adapter
+that:
+
+1. loads the stored policy configuration;
+2. computes the only stateful legacy input (the load-watermark debouncer
+   verdict) outside the pure evaluator;
+3. calls ``decision_center.evaluate(..., mode=...)``;
+4. saves the unified decision to the decision-center audit store and projects
+   the result back into a ``PolicyEvaluation`` view for old callers.
 """
 
 from _timeutil import utc_now  # noqa: E402
@@ -10,13 +23,12 @@ import hashlib
 import json
 import os
 import sqlite3
-import statistics
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Dict, List, Optional, Any, Tuple
+from typing import Any, Dict, List, Optional
 
 
 class PolicyType(str, Enum):
@@ -147,10 +159,22 @@ class SchedulingDecision:
         }
 
 
-class PolicyEvaluator:
-    """Evaluates scheduling policies and provides recommendations."""
+def _parse_timestamp(value: Any) -> datetime:
+    if not value:
+        return datetime.now(timezone.utc)
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return datetime.now(timezone.utc)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
 
-    # Default thresholds
+
+class PolicyEvaluator:
+    """Legacy policy evaluation API backed by the unified decision center."""
+
+    # Default thresholds (kept for the stateful debouncer and compatibility).
     LOW_LOAD_THRESHOLD = 0.30  # 30% utilization
     HIGH_LOAD_THRESHOLD = 0.75  # 75% utilization
     LOW_LOAD_CONFIRMATION_WINDOWS = 3  # Need 3 consecutive windows
@@ -171,7 +195,6 @@ class PolicyEvaluator:
     def _init_db(self):
         """Initialize database schema."""
         with sqlite3.connect(self.db_path) as conn:
-            # Policy evaluations
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS policy_evaluations (
                     evaluation_id TEXT PRIMARY KEY,
@@ -183,8 +206,6 @@ class PolicyEvaluator:
                     evaluated_at TEXT NOT NULL
                 )
             """)
-
-            # Scheduling decisions
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS scheduling_decisions (
                     decision_id TEXT PRIMARY KEY,
@@ -193,8 +214,6 @@ class PolicyEvaluator:
                     created_at TEXT NOT NULL
                 )
             """)
-
-            # Policy configurations
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS policy_configs (
                     policy_id TEXT PRIMARY KEY,
@@ -205,13 +224,10 @@ class PolicyEvaluator:
                     updated_at TEXT NOT NULL
                 )
             """)
-
-            # Indexes
             conn.execute("""
                 CREATE INDEX IF NOT EXISTS idx_evaluations_policy_time
                 ON policy_evaluations (policy_id, evaluated_at)
             """)
-
             conn.commit()
 
     def save_policy_config(
@@ -219,7 +235,6 @@ class PolicyEvaluator:
     ) -> bool:
         """Save policy configuration."""
         now = utc_now().isoformat() + "Z"
-
         with sqlite3.connect(self.db_path) as conn:
             conn.execute(
                 """
@@ -243,11 +258,9 @@ class PolicyEvaluator:
         """Get policy configuration."""
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
-
             cursor = conn.execute(
                 "SELECT * FROM policy_configs WHERE policy_id = ?", (policy_id,)
             )
-
             row = cursor.fetchone()
             if row:
                 return {
@@ -268,63 +281,77 @@ class PolicyEvaluator:
         evaluation_mode: EvaluationMode = EvaluationMode.OBSERVE,
         current_state: Optional[Dict[str, Any]] = None,
     ) -> PolicyEvaluation:
-        """Evaluate a policy for given time range and state."""
-        # Get policy configuration
+        """Evaluate a stored policy through the unified decision center."""
+        import decision_center
+
         policy_config = self.get_policy_config(policy_id)
         if not policy_config:
             raise ValueError(f"Policy {policy_id} not found")
-
         policy_type = PolicyType(policy_config["policyType"])
 
-        # Generate evaluation ID
-        evaluation_id = f"eval-{uuid.uuid4().hex[:12]}"
-        evaluated_at = utc_now().isoformat() + "Z"
+        state = dict(current_state) if isinstance(current_state, dict) else {}
+        now_dt = _parse_timestamp(start_time)
 
-        # Summarize input data
-        input_summary = self._summarize_input_data(current_state, start_time, end_time)
+        history: Dict[str, Any] = {}
+        if policy_type == PolicyType.LOAD_WATERMARK and state:
+            # Stateful debouncer stays outside the pure evaluator; its verdict
+            # is passed in as evidence.
+            history["debounce"] = self._debounced_decision(state)
 
-        # Generate candidates based on policy type
-        candidates = self._generate_candidates(policy_type, current_state, start_time, end_time)
+        workload_name = str(state.get("current_workload") or "unknown")
+        workloads = [{"name": workload_name, "type": "legacy"}]
+        mode = (
+            "production"
+            if evaluation_mode == EvaluationMode.ACTIVE
+            else "shadow"
+        )
+        config = policy_config.get("config") if isinstance(policy_config.get("config"), dict) else {}
+        policy_version = str(config.get("version") or "v1")
 
-        # Select best action
-        selected_action, selection_reason = self._select_action(candidates, current_state)
-
-        # Check protection conditions
-        protection_met, protection_failed = self._check_protection_conditions(
-            policy_type, current_state, selected_action
+        decision = decision_center.evaluate(
+            state if state else {},
+            workloads,
+            {"optimization": "legacy_policy_evaluation"},
+            history,
+            now=now_dt,
+            mode=mode,
+            policy_id=policy_id,
+            policy_version=policy_version,
+            policy={
+                "strategy": policy_type.value,
+                "policy_config": config,
+            },
         )
 
-        # Predict outcomes
-        predicted_benefit = self._predict_benefit(selected_action, current_state)
-        predicted_risks = self._predict_risks(selected_action, current_state)
+        try:
+            store = decision_center.DecisionStore(
+                Path(self.db_path).with_name("decision_center.db")
+            )
+            store.record(decision)
+        except Exception:  # noqa: BLE001 - audit failure must not break legacy API
+            pass
 
-        # Generate counterfactual baseline
-        counterfactual = self._generate_counterfactual(selected_action, current_state)
-
-        # Create evaluation
+        legacy = decision.get("legacy") or {}
         evaluation = PolicyEvaluation(
-            evaluation_id=evaluation_id,
+            evaluation_id=decision["decision_id"],
             policy_id=policy_id,
             policy_type=policy_type,
             evaluation_mode=evaluation_mode,
             start_time=start_time,
             end_time=end_time,
-            input_summary=input_summary,
-            candidates=candidates,
-            selected_action=selected_action,
-            selection_reason=selection_reason,
-            protection_conditions_met=protection_met,
-            protection_conditions_failed=protection_failed,
-            predicted_benefit=predicted_benefit,
-            predicted_risks=predicted_risks,
-            counterfactual_baseline=counterfactual,
-            evidence_refs=self._collect_evidence_refs(current_state, policy_config),
-            evaluated_at=evaluated_at,
+            input_summary=self._summarize_input_data(current_state, start_time, end_time),
+            candidates=legacy.get("candidates") or [],
+            selected_action=legacy.get("selected_action"),
+            selection_reason=legacy.get("selection_reason"),
+            protection_conditions_met=legacy.get("protection_conditions_met") or [],
+            protection_conditions_failed=legacy.get("protection_conditions_failed") or [],
+            predicted_benefit=legacy.get("predicted_benefit"),
+            predicted_risks=legacy.get("predicted_risks") or [],
+            counterfactual_baseline=legacy.get("counterfactual_baseline"),
+            evidence_refs=legacy.get("evidence_refs") or [],
+            evaluated_at=decision["timestamp"],
         )
-
-        # Save evaluation
         self._save_evaluation(evaluation)
-
         return evaluation
 
     def _summarize_input_data(
@@ -333,8 +360,7 @@ class PolicyEvaluator:
         """Summarize input data for evaluation."""
         if not current_state:
             return {"status": "no_current_state_provided"}
-
-        summary = {
+        return {
             "currentWorkload": current_state.get("current_workload", "unknown"),
             "currentUtilization": current_state.get("utilization", 0.0),
             "queueLength": current_state.get("queue_length", 0),
@@ -346,16 +372,13 @@ class PolicyEvaluator:
             },
         }
 
-        return summary
-
     def _calculate_duration_seconds(self, start_time: str, end_time: str) -> float:
-        """Calculate duration in seconds between two ISO timestamps."""
-        start_dt = datetime.fromisoformat(start_time.replace("Z", "+00:00"))
-        end_dt = datetime.fromisoformat(end_time.replace("Z", "+00:00"))
+        start_dt = _parse_timestamp(start_time)
+        end_dt = _parse_timestamp(end_time)
         return (end_dt - start_dt).total_seconds()
 
     def _debounced_decision(self, current_state: Dict[str, Any]) -> Dict[str, Any]:
-        """Run the load-watermark decision through the debouncer."""
+        """Run the load-watermark observation through the stateful debouncer."""
         import switch_debounce
 
         if self._debouncer is None:
@@ -383,376 +406,8 @@ class PolicyEvaluator:
             switch_cost_seconds=current_state.get("switch_cost_seconds"),
         )
 
-    def _generate_candidates(
-        self,
-        policy_type: PolicyType,
-        current_state: Optional[Dict[str, Any]],
-        start_time: str,
-        end_time: str,
-    ) -> List[Dict[str, Any]]:
-        """Generate candidate actions from evidence, per policy type.
-
-        Every branch either computes from measured inputs or returns an
-        ``insufficient_evidence`` candidate explaining what is missing. No
-        branch invents a benefit score.
-        """
-        candidates: List[Dict[str, Any]] = []
-        if not current_state:
-            return candidates
-
-        current_workload = current_state.get("current_workload", "unknown")
-        utilization = current_state.get("utilization", 0.0)
-        queue_length = current_state.get("queue_length", 0)
-        switch_cost = current_state.get("switch_cost_seconds")
-        evidence = list(current_state.get("evidence_refs") or [])
-
-        def add(action: str, description: str, priority: int, feasible: bool = True, **extra) -> None:
-            candidate = {
-                "action": action,
-                "description": description,
-                "priority": priority,
-                "feasible": feasible,
-                "evidenceRefs": evidence,
-            }
-            candidate.update(extra)
-            candidates.append(candidate)
-
-        if policy_type == PolicyType.FIXED_WINDOW:
-            add("follow_schedule", "按固定时间窗口执行（无自适应判断）", 1)
-
-        elif policy_type == PolicyType.LOAD_WATERMARK:
-            verdict = self._debounced_decision(current_state)
-            if verdict["action"] == "switch_to_video":
-                add(
-                    "switch_to_video",
-                    verdict["message"],
-                    2,
-                    debounce=verdict,
-                )
-            elif verdict["action"] == "switch_to_text":
-                add("emergency_release", verdict["message"], 3, debounce=verdict)
-            else:
-                add("remain_current", verdict["message"], 1, debounce=verdict)
-
-        elif policy_type == PolicyType.HISTORY_PREDICTION:
-            pending = current_state.get("pending_video_seconds")
-            if pending is None:
-                add(
-                    "insufficient_evidence",
-                    "缺少排队视频任务的预测时长（run_time_predictor 无历史），无法做历史预测调度",
-                    0,
-                    feasible=False,
-                    missing=["pending_video_seconds"],
-                )
-            elif current_workload == "video":
-                add("remain_current", f"已在视频侧，待处理 {pending:.0f}s", 1)
-            elif switch_cost is None:
-                add(
-                    "insufficient_evidence",
-                    "有排队视频任务，但没有实测切换成本，无法判断是否值得切",
-                    0,
-                    feasible=False,
-                    missing=["switch_cost_seconds"],
-                )
-            elif pending > switch_cost * self.MIN_BENEFIT_RATIO:
-                add(
-                    "switch_to_video",
-                    f"排队视频任务预计 {pending:.0f}s，超过切换成本 {switch_cost:.0f}s 的 "
-                    f"{self.MIN_BENEFIT_RATIO:g} 倍",
-                    2,
-                    predicted_work_seconds=pending,
-                    switch_cost_seconds=switch_cost,
-                )
-            else:
-                add(
-                    "remain_current",
-                    f"排队视频任务仅 {pending:.0f}s，不足以覆盖切换成本 {switch_cost:.0f}s",
-                    1,
-                )
-
-        elif policy_type == PolicyType.DEADLINE_DRIVEN:
-            estimate = current_state.get("deadline_estimate")
-            if not estimate:
-                add(
-                    "insufficient_evidence",
-                    "缺少截止时间估算结果（需先调用 deadline_admission.estimate_completion）",
-                    0,
-                    feasible=False,
-                    missing=["deadline_estimate"],
-                )
-            elif estimate.get("decision") == "admit":
-                add(
-                    "remain_current",
-                    f"按完整公式可满足截止时间：{estimate.get('reason')}",
-                    1,
-                    deadline_estimate=estimate,
-                )
-            elif estimate.get("decision") == "defer":
-                add(
-                    "switch_to_video",
-                    f"当前窗口内无法满足截止时间（{estimate.get('reason')}），让位给离线队列",
-                    2,
-                    deadline_estimate=estimate,
-                )
-            else:
-                add(
-                    "remain_current",
-                    f"任务应被拒绝而不是调度：{estimate.get('reason')}",
-                    1,
-                    deadline_estimate=estimate,
-                )
-
-        elif policy_type == PolicyType.COST_AWARE:
-            unit = current_state.get("unit_cost") or {}
-            text_cost = unit.get("textPerGoodToken")
-            video_cost = unit.get("videoPerSecond")
-            if text_cost is None or video_cost is None:
-                add(
-                    "insufficient_evidence",
-                    "缺少两类负载的实测单位成本（textPerGoodToken / videoPerSecond），无法做成本决策",
-                    0,
-                    feasible=False,
-                    missing=[
-                        k
-                        for k, v in (("textPerGoodToken", text_cost), ("videoPerSecond", video_cost))
-                        if v is None
-                    ],
-                )
-            else:
-                # 单位成本低者优先；文本是延迟敏感的在营业务，只在成本差距显著时让位。
-                cheaper = "video" if video_cost < text_cost else "text"
-                ratio = (max(text_cost, video_cost) / min(text_cost, video_cost)) if min(text_cost, video_cost) > 0 else 1.0
-                if cheaper == "video" and current_workload != "video" and ratio >= self.MIN_BENEFIT_RATIO:
-                    add(
-                        "switch_to_video",
-                        f"视频单位成本 {video_cost:.4f} 低于文本 {text_cost:.4f}（{ratio:.2f}x）",
-                        2,
-                        unit_cost=unit,
-                    )
-                else:
-                    add(
-                        "remain_current",
-                        f"成本对比不足以让位（视频 {video_cost:.4f} vs 文本 {text_cost:.4f}，{ratio:.2f}x）",
-                        1,
-                        unit_cost=unit,
-                    )
-
-        add("no_change", "不改动当前状态（对照基准）", 0)
-        return candidates
-
-    def _select_action(
-        self, candidates: List[Dict[str, Any]], current_state: Optional[Dict[str, Any]]
-    ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
-        """Select best action from candidates."""
-        if not candidates:
-            return None, "NO_CANDIDATES"
-
-        # Filter feasible candidates
-        feasible_candidates = [c for c in candidates if c.get("feasible", False)]
-
-        if not feasible_candidates:
-            return None, "NO_FEASIBLE_CANDIDATES"
-
-        # Select highest priority feasible candidate
-        best_candidate = max(feasible_candidates, key=lambda c: c.get("priority", 0))
-
-        reason = f"Selected based on priority {best_candidate.get('priority', 0)}"
-
-        return best_candidate, reason
-
-    def _check_protection_conditions(
-        self,
-        policy_type: PolicyType,
-        current_state: Optional[Dict[str, Any]],
-        selected_action: Optional[Dict[str, Any]],
-    ) -> Tuple[List[str], List[str]]:
-        """Gate the selected action on data freshness and safety limits."""
-        met: List[str] = []
-        failed: List[str] = []
-
-        if not current_state or not selected_action:
-            failed.append("INSUFFICIENT_STATE_FOR_PROTECTION_CHECK")
-            return met, failed
-
-        utilization = current_state.get("utilization")
-        queue_length = current_state.get("queue_length")
-
-        if utilization is None:
-            failed.append("UTILIZATION_UNKNOWN")
-        elif utilization < 0.95:
-            met.append("UTILIZATION_WITHIN_SAFE_LIMITS")
-        else:
-            failed.append("UTILIZATION_CRITICALLY_HIGH")
-
-        # 队列长度未知时不能说“可接受”——未知不等于 0。
-        if queue_length is None:
-            failed.append("QUEUE_LENGTH_UNKNOWN")
-        elif queue_length < 100:
-            met.append("QUEUE_LENGTH_ACCEPTABLE")
-        else:
-            failed.append("QUEUE_OVERFLOW_RISK")
-
-        # 监控数据过期保护：过期数据不得支撑任何切换。
-        sampled_at = current_state.get("sampled_at")
-        if sampled_at:
-            try:
-                age = (
-                    datetime.now(timezone.utc)
-                    - datetime.fromisoformat(str(sampled_at).replace("Z", "+00:00"))
-                ).total_seconds()
-            except ValueError:
-                age = None
-            if age is None:
-                failed.append("OBSERVATION_TIMESTAMP_UNPARSABLE")
-            elif age < -60.0:
-                failed.append(f"OBSERVATION_FROM_FUTURE:{age:.0f}s")
-            elif age > self.MAX_OBSERVATION_AGE_SECONDS:
-                failed.append(f"OBSERVATION_STALE:{age:.0f}s")
-            else:
-                met.append("OBSERVATION_FRESH")
-        else:
-            failed.append("OBSERVATION_TIMESTAMP_MISSING")
-
-        action = selected_action.get("action", "")
-        if action in ("switch_to_video", "emergency_release"):
-            if current_state.get("switch_cost_seconds") is None:
-                # 没有实测切换成本时，收益无法评估，切换不得通过保护检查。
-                failed.append("SWITCH_COST_UNMEASURED")
-            else:
-                met.append("SWITCH_COST_MEASURED")
-            if action == "emergency_release":
-                met.append("EMERGENCY_BYPASS_ALLOWED")
-        else:
-            met.append("NO_SWITCH_REQUESTED")
-
-        met.append("SERVICE_WINDOW_PROTECTED")
-        return met, failed
-
-    def _predict_benefit(
-        self, selected_action: Optional[Dict[str, Any]], current_state: Optional[Dict[str, Any]]
-    ) -> Optional[Dict[str, Any]]:
-        """Benefit derived from thresholds, observed load and measured switch cost.
-
-        The old version returned 0.7/0.9/0.1 with 0.6/0.8/0.3 confidence — pure
-        decoration. This version either computes a ratio from real inputs or
-        returns ``None`` and says why.
-        """
-        if not selected_action or not current_state:
-            return None
-
-        action = selected_action.get("action", "")
-        utilization = current_state.get("utilization")
-        switch_cost = current_state.get("switch_cost_seconds")
-        samples = current_state.get("switch_cost_samples") or 0
-        window_seconds = float(current_state.get("observation_window_seconds") or 300.0)
-
-        if action == "switch_to_video":
-            if utilization is None or switch_cost in (None, 0):
-                return {
-                    "estimatedBenefitScore": None,
-                    "confidence": 0.0,
-                    "missing": [k for k, v in (("utilization", utilization), ("switch_cost_seconds", switch_cost)) if v in (None, 0)],
-                }
-            recoverable = max(0.0, self.LOW_LOAD_THRESHOLD - utilization) * window_seconds
-            ratio = recoverable / switch_cost
-            return {
-                "estimatedAdditionalWork": "video_generation_capacity",
-                "recoverableSeconds": round(recoverable, 1),
-                "switchCostSeconds": round(switch_cost, 1),
-                "benefitRatio": round(ratio, 3),
-                "estimatedBenefitScore": round(min(1.0, ratio / (ratio + 1.0)), 3),
-                "confidence": round(min(1.0, samples / 5.0) * 0.8, 3),
-                "basis": "recoverable idle time vs measured switch cost",
-            }
-
-        if action == "emergency_release":
-            emergency = self.EMERGENCY_UTILIZATION
-            if utilization is None:
-                return {"estimatedBenefitScore": None, "confidence": 0.0, "missing": ["utilization"]}
-            over = max(0.0, utilization - emergency)
-            span = max(1e-6, 1.0 - emergency)
-            return {
-                "estimatedServiceRestoration": "text_service",
-                "overshootPct": round(over / span * 100.0, 2),
-                "estimatedBenefitScore": round(min(1.0, over / span), 3),
-                "confidence": 0.9 if current_state.get("queue_length") is not None else 0.5,
-                "basis": "load overshoot above emergency threshold",
-            }
-
-        return {
-            "estimatedBenefitScore": 0.0,
-            "confidence": 1.0,
-            "basis": "no change",
-        }
-
-    def _predict_risks(
-        self, selected_action: Optional[Dict[str, Any]], current_state: Optional[Dict[str, Any]]
-    ) -> List[str]:
-        """Predict risks of selected action."""
-        risks = []
-
-        if not selected_action:
-            risks.append("NO_ACTION_SELECTED")
-            return risks
-
-        action = selected_action.get("action", "")
-
-        if action == "switch_to_video":
-            risks.append("POTENTIAL_TEXT_SERVICE_DEGRADATION")
-            risks.append("SWITCHING_OVERHEAD")
-        elif action == "emergency_release":
-            risks.append("INCOMPLETE_VIDEO_JOBS")
-            risks.append("RESOURCE_WASTE")
-
-        return risks
-
-    def _generate_counterfactual(
-        self, selected_action: Optional[Dict[str, Any]], current_state: Optional[Dict[str, Any]]
-    ) -> Optional[Dict[str, Any]]:
-        """Generate counterfactual baseline (what if we did nothing)."""
-        if not current_state:
-            return None
-
-        return {
-            "description": "No change from current state",
-            "estimatedUtilization": current_state.get("utilization", 0.0),
-            "estimatedQueueLength": current_state.get("queue_length", 0),
-            "estimatedServiceImpact": "none",
-        }
-
-    def _collect_evidence_refs(
-        self,
-        current_state: Optional[Dict[str, Any]],
-        policy_config: Optional[Dict[str, Any]] = None,
-    ) -> List[str]:
-        """Concrete provenance for this evaluation (never an empty list)."""
-        refs: List[str] = []
-        if policy_config:
-            refs.append(f"policy:{policy_config.get('policyId')}:{policy_config.get('policyType')}")
-        if not current_state:
-            refs.append("state:missing")
-            return refs
-        refs.append(f"state:sampled_at={current_state.get('sampled_at') or 'unspecified'}")
-        if current_state.get("utilization") is not None:
-            refs.append("state:utilization=measured")
-        if current_state.get("switch_cost_seconds") is not None:
-            refs.append(
-                f"switch_cost:measured:samples={current_state.get('switch_cost_samples', 0)}"
-            )
-        if current_state.get("pending_video_seconds") is not None:
-            refs.append("queue:pending_video_seconds=predicted")
-        if current_state.get("deadline_estimate"):
-            refs.append("deadline:estimate_completion")
-        if current_state.get("unit_cost"):
-            refs.append("cost:unit_cost=measured")
-        for ref in current_state.get("evidence_refs") or []:
-            refs.append(str(ref))
-        return refs
-
     def _save_evaluation(self, evaluation: PolicyEvaluation):
-        """Save evaluation to database."""
         evaluation_hash = evaluation.compute_hash()
-
         with sqlite3.connect(self.db_path) as conn:
             try:
                 conn.execute(
@@ -774,106 +429,105 @@ class PolicyEvaluator:
                 )
                 conn.commit()
             except sqlite3.IntegrityError:
-                # Duplicate evaluation - ignore
                 pass
 
     def get_evaluation(self, evaluation_id: str) -> Optional[PolicyEvaluation]:
-        """Get evaluation by ID."""
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
-
-            cursor = conn.execute(
+            row = conn.execute(
                 "SELECT evaluation_json FROM policy_evaluations WHERE evaluation_id = ?",
                 (evaluation_id,),
-            )
+            ).fetchone()
+        return self._from_json(row["evaluation_json"]) if row else None
 
-            row = cursor.fetchone()
-            if row:
-                eval_dict = json.loads(row["evaluation_json"])
-                return PolicyEvaluation(
-                    evaluation_id=eval_dict["evaluationId"],
-                    policy_id=eval_dict["policyId"],
-                    policy_type=PolicyType(eval_dict["policyType"]),
-                    evaluation_mode=EvaluationMode(eval_dict["evaluationMode"]),
-                    start_time=eval_dict["startTime"],
-                    end_time=eval_dict["endTime"],
-                    input_summary=eval_dict["inputSummary"],
-                    candidates=eval_dict["candidates"],
-                    selected_action=eval_dict["selectedAction"],
-                    selection_reason=eval_dict["selectionReason"],
-                    protection_conditions_met=eval_dict["protectionConditionsMet"],
-                    protection_conditions_failed=eval_dict["protectionConditionsFailed"],
-                    predicted_benefit=eval_dict["predictedBenefit"],
-                    predicted_risks=eval_dict["predictedRisks"],
-                    counterfactual_baseline=eval_dict["counterfactualBaseline"],
-                    evidence_refs=eval_dict["evidenceRefs"],
-                    evaluated_at=eval_dict["evaluatedAt"],
-                )
-            return None
+    @staticmethod
+    def _from_json(raw: str) -> PolicyEvaluation:
+        data = json.loads(raw)
+        return PolicyEvaluation(
+            evaluation_id=data["evaluationId"],
+            policy_id=data["policyId"],
+            policy_type=PolicyType(data["policyType"]),
+            evaluation_mode=EvaluationMode(data["evaluationMode"]),
+            start_time=data["startTime"],
+            end_time=data["endTime"],
+            input_summary=data["inputSummary"],
+            candidates=data["candidates"],
+            selected_action=data["selectedAction"],
+            selection_reason=data["selectionReason"],
+            protection_conditions_met=data["protectionConditionsMet"],
+            protection_conditions_failed=data["protectionConditionsFailed"],
+            predicted_benefit=data["predictedBenefit"],
+            predicted_risks=data["predictedRisks"],
+            counterfactual_baseline=data["counterfactualBaseline"],
+            evidence_refs=data["evidenceRefs"],
+            evaluated_at=data["evaluatedAt"],
+        )
 
     def get_evaluations(
         self, policy_id: Optional[str] = None, limit: int = 100
     ) -> List[PolicyEvaluation]:
-        """Get evaluations, optionally filtered by policy."""
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
-
             query = "SELECT evaluation_json FROM policy_evaluations WHERE 1=1"
-            params = []
-
+            params: List[Any] = []
             if policy_id:
                 query += " AND policy_id = ?"
                 params.append(policy_id)
-
             query += " ORDER BY evaluated_at DESC LIMIT ?"
             params.append(limit)
-
-            cursor = conn.execute(query, params)
-            evaluations = []
-
-            for row in cursor.fetchall():
-                eval_dict = json.loads(row["evaluation_json"])
-                evaluations.append(
-                    PolicyEvaluation(
-                        evaluation_id=eval_dict["evaluationId"],
-                        policy_id=eval_dict["policyId"],
-                        policy_type=PolicyType(eval_dict["policyType"]),
-                        evaluation_mode=EvaluationMode(eval_dict["evaluationMode"]),
-                        start_time=eval_dict["startTime"],
-                        end_time=eval_dict["endTime"],
-                        input_summary=eval_dict["inputSummary"],
-                        candidates=eval_dict["candidates"],
-                        selected_action=eval_dict["selectedAction"],
-                        selection_reason=eval_dict["selectionReason"],
-                        protection_conditions_met=eval_dict["protectionConditionsMet"],
-                        protection_conditions_failed=eval_dict["protectionConditionsFailed"],
-                        predicted_benefit=eval_dict["predictedBenefit"],
-                        predicted_risks=eval_dict["predictedRisks"],
-                        counterfactual_baseline=eval_dict["counterfactualBaseline"],
-                        evidence_refs=eval_dict["evidenceRefs"],
-                        evaluated_at=eval_dict["evaluatedAt"],
-                    )
-                )
-
-            return evaluations
+            rows = conn.execute(query, params).fetchall()
+        return [self._from_json(row["evaluation_json"]) for row in rows]
 
     def make_scheduling_decision(
         self,
         current_state: Dict[str, Any],
         constraints: Dict[str, Any],
     ) -> SchedulingDecision:
-        """Make a scheduling decision based on current state and constraints."""
-        decision_id = f"decision-{uuid.uuid4().hex[:12]}"
-        timestamp = utc_now().isoformat() + "Z"
+        """Compatibility shim: evaluate through ``decision_center`` as well."""
+        import decision_center
 
-        # Extract state information
-        current_workload = current_state.get("current_workload", "unknown")
-        utilization = current_state.get("utilization", 0.0)
-        queue_length = current_state.get("queue_length", 0)
-        available_capacity = current_state.get("available_capacity", 0.0)
+        now_dt = datetime.now(timezone.utc)
+        utilization = current_state.get("utilization")
+        switch_cost = current_state.get("switch_cost_seconds")
+        if utilization is not None and utilization > self.HIGH_LOAD_THRESHOLD:
+            verdict = {
+                "action": "switch_to_text",
+                "message": f"High utilization ({utilization:.2%}) exceeds threshold ({self.HIGH_LOAD_THRESHOLD:.2%})",
+                "confirmed": True,
+            }
+        elif utilization is not None and utilization < self.LOW_LOAD_THRESHOLD:
+            message = f"Low utilization ({utilization:.2%}) below threshold ({self.LOW_LOAD_THRESHOLD:.2%})"
+            if switch_cost is None:
+                verdict = {
+                    "action": "remain_current",
+                    "message": message + "；但缺少实测切换成本，暂不执行切换",
+                    "confirmed": True,
+                }
+            else:
+                verdict = {"action": "switch_to_video", "message": message, "confirmed": True}
+        else:
+            verdict = {
+                "action": "remain_current",
+                "message": f"Utilization ({utilization}) within acceptable range or unknown",
+                "confirmed": True,
+            }
 
-        # Make decision based on utilization and constraints
-        # 置信度来自证据完整度，而不是固定常数。
+        workload_name = str(current_state.get("current_workload") or "unknown")
+        decision = decision_center.evaluate(
+            dict(current_state),
+            [{"name": workload_name, "type": "legacy"}],
+            {"optimization": "legacy_scheduling_decision"},
+            {"debounce": verdict},
+            now=now_dt,
+            mode="shadow",
+            policy_id="legacy-load-watermark",
+            policy_version="v1",
+            policy={"strategy": "load_watermark", "policy_config": {}},
+        )
+        legacy = decision.get("legacy") or {}
+        selected = legacy.get("selected_action") or verdict
+        legacy_action = selected.get("action", "remain_current")
+
         evidence_points = sum(
             1
             for key in ("utilization", "queue_length", "switch_cost_seconds", "sampled_at")
@@ -881,84 +535,48 @@ class PolicyEvaluator:
         )
         confidence = round(0.25 + 0.15 * evidence_points, 3)
 
-        if utilization is not None and utilization > self.HIGH_LOAD_THRESHOLD:
-            action = "emergency_release"
-            reason = f"High utilization ({utilization:.2%}) exceeds threshold ({self.HIGH_LOAD_THRESHOLD:.2%})"
-        elif utilization is not None and utilization < self.LOW_LOAD_THRESHOLD:
-            action = "switch_to_video"
-            reason = f"Low utilization ({utilization:.2%}) below threshold ({self.LOW_LOAD_THRESHOLD:.2%})"
-            if current_state.get("switch_cost_seconds") is None:
-                # 没有实测切换成本时，低载也不直接切；先降级为保持。
-                action = "remain_current"
-                reason += "；但缺少实测切换成本，暂不执行切换"
-        else:
-            action = "remain_current"
-            reason = f"Utilization ({utilization}) within acceptable range or unknown"
-
-        # 切换耗时必须来自实测，没有实测就明说不知道。
-        predicted_switch_time = current_state.get("switch_cost_seconds")
-        if predicted_switch_time is None and action in ("switch_to_video", "emergency_release"):
-            predicted_switch_time = None
-
-        # Predict service impact
-        service_impact = None
-        if action == "emergency_release":
+        if legacy_action == "emergency_release":
             service_impact = {
                 "textServiceImpact": "restored",
                 "videoServiceImpact": "interrupted",
                 "estimatedDowntimeSeconds": 60,
             }
-        elif action == "switch_to_video":
+        elif legacy_action == "switch_to_video":
             service_impact = {
                 "textServiceImpact": "degraded",
                 "videoServiceImpact": "started",
                 "estimatedPerformanceImpact": "moderate",
             }
+        else:
+            service_impact = None
 
-        # Generate alternatives
-        alternatives = []
-        if action != "no_change":
-            alternatives.append({
-                "action": "no_change",
-                "description": "Remain in current state",
-                "estimatedBenefit": 0.1,
-                "estimatedRisk": 0.2,
-            })
-
-        if action != "emergency_release" and utilization > 0.5:
-            alternatives.append({
-                "action": "emergency_release",
-                "description": "Emergency release for text service",
-                "estimatedBenefit": 0.8,
-                "estimatedRisk": 0.6,
-            })
-
-        decision = SchedulingDecision(
-            decision_id=decision_id,
-            timestamp=timestamp,
-            current_workload=current_workload,
-            available_capacity=available_capacity,
-            queue_length=queue_length,
-            action=action,
-            reason=reason,
+        alternatives = [
+            {"action": item.get("action"), "description": item.get("reason")}
+            for item in (decision.get("explanation") or {}).get("rejected_alternatives", [])
+        ]
+        scheduling_decision = SchedulingDecision(
+            decision_id=decision["decision_id"],
+            timestamp=decision["timestamp"],
+            current_workload=current_state.get("current_workload", "unknown"),
+            available_capacity=current_state.get("available_capacity", 0.0),
+            queue_length=current_state.get("queue_length", 0),
+            action=legacy_action,
+            reason=str(selected.get("description") or (decision["explanation"]["reasons"] or [""])[0]),
             confidence=confidence,
             constraints=constraints,
-            predicted_switch_time_seconds=predicted_switch_time,
+            predicted_switch_time_seconds=switch_cost
+            if legacy_action in ("switch_to_video", "emergency_release")
+            else None,
             predicted_service_impact=service_impact,
             alternatives_considered=alternatives,
         )
-
-        # Save decision
-        self._save_decision(decision)
-
-        return decision
+        self._save_decision(scheduling_decision)
+        return scheduling_decision
 
     def _save_decision(self, decision: SchedulingDecision):
-        """Save scheduling decision to database."""
         decision_hash = hashlib.sha256(
             json.dumps(decision.to_dict(), sort_keys=True).encode()
         ).hexdigest()
-
         with sqlite3.connect(self.db_path) as conn:
             try:
                 conn.execute(
@@ -976,37 +594,32 @@ class PolicyEvaluator:
                 )
                 conn.commit()
             except sqlite3.IntegrityError:
-                # Duplicate decision - ignore
                 pass
 
     def get_decision(self, decision_id: str) -> Optional[SchedulingDecision]:
-        """Get scheduling decision by ID."""
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
-
-            cursor = conn.execute(
+            row = conn.execute(
                 "SELECT decision_json FROM scheduling_decisions WHERE decision_id = ?",
                 (decision_id,),
-            )
-
-            row = cursor.fetchone()
-            if row:
-                decision_dict = json.loads(row["decision_json"])
-                return SchedulingDecision(
-                    decision_id=decision_dict["decisionId"],
-                    timestamp=decision_dict["timestamp"],
-                    current_workload=decision_dict["currentWorkload"],
-                    available_capacity=decision_dict["availableCapacity"],
-                    queue_length=decision_dict["queueLength"],
-                    action=decision_dict["action"],
-                    reason=decision_dict["reason"],
-                    confidence=decision_dict["confidence"],
-                    constraints=decision_dict["constraints"],
-                    predicted_switch_time_seconds=decision_dict["predictedSwitchTimeSeconds"],
-                    predicted_service_impact=decision_dict["predictedServiceImpact"],
-                    alternatives_considered=decision_dict["alternativesConsidered"],
-                )
+            ).fetchone()
+        if not row:
             return None
+        data = json.loads(row["decision_json"])
+        return SchedulingDecision(
+            decision_id=data["decisionId"],
+            timestamp=data["timestamp"],
+            current_workload=data["currentWorkload"],
+            available_capacity=data["availableCapacity"],
+            queue_length=data["queueLength"],
+            action=data["action"],
+            reason=data["reason"],
+            confidence=data["confidence"],
+            constraints=data["constraints"],
+            predicted_switch_time_seconds=data["predictedSwitchTimeSeconds"],
+            predicted_service_impact=data["predictedServiceImpact"],
+            alternatives_considered=data["alternativesConsidered"],
+        )
 
 
 # Global singleton

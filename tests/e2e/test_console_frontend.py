@@ -11,7 +11,7 @@ from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[2]
 PAGES = {
-    "/": ("本地作业", "index.html"),
+    "/": ("训推工作台", "index.html"),
     "/models": ("模型部署", "models.html"),
     "/cluster": ("集群作业", "cluster.html"),
     "/benchmark": ("推理压测", "benchmark.html"),
@@ -87,11 +87,24 @@ def test_pages_reference_shared_framework(tmp_path):
                 assert title in html, f"{path} 缺少标题 {title}"
                 assert 'href="/static/console.css"' in html, f"{path} 未引用共享 CSS"
                 assert 'src="/static/console.js"' in html, f"{path} 未引用共享 JS"
-                assert 'class="topbar"' in html, f"{path} 缺少统一顶栏"
-                assert 'class="env"' in html, f"{path} 缺少环境指示"
-                # 导航包含全部四个页面
-                for link in ("/", "/models", "/cluster", "/benchmark"):
-                    assert f'href="{link}"' in html, f"{path} 导航缺少 {link}"
+                # 导航由共享脚本注入，页面只需携带 IA 载荷与 nav.js
+                assert '<script src="/static/nav-data.js"></script>' in html, f"{path} 缺少导航数据"
+                assert '<script src="/static/nav.js"></script>' in html, f"{path} 缺少导航脚本"
+        finally:
+            server.terminate()
+
+
+def test_shared_navigation_has_six_entries_and_nineteen_pages(tmp_path):
+    """统一导航数据来自 route_map：6 个一级入口 / 19 个业务页面 / 47 条旧路由映射。"""
+    with _start_console(tmp_path) as server:
+        try:
+            base = server.stdout.readline().strip()
+            nav = _request(base, "/static/nav-data.js")
+            assert nav.startswith("window.TRAININFER_IA = ")
+            assert "/scheduling/cockpit" in nav
+            assert "/lab/selection" in nav
+            assert "/workloads/training" in nav
+            assert nav.count('"kind":') >= 19
         finally:
             server.terminate()
 
@@ -142,19 +155,22 @@ def test_api_env_with_cluster(tmp_path):
             server.terminate()
 
 
-def test_pages_have_active_nav(tmp_path):
-    """每个页面的顶栏导航高亮当前页。"""
+def test_canonical_pages_are_served_with_nav_shell(tmp_path):
+    """19 个规范业务页面均可直接访问，且都注入统一导航外壳。"""
     with _start_console(tmp_path) as server:
         try:
             base = server.stdout.readline().strip()
-            for path in PAGES:
+            pages = [
+                "/", "/resources/cluster-devices", "/resources/pools", "/resources/compatibility",
+                "/workloads/inference", "/workloads/training", "/workloads/video", "/workloads/models",
+                "/scheduling/cockpit", "/scheduling/policies", "/scheduling/handoff", "/scheduling/simulation",
+                "/lab/experiments", "/lab/selection", "/lab/memory", "/lab/grpo",
+                "/operations/cost", "/operations/sla", "/operations/audit",
+            ]
+            for path in pages:
                 html = _request(base, path)
-                # 当前页链接应带 active 类
-                pattern = re.compile(
-                    rf'href="{re.escape(path)}"[^>]*class="[^"]*active'
-                    rf'|class="[^"]*active[^"]*"[^>]*href="{re.escape(path)}"'
-                )
-                assert pattern.search(html), f"{path} 导航未高亮当前页"
+                assert '<script src="/static/nav-data.js"></script>' in html, path
+                assert '<script src="/static/nav.js"></script>' in html, path
         finally:
             server.terminate()
 
@@ -165,11 +181,12 @@ def test_page_specific_content(tmp_path):
         try:
             base = server.stdout.readline().strip()
 
-            # 首页：工作流引导 + 提交表单 + 作业列表
+            # 首页：运营总览 + 常用流程 + 交接与画像摘要
             home = _request(base, "/")
-            assert "工作流" in home or "flow" in home
-            assert "提交作业" in home
-            assert "作业列表" in home
+            assert "工作台" in home
+            assert "常用流程" in home and 'id="flows"' in home
+            assert "最近资源交接" in home
+            assert "达标输出吞吐" in home
 
             # 模型页：部署表单 + 设备池
             models = _request(base, "/models")

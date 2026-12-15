@@ -25,6 +25,7 @@ import urllib.error  # noqa: E402 - used to translate sidecar HTTP errors
 from capacity import CapacityRecord, utc_now_iso
 from capacity import validate as capacity_validate
 from store import ConsoleStore
+import route_map
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "1.0.0"
@@ -1166,7 +1167,8 @@ def _run_handoff_async(operation_id: str):
     threading.Thread(target=run, daemon=True).start()
 
 
-NAV_TAG = b'<script src="/static/nav.js"></script>'
+NAV_DATA_TAG = b'<script src="/static/nav-data.js"></script>'
+NAV_TAG = NAV_DATA_TAG + b'<script src="/static/nav.js"></script>'
 
 
 _QUANTITY_SUFFIX = {
@@ -1225,8 +1227,13 @@ def inject_nav(body):
     if not isinstance(body, (bytes, bytearray)):
         return body
     data = bytes(body)
-    if NAV_TAG in data or b"data-tfnav" in data:
+    if b"data-tfnav" in data:
         return data
+    if NAV_TAG in data:
+        return data
+    legacy_tag = b'<script src="/static/nav.js"></script>'
+    if legacy_tag in data:
+        return data.replace(legacy_tag, NAV_TAG, 1)
     lowered = data.lower()
     index = lowered.rfind(b"</body>")
     if index == -1:
@@ -2729,6 +2736,50 @@ class Handler(BaseHTTPRequestHandler):
         ) as error:
             return self.send_error(502, str(error))
 
+    def _send_page_file(self, relative):
+        """Send one HTML page from console/ with the shared navigation injected."""
+        base = Path(__file__).parent
+        target = (base / relative).resolve()
+        if base.resolve() not in target.parents or not target.is_file():
+            self.send_error(404, "页面文件不存在")
+            return True
+        self.send(200, target.read_bytes(), "text/html; charset=utf-8", headers={"Cache-Control": "no-store"})
+        return True
+
+    def _redirect(self, location):
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self._last_status = 302
+
+    def serve_page_route(self, path):
+        """M1 canonical pages and legacy redirects.
+
+        Returns True when this handler has produced the response. Non-page
+        paths fall through to the existing API/page routing untouched.
+        """
+        parts = urlsplit(self.path)
+        query = parts.query
+        # Workload detail pages (training / inference) keep the object id in
+        # the query string across every tab.
+        if path in ("/workloads/training/detail", "/workloads/inference/detail"):
+            return self._send_page_file("workload-detail.html")
+        if path in route_map.PAGE_BY_PATH:
+            tab_key = parse_qs(query).get("tab", [None])[0]
+            resolved = route_map.resolve_tab(path, tab_key)
+            if resolved and resolved.get("file"):
+                return self._send_page_file(resolved["file"])
+            self.send_error(404, "页面不存在")
+            return True
+        if path in route_map.LEGACY_TO_PAGE:
+            location = route_map.redirect_location(path, query)
+            if location:
+                self._redirect(location)
+                return True
+            return False
+        return False
+
     def serve_static(self, path):
         """Serve files under console/static/ with correct content type."""
         name = path[len("/static/") :]
@@ -3089,9 +3140,7 @@ class Handler(BaseHTTPRequestHandler):
     # 模型版本仓库
     # ------------------------------------------------------------------
     def model_repo_list_handler(self):
-        print("[DEBUG] 调用 model_repo_list_handler")
         models = model_repo_list()
-        print(f"[DEBUG] model_repo_list 返回了 {len(models)} 个模型")
         self.send(200, {"items": models, "total": len(models)})
 
     def model_repo_detail(self, name):
@@ -3557,8 +3606,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.verl_logs(verl_log[1])
         if path == "/api/env":
             return self.serve_env()
+        if path == "/static/nav-data.js":
+            return self.send(
+                200,
+                route_map.nav_data_js().encode("utf-8"),
+                "application/javascript; charset=utf-8",
+                headers={"Cache-Control": "no-store"},
+            )
         if path.startswith("/static/"):
             return self.serve_static(path)
+        if not path.startswith("/api/") and self.serve_page_route(path):
+            return
         if path == "/api/cluster/tidal-admission":
             return self.tidal_admission()
         if path == "/api/handoff-status":
@@ -4097,6 +4155,118 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_error(400, f"参数错误: {e}")
             except Exception as e:  # noqa: BLE001
                 return self.send_error(500, f"交接时刻计算失败: {e}")
+
+        # M2 统一智能调度决策中心（同一策略入口；evaluate 本身无副作用）
+        if path == "/api/v2/scheduling/decisions":
+            import decision_center
+            try:
+                query = parse_qs(urlsplit(self.path).query)
+                limit = int(query.get("limit", ["20"])[0])
+                mode = query.get("mode", [None])[0]
+                decision_id = query.get("decisionId", [None])[0]
+                store = decision_center.DecisionStore(DATA / "decision_center.db")
+                if decision_id:
+                    decision = store.get(decision_id)
+                    if decision is None:
+                        return self.send_error(404, "调度决策记录不存在")
+                    return self.send(200, {"decision": decision})
+                rows = store.recent(limit=limit, mode=mode)
+                return self.send(200, {"decisions": rows, "count": len(rows)})
+            except ValueError:
+                return self.send_error(400, "decisionId/limit 参数非法")
+            except Exception as e:  # noqa: BLE001
+                return self.send_error(500, f"调度决策记录查询失败: {e}")
+
+        if path == "/api/v2/scheduling/objectives/sample":
+            import decision_center
+            return self.send(200, {
+                "objectives": decision_center.SAMPLE_OBJECTIVES,
+                "yaml": decision_center.SAMPLE_OBJECTIVES_YAML,
+                "modes": list(decision_center.MODES),
+                "schemaVersion": decision_center.SCHEMA_VERSION,
+            })
+
+        # 真实运行时快照：只汇总实测本地状态，缺失字段原样报告
+        if path == "/api/v2/scheduling/snapshot":
+            import runtime_snapshot
+            try:
+                query = parse_qs(urlsplit(self.path).query)
+                pool_id = query.get("poolId", ["default"])[0] or "default"
+                max_age = float(query.get("maxAge", ["300"])[0])
+                if max_age <= 0:
+                    raise ValueError("maxAge 必须为正数")
+                snapshot = runtime_snapshot.build_runtime_snapshot(
+                    pool_id, DATA, max_sample_age_seconds=max_age
+                )
+                return self.send(200, snapshot)
+            except ValueError as e:
+                return self.send_error(400, f"参数错误: {e}")
+            except Exception as e:  # noqa: BLE001
+                return self.send_error(500, f"运行时快照构建失败: {e}")
+
+        # Active 策略注册表（只读查询）
+        if path == "/api/v2/policies/registry":
+            import policy_registry
+            try:
+                query = parse_qs(urlsplit(self.path).query)
+                policy_id = query.get("policyId", [None])[0]
+                registry = policy_registry.PolicyRegistry(DATA / "policy_registry.db")
+                versions = registry.list_versions(policy_id)
+                active_by_policy = {}
+                for item in versions:
+                    if item["status"] == "active":
+                        active_by_policy[item["policyId"]] = item
+                return self.send(200, {
+                    "versions": versions,
+                    "count": len(versions),
+                    "active": active_by_policy,
+                })
+            except Exception as e:  # noqa: BLE001
+                return self.send_error(500, f"策略注册表查询失败: {e}")
+
+        # 授权执行器：审计记录与运行状态
+        if path == "/api/v2/scheduling/executions":
+            import authorized_executor
+            try:
+                query = parse_qs(urlsplit(self.path).query)
+                pool_id = query.get("poolId", [None])[0]
+                limit = int(query.get("limit", ["50"])[0])
+                executor = authorized_executor.get_authorized_executor(DATA)
+                actions = executor.list_actions(pool_id=pool_id, limit=limit)
+                return self.send(200, {"actions": actions, "count": len(actions)})
+            except ValueError:
+                return self.send_error(400, "limit 参数非法")
+            except Exception as e:  # noqa: BLE001
+                return self.send_error(500, f"执行审计查询失败: {e}")
+
+        if path == "/api/v2/scheduling/executor/status":
+            import authorized_executor
+            try:
+                executor = authorized_executor.get_authorized_executor(DATA)
+                return self.send(200, executor.status())
+            except Exception as e:  # noqa: BLE001
+                return self.send_error(500, f"执行器状态查询失败: {e}")
+
+        # 回放决策列表（通过统一 decision_center 以 replay 模式产生）
+        if path == "/api/v2/replay/decisions":
+            import historical_replay
+            try:
+                query = parse_qs(urlsplit(self.path).query)
+                session_id = query.get("sessionId", [None])[0]
+                if not session_id:
+                    return self.send_error(400, "sessionId 必填")
+                limit = int(query.get("limit", ["50"])[0])
+                replay = historical_replay.get_historical_replay(DATA / "replay.db")
+                decisions = replay.list_replay_decisions(session_id, limit=limit)
+                return self.send(200, {
+                    "sessionId": session_id,
+                    "decisions": decisions,
+                    "count": len(decisions),
+                })
+            except ValueError:
+                return self.send_error(400, "limit 参数非法")
+            except Exception as e:  # noqa: BLE001
+                return self.send_error(500, f"回放决策查询失败: {e}")
 
         # Issue 11: GET /api/v2/handoffs/{id} — 当前阶段、最新观测、截止时间、
         # 可重试性、events、nextSeq（SOLUTION.md 契约）。
@@ -6704,6 +6874,288 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(403, "仅限本机控制台提交", _audit=path)
         if path == "/api/cluster/config":
             return self.cluster_config_post()
+        if path == "/api/v2/scheduling/decision":
+            import decision_center
+            import runtime_snapshot
+            import policy_registry
+            try:
+                import yaml
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 262144:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+                if not isinstance(body, dict):
+                    raise ValueError("请求体必须是 JSON 对象")
+                if body.get("objectivesYaml"):
+                    parsed = yaml.safe_load(body["objectivesYaml"]) or {}
+                    if not isinstance(parsed, dict):
+                        raise ValueError("objectivesYaml 必须解析为对象")
+                    body.setdefault("objectives", parsed.get("objectives") or {})
+                    if parsed.get("workloads") is not None:
+                        body["workloads"] = parsed["workloads"]
+                workloads = body.get("workloads")
+                objectives = body.get("objectives") or {}
+                mode = body.get("mode", "shadow")
+                raw_now = body.get("now")
+                now = (
+                    datetime.fromisoformat(str(raw_now).replace("Z", "+00:00"))
+                    if raw_now else datetime.now(timezone.utc)
+                )
+                if now.tzinfo is None:
+                    now = now.replace(tzinfo=timezone.utc)
+
+                pool_id = str(body.get("poolId") or "default")
+                if isinstance(body.get("snapshot"), dict):
+                    snapshot = dict(body["snapshot"])
+                    pool_id = str(snapshot.get("pool_id") or pool_id)
+                    snapshot["pool_id"] = pool_id
+                    if "pending_jobs" not in snapshot:
+                        snapshot["pending_jobs"] = decision_center.load_pending_jobs(
+                            DATA / "queue.db", pool_id
+                        )
+                else:
+                    snapshot = runtime_snapshot.build_runtime_snapshot(
+                        pool_id, DATA, now=now
+                    )
+                    if isinstance(workloads, list):
+                        snapshot = runtime_snapshot.apply_workload_mapping(
+                            snapshot, workloads
+                        )
+
+                if isinstance(body.get("history"), dict):
+                    history = body["history"]
+                else:
+                    history = decision_center.build_history(
+                        snapshot.get("pending_jobs") or [],
+                        queue_db=DATA / "queue.db",
+                        handoff_db=DATA / "handoff_executor.db",
+                    )
+
+                registry = policy_registry.PolicyRegistry(DATA / "policy_registry.db")
+                requested_policy = (
+                    body.get("policy") if isinstance(body.get("policy"), dict) else {}
+                )
+                policy_id = str(
+                    body.get("policyId")
+                    or requested_policy.get("id")
+                    or policy_registry.DEFAULT_POLICY_ID
+                )
+                requested_version = body.get("policyVersion") or requested_policy.get(
+                    "version"
+                )
+                active = registry.active(policy_id)
+                if mode == "production":
+                    if active is None:
+                        return self.send_error(
+                            409,
+                            f"策略 {policy_id} 没有 active 版本，拒绝生成 production 决策",
+                        )
+                    if requested_version and str(requested_version) != active["version"]:
+                        return self.send_error(
+                            409,
+                            f"production 决策只能使用 Active 版本 {active['version']}",
+                        )
+                    policy_version = active["version"]
+                    policy = dict(active["config"])
+                else:
+                    policy_version = str(
+                        requested_version or (active["version"] if active else "v1")
+                    )
+                    stored = registry.get(policy_id, policy_version)
+                    if stored is not None:
+                        policy = {**stored["config"], **requested_policy}
+                    else:
+                        policy = dict(requested_policy)
+
+                result = decision_center.evaluate(
+                    snapshot, workloads, objectives, history, now=now,
+                    mode=mode,
+                    policy_id=policy_id,
+                    policy_version=policy_version,
+                    policy=policy,
+                )
+                if body.get("record", True):
+                    decision_center.DecisionStore(DATA / "decision_center.db").record(result)
+                return self.send(200, result)
+            except (ValueError, TypeError, yaml.YAMLError) as e:
+                return self.send_error(400, f"参数错误: {e}")
+            except Exception as e:  # noqa: BLE001
+                return self.send_error(500, f"调度决策评估失败: {e}")
+
+        if path == "/api/v2/policies/registry/register":
+            import policy_registry
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 65536:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+                if not isinstance(body, dict):
+                    raise ValueError("请求体必须是 JSON 对象")
+                registry = policy_registry.PolicyRegistry(DATA / "policy_registry.db")
+                record = registry.register(
+                    policy_id=body.get("policyId"),
+                    version=body.get("version"),
+                    config=body.get("config"),
+                    created_by=body.get("createdBy"),
+                    note=body.get("note"),
+                )
+                return self.send(201, {"version": record, "activated": False})
+            except policy_registry.PolicyRegistryError as e:
+                return self.send_error(400, str(e))
+            except (ValueError, TypeError) as e:
+                return self.send_error(400, f"参数错误: {e}")
+            except Exception as e:  # noqa: BLE001
+                return self.send_error(500, f"策略版本注册失败: {e}")
+
+        if path == "/api/v2/policies/registry/activate":
+            import policy_registry
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 16384:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+                if not isinstance(body, dict):
+                    raise ValueError("请求体必须是 JSON 对象")
+                registry = policy_registry.PolicyRegistry(DATA / "policy_registry.db")
+                result = registry.activate(
+                    body.get("policyId"),
+                    body.get("version"),
+                    confirm=body.get("confirm") is True,
+                    activated_by=body.get("activatedBy"),
+                )
+                return self.send(200, result)
+            except policy_registry.PolicyRegistryError as e:
+                return self.send_error(400, str(e))
+            except (ValueError, TypeError) as e:
+                return self.send_error(400, f"参数错误: {e}")
+            except Exception as e:  # noqa: BLE001
+                return self.send_error(500, f"策略版本激活失败: {e}")
+
+        if path == "/api/v2/scheduling/execute":
+            import decision_center
+            import authorized_executor
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 65536:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+                if not isinstance(body, dict):
+                    raise ValueError("请求体必须是 JSON 对象")
+                decision_id = str(body.get("decisionId") or "").strip()
+                if not decision_id:
+                    raise ValueError("decisionId 必填")
+                store = decision_center.DecisionStore(DATA / "decision_center.db")
+                decision = store.get(decision_id)
+                if decision is None:
+                    return self.send_error(404, "调度决策记录不存在")
+                executor = authorized_executor.get_authorized_executor(DATA)
+                if _handoff_execution_enabled():
+                    def _runner(operation_id: str):
+                        _run_handoff_async(operation_id)
+                        return {"started": True, "operationId": operation_id}
+
+                    executor.runner = _runner
+                result = executor.submit(
+                    decision,
+                    authorized_by=body.get("authorizedBy"),
+                    confirm=body.get("confirm") is True,
+                )
+                status_code = 200
+                if result.get("status") == "blocked":
+                    status_code = 409
+                elif result.get("status") == "rejected" and not result.get("duplicate"):
+                    status_code = 403
+                return self.send(status_code, result)
+            except authorized_executor.ExecutorError as e:
+                return self.send_error(400, str(e))
+            except (ValueError, TypeError) as e:
+                return self.send_error(400, f"参数错误: {e}")
+            except Exception as e:  # noqa: BLE001
+                return self.send_error(500, f"授权执行失败: {e}")
+
+        if path == "/api/v2/scheduling/executor/recover":
+            import authorized_executor
+            try:
+                size = int(self.headers.get("Content-Length", "0") or 0)
+                body = {}
+                if 0 < size <= 16384:
+                    body = json.loads(self.rfile.read(size))
+                if not isinstance(body, dict):
+                    raise ValueError("请求体必须是 JSON 对象")
+                raw_now = body.get("now")
+                now = (
+                    datetime.fromisoformat(str(raw_now).replace("Z", "+00:00"))
+                    if raw_now else None
+                )
+                executor = authorized_executor.get_authorized_executor(DATA)
+                return self.send(
+                    200, executor.recover(pool_id=body.get("poolId"), now=now)
+                )
+            except authorized_executor.ExecutorError as e:
+                return self.send_error(400, str(e))
+            except (ValueError, TypeError) as e:
+                return self.send_error(400, f"参数错误: {e}")
+            except Exception as e:  # noqa: BLE001
+                return self.send_error(500, f"执行器恢复失败: {e}")
+
+        execution_complete = re.fullmatch(
+            r"/api/v2/scheduling/executions/([A-Za-z0-9-]+)/complete", path
+        )
+        if execution_complete:
+            import authorized_executor
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 16384:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+                if not isinstance(body, dict):
+                    raise ValueError("请求体必须是 JSON 对象")
+                executor = authorized_executor.get_authorized_executor(DATA)
+                result = executor.complete(
+                    execution_complete.group(1),
+                    str(body.get("status") or ""),
+                    detail=body.get("detail") if isinstance(body.get("detail"), dict) else None,
+                    error=body.get("error"),
+                )
+                return self.send(200, result)
+            except authorized_executor.ExecutorError as e:
+                return self.send_error(400, str(e))
+            except (ValueError, TypeError) as e:
+                return self.send_error(400, f"参数错误: {e}")
+            except Exception as e:  # noqa: BLE001
+                return self.send_error(500, f"执行动作更新失败: {e}")
+
+        if path == "/api/v2/replay/evaluate":
+            import historical_replay
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 262144:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+                if not isinstance(body, dict):
+                    raise ValueError("请求体必须是 JSON 对象")
+                session_id = str(body.get("sessionId") or "").strip()
+                event_id = str(body.get("eventId") or "").strip()
+                if not session_id or not event_id:
+                    raise ValueError("sessionId 与 eventId 必填")
+                replay = historical_replay.get_historical_replay(DATA / "replay.db")
+                result = replay.evaluate_event(
+                    session_id=session_id,
+                    event_id=event_id,
+                    workloads=body.get("workloads"),
+                    objectives=body.get("objectives") or {},
+                    history=body.get("history") if isinstance(body.get("history"), dict) else {},
+                    now=body.get("now"),
+                    policy_id=str(body.get("policyId") or "smart-tide"),
+                    policy_version=str(body.get("policyVersion") or "v1"),
+                    policy=body.get("policy") if isinstance(body.get("policy"), dict) else {},
+                )
+                return self.send(200, result)
+            except (ValueError, TypeError) as e:
+                return self.send_error(400, f"参数错误: {e}")
+            except Exception as e:  # noqa: BLE001
+                return self.send_error(500, f"回放决策评估失败: {e}")
+
         if path == "/api/v2/scheduling/debounce":
             import switch_debounce
 
@@ -8385,7 +8837,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not 0 < size <= 8192:
                     raise ValueError("请求体过大或为空")
                 body = json.loads(self.rfile.read(size))
-                run = exp.create_run(
+                run_record = exp.create_run(
                     mode=body.get("mode"),
                     model_name=body.get("modelName"),
                     gpu_count=body.get("gpuCount"),
@@ -8393,7 +8845,7 @@ class Handler(BaseHTTPRequestHandler):
                     policy_version=body.get("policyVersion"),
                     run_id=body.get("runId"),
                 )
-                return self.send(201, run, _audit=path)
+                return self.send(201, run_record, _audit=path)
             except ValueError as e:
                 return self.send_error(400, str(e))
             except Exception as e:
@@ -9829,21 +10281,34 @@ if __name__ == "__main__":
     # 必须在模块导入前指向 --data 目录，否则测试与生产数据会混写到 data/。
     os.environ["TRAININFER_DATA_DIR"] = str(DATA)
     _set_store(ConsoleStore(DATA))
+    # 重启恢复：上次进程遗留的 in-flight 执行动作标记为 interrupted 并释放租约，
+    # 不自动续跑任何动作（见 authorized_executor.recover）。
+    try:
+        import authorized_executor
+
+        _recovered = authorized_executor.get_authorized_executor(DATA).recover()
+        if _recovered.get("interrupted") or _recovered.get("releasedLocks"):
+            print(
+                "[console] executor startup recovery: "
+                f"{len(_recovered['interrupted'])} interrupted, "
+                f"{len(_recovered['releasedLocks'])} stale lock(s) released",
+                file=sys.stderr,
+                flush=True,
+            )
+    except Exception as _exc:  # noqa: BLE001
+        print(f"[console] executor startup recovery skipped: {_exc}", file=sys.stderr, flush=True)
     # Origin allowlist: CLI > env > default localhost. Used only when auth is off.
     # When nothing is configured we use a sentinel and resolve the default to the
     # actually-bound port below (matters for --port 0 / random-port tests).
     # Use a mutable set so reassignment in __main__ is visible to functions
     # that closed over the module-level name.
     _origin_source = args.allowed_origins or os.environ.get("CONSOLE_ALLOWED_ORIGINS")
-    print(f"[DEBUG] _origin_source: {_origin_source!r}")
     if _origin_source:
         ALLOWED_ORIGINS.update(
             o.strip() for o in _origin_source.split(",") if o.strip()
         )
-        print(f"[DEBUG] ALLOWED_ORIGINS after update: {ALLOWED_ORIGINS}")
     else:
         ALLOWED_ORIGINS.clear()  # empty = fill in from bound port below
-        print(f"[DEBUG] ALLOWED_ORIGINS cleared, will be set after bind")
     # Cluster: CLI args take priority, then persisted cluster.json
     saved_cfg = load_cluster_config()
     if args.kube_context:
@@ -9883,7 +10348,6 @@ if __name__ == "__main__":
     with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
         if not ALLOWED_ORIGINS:
             ALLOWED_ORIGINS.add(f"http://127.0.0.1:{server.server_port}")
-        print(f"[DEBUG] Final ALLOWED_ORIGINS: {ALLOWED_ORIGINS}")
         save_idempotency(load_idempotency())
         # B. Kill any worker that survived the previous console lifetime
         # (its PID is recorded in DATA/*.pid). This must run BEFORE the

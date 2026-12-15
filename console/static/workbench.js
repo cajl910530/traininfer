@@ -3,13 +3,13 @@
   const {api,esc} = window.Console;
   const flows = [
     ['部署与验证模型','把模型部署到集群，再发送请求检查响应。','#72aaff','M12 2 3 7v10l9 5 9-5V7zM3 7l9 5 9-5M12 12v10',
-      [['接入集群','/cluster-access'],['部署模型','/models'],['在线推理','/model-inference']]],
+      [['接入集群','/resources/cluster-devices?tab=access'],['部署模型','/workloads/models?tab=deploy'],['在线推理','/workloads/inference?tab=online']]],
     ['训练与评估','提交 GRPO 训练，跟踪作业状态和模型表现。','#b19bff','M4 19V8m6 11V3m6 16v-7m5 7V6',
-      [['提交 GRPO','/cluster#grpo'],['查看作业','/cluster'],['模型评估','/evaluation']]],
+      [['提交 GRPO','/workloads/training?tab=submit#grpo'],['查看作业','/workloads/training'],['模型评估','/workloads/models?tab=evaluation']]],
     ['潮汐交接','查看资源分配时段，核对交接过程和成本。','#55d9c1','M2 8q5-6 10 0t10 0M2 16q5-6 10 0t10 0',
-      [['调度时间轴','/tidal-scheduler'],['交接记录','/tidal-handoff'],['查看收益','/revenue']]],
+      [['调度时间轴','/scheduling/handoff?tab=timeline'],['交接记录','/scheduling/handoff?tab=records'],['查看收益','/operations/cost?tab=today']]],
     ['压测与硬件选型','对比推理性能，根据达标吞吐选择设备。','#ffbb77','M9 3h6M10 3v7L4 20q0 1 2 1h12q2 0 2-1l-6-10V3M8 14h8',
-      [['推理压测','/benchmark'],['结果对比','/benchmark-comparison'],['异构选型','/perf-profile']]]
+      [['推理压测','/lab/experiments?tab=benchmark'],['结果对比','/lab/experiments?tab=comparison'],['异构选型','/lab/selection']]]
   ];
   $('flows').innerHTML = flows.map(([name,desc,color,path,steps]) =>
     `<div class="task-flow" style="--tone:${color}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg><div>
@@ -22,7 +22,7 @@
     cluster:['cluster/status',data => {
       $('context').textContent = data.connected ? [data.context,data.namespace].filter(Boolean).join(' / ') : '本地模式 · 接入集群后可部署模型和提交训练';
       metric('cluster',data.connected ? data.nodeCount || '待确认' : '未连接',data.connected ? '查看集群资源' : '查看资源与接入状态');
-      $('cluster').href = data.connected ? '/cluster-resources' : '/cluster-access';
+      $('cluster').href = data.connected ? '/resources/cluster-devices?tab=overview' : '/resources/cluster-devices?tab=access';
     }],
     gpu:['devices/gpu-usage',data => {
       if (data.status==='read_failed') throw Error();

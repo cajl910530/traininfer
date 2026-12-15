@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>显存复用实验 · TrainInfer</title>
+  <link rel="stylesheet" href="/static/console.css">
+  <link rel="stylesheet" href="/static/records.css">
+</head>
+<body>
+<main class="inventory">
+  <div class="page-head">
+    <div><h1>显存复用实验</h1><p>训练与推理的显存占用实测画像，数据来自 memory_profiling 记录。</p></div>
+    <button class="btn btn-ghost" id="refresh" type="button">刷新</button>
+  </div>
+  <section class="card">
+    <h2>实验列表</h2>
+    <div id="experiments" class="records" aria-live="polite">读取中…</div>
+  </section>
+  <section class="card">
+    <h2>负载对比结果</h2>
+    <div id="compare" class="records" aria-live="polite">选择上方实验查看对比结果。</div>
+  </section>
+</main>
+<script src="/static/console.js"></script>
+<script>
+(() => {
+  const {api, post, esc} = window.Console;
+  const $ = id => document.getElementById(id);
+  const when = v => v && Number.isFinite(Date.parse(v)) ? new Date(v).toLocaleString('zh-CN',{hour12:false}) : '—';
+  let experiments = [];
+  async function compare(experimentId) {
+    const box = $('compare');
+    box.textContent = '正在读取对比结果…';
+    try {
+      const data = await post('/api/v2/memory/compare', {experimentId});
+      box.innerHTML = renderResult(data);
+    } catch (error) {
+      box.innerHTML = `<p class="problem">对比读取失败 · ${esc(error.message)}</p>`;
+    }
+  }
+  function renderResult(data) {
+    if (!data || typeof data !== 'object') return '<p>接口未返回对比数据。</p>';
+    const keys = Object.keys(data);
+    if (!keys.length) return '<p>该实验尚无对比数据。</p>';
+    const sections = [];
+    for (const key of keys) {
+      const value = data[key];
+      if (Array.isArray(value) && value.length && typeof value[0] === 'object') {
+        const cols = [...new Set(value.flatMap(row => Object.keys(row || {})))];
+        sections.push(`<h3>${esc(key)}</h3><div class="table-wrap"><table class="grid"><thead><tr>${cols.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${value.map(row => `<tr>${cols.map(c => `<td>${esc(row?.[c] ?? '—')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
+      } else if (value && typeof value === 'object' && !Array.isArray(value)) {
+        const rows = Object.entries(value).map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(typeof v === 'object' ? JSON.stringify(v) : v ?? '—')}</td></tr>`).join('');
+        sections.push(`<h3>${esc(key)}</h3><table class="grid"><tbody>${rows}</tbody></table>`);
+      } else {
+        sections.push(`<p><strong>${esc(key)}:</strong> ${esc(value ?? '—')}</p>`);
+      }
+    }
+    return sections.join('');
+  }
+  async function load() {
+    $('refresh').disabled = true;
+    const box = $('experiments');
+    box.textContent = '读取中…';
+    try {
+      const data = await api('/api/v2/memory/experiments?limit=50');
+      experiments = Array.isArray(data.experiments) ? data.experiments : [];
+      if (!experiments.length) {
+        box.innerHTML = '<p>暂无显存实验记录。实验通过内存画像接口写入后显示在这里。</p>';
+        return;
+      }
+      box.innerHTML = '<div class="table-wrap"><table class="grid"><thead><tr><th>实验</th><th>状态</th><th>模型 / 设备</th><th>画像</th><th>时间</th><th>操作</th></tr></thead><tbody>' +
+        experiments.map(e => {
+          const cfg = e.config || {};
+          return `<tr><td><code>${esc(e.experiment_id)}</code><br>${esc(e.name || '')}</td>
+            <td><span class="badge ${e.status === 'completed' ? 'ok' : 'info'}">${esc(e.status || '未知')}</span></td>
+            <td>${esc(cfg.model || cfg.modelName || '—')} · ${esc(cfg.device || cfg.deviceModel || '—')}</td>
+            <td>${esc(e.training_profile_id || '—')} / ${esc(e.inference_profile_id || '—')}</td>
+            <td>${when(e.created_at)}</td>
+            <td><button class="btn btn-ghost" type="button" data-id="${esc(e.experiment_id)}">查看对比</button></td></tr>`;
+        }).join('') + '</tbody></table></div>';
+      box.querySelectorAll('button[data-id]').forEach(btn => btn.onclick = () => compare(btn.dataset.id));
+    } catch (error) {
+      box.innerHTML = `<p class="problem">读取失败 · ${esc(error.message)}</p>`;
+    } finally { $('refresh').disabled = false; }
+  }
+  $('refresh').onclick = load;
+  load();
+})();
+</script>
+</body>
+</html>

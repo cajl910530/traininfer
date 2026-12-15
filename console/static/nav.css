@@ -57,3 +57,19 @@ html.ti-shell body {margin:0 0 0 var(--ti-width);padding:var(--ti-bar) 0 0;box-s
   #ti-bar .env-btn {white-space:nowrap;max-width:30vw;overflow:hidden;text-overflow:ellipsis}
   .ti-shell body>main {padding:20px 14px 44px}
 }
+
+/* Consolidated business page tabs (below the top bar). */
+html.ti-shell {--ti-tabs:42px}
+#ti-tabs {display:flex;align-items:stretch;gap:4px;position:fixed;inset:var(--ti-bar) 0 auto var(--ti-width);height:var(--ti-tabs);padding:0 clamp(18px,3vw,44px);z-index:89;background:#0b1322;border-bottom:1px solid #22304a;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
+#ti-tabs::-webkit-scrollbar {display:none}
+#ti-tabs a {display:flex;align-items:center;white-space:nowrap;padding:0 13px;font-size:13px;color:#93a6c4;text-decoration:none;border-bottom:2px solid transparent}
+#ti-tabs a:hover {color:#e6efff}
+#ti-tabs a[aria-current="page"] {color:#a9ceff;border-bottom-color:#649fff;font-weight:600}
+html.ti-has-tabs body {padding-top:calc(var(--ti-bar) + var(--ti-tabs))}
+#ti-bar .ti-crumb {display:flex;align-items:center;gap:8px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#ti-bar .ti-crumb>a {color:#91a3c1}
+#ti-bar .ti-crumb>strong {color:#eef4ff;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:900px) {
+  #ti-tabs {left:0;padding:0 12px}
+  #ti-bar .ti-crumb {flex:1;min-width:0}
+}

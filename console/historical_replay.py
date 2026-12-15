@@ -557,6 +557,150 @@ class HistoricalReplay:
                 return None
             return {"generatedAt": row["generated_at"], **json.loads(row["result_json"])}
 
+    # ------------------------------------------------------------------
+    # Unified decision replay (decision_center.evaluate, mode="replay")
+    # ------------------------------------------------------------------
+    def get_event(self, session_id: str, event_id: str) -> Optional[Dict]:
+        """Return the imported event payload for ``event_id`` in a session."""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT event_data FROM replay_events WHERE session_id = ? "
+                "AND (original_event_id = ? OR event_id = ?) LIMIT 1",
+                (session_id, event_id, event_id),
+            ).fetchone()
+        if not row:
+            return None
+        try:
+            return json.loads(row["event_data"])
+        except (TypeError, ValueError):
+            return None
+
+    def evaluate_event(
+        self,
+        session_id: str,
+        event_id: str,
+        workloads: List[Dict],
+        objectives: Optional[Dict] = None,
+        history: Optional[Dict] = None,
+        now: Optional[str] = None,
+        policy_id: str = "smart-tide",
+        policy_version: str = "v1",
+        policy: Optional[Dict] = None,
+        decision_db: Optional[Path] = None,
+    ) -> Dict:
+        """Re-run a recorded event through the unified decision evaluator.
+
+        The event must carry the measured runtime snapshot it was recorded with
+        (``event["snapshot"]`` or snapshot keys on the event).  An event
+        without snapshot data is rejected — replay never invents inputs.
+        It records the decision in ``decision_center.db`` (mode=``replay``) and
+        in ``replay_decisions`` for session lookup.
+        """
+        import decision_center
+
+        if self.get_session(session_id) is None:
+            raise ValueError(f"replay session {session_id} not found")
+        event = self.get_event(session_id, event_id)
+        if event is None:
+            raise ValueError(f"event {event_id} not found in session {session_id}")
+
+        snapshot = event.get("snapshot")
+        if not isinstance(snapshot, dict):
+            snapshot_keys = {
+                "pool_id", "current_workload", "pending_jobs",
+                "available_devices", "gpu_count", "business_deadline",
+            }
+            subset = {k: event[k] for k in snapshot_keys if k in event}
+            snapshot = subset if subset else None
+        if not snapshot:
+            raise ValueError(
+                "事件缺少运行时快照（snapshot），拒绝用猜测输入回放"
+            )
+
+        now_value = now or event.get("timestamp") or event.get("time")
+        if now_value:
+            if isinstance(now_value, str):
+                now_dt = datetime.fromisoformat(now_value.replace("Z", "+00:00"))
+                if now_dt.tzinfo is None:
+                    now_dt = now_dt.replace(tzinfo=timezone.utc)
+            elif isinstance(now_value, datetime):
+                now_dt = now_value if now_value.tzinfo else now_value.replace(tzinfo=timezone.utc)
+            else:
+                raise ValueError("now 时间格式非法")
+        else:
+            now_dt = datetime.now(timezone.utc)
+
+        result = decision_center.evaluate(
+            snapshot,
+            workloads,
+            objectives if isinstance(objectives, dict) else {},
+            history if isinstance(history, dict) else {},
+            now=now_dt,
+            mode="replay",
+            policy_id=policy_id,
+            policy_version=policy_version,
+            policy=policy if isinstance(policy, dict) else {},
+        )
+
+        store = decision_center.DecisionStore(
+            decision_db or Path(self.db_path).with_name("decision_center.db")
+        )
+        store.record(result)
+
+        now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS replay_decisions (
+                    decision_id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    event_id TEXT NOT NULL,
+                    result_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO replay_decisions VALUES (?, ?, ?, ?, ?)",
+                (
+                    result["decision_id"],
+                    session_id,
+                    event_id,
+                    json.dumps(result, ensure_ascii=False),
+                    now_iso,
+                ),
+            )
+        return result
+
+    def list_replay_decisions(self, session_id: str, limit: int = 50) -> List[Dict]:
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            try:
+                rows = conn.execute(
+                    "SELECT decision_id, event_id, result_json, created_at "
+                    "FROM replay_decisions WHERE session_id = ? "
+                    "ORDER BY created_at DESC LIMIT ?",
+                    (session_id, max(1, min(int(limit), 200))),
+                ).fetchall()
+            except sqlite3.Error:
+                return []
+        out = []
+        for row in rows:
+            try:
+                payload = json.loads(row["result_json"])
+            except (TypeError, ValueError):
+                continue
+            out.append(
+                {
+                    "decisionId": row["decision_id"],
+                    "eventId": row["event_id"],
+                    "createdAt": row["created_at"],
+                    "decision": payload,
+                }
+            )
+        return out
+
     def complete_replay(self, session_id: str) -> Dict:
         """Complete a replay session."""
         now = datetime.now(timezone.utc).isoformat()

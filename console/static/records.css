@@ -1,0 +1,18 @@
+.inventory .page-head,.inventory .tools{display:flex;align-items:center;flex-wrap:wrap;gap:12px;justify-content:space-between}
+.inventory .card{margin-bottom:18px;min-width:0;padding:22px;background:#101a2c;border:1px solid #23314b;box-shadow:none}
+.inventory .card h2{font-size:17px;margin:0 0 14px}
+.inventory .records{font-size:14px;color:#bbcee9;overflow-wrap:anywhere}
+.inventory .tools{justify-content:flex-start;margin-bottom:16px}
+.inventory .tools select,.inventory .tools input{min-width:0;width:min(380px,100%);max-width:100%}
+.inventory table{border-collapse:collapse;width:100%;min-width:580px;font-size:14px}
+.inventory th,.inventory td{text-align:left;border-bottom:1px solid #26354e;padding:13px 12px;max-width:370px;white-space:normal}
+.inventory th{color:#9eb4d0;font-weight:500;background:#142239}
+.inventory td a,.inventory .records a{color:#8cbdff}
+.inventory details{padding:10px 0;border-bottom:1px solid #293650}
+.inventory summary{color:#b2cfff;cursor:pointer}
+.inventory .records pre{white-space:pre-wrap;overflow:auto;max-height:460px;padding:16px;line-height:1.65;background:#09111e;color:#bed9ed;border-radius:8px}
+.inventory .problem{color:#ffb390}
+.inventory .tools button{min-height:34px}
+.inventory .records small{color:#98b1cf}
+.inventory .records :target{scroll-margin-top:80px}
+@media(max-width:600px){.inventory .card{padding:15px}}
