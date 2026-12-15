@@ -9,10 +9,10 @@
 | 目标 | 当前结论 | 最高状态 |
 |---|---|---|
 | M1 产品信息架构收敛 | 6 入口 / 19 页面上线，47 条旧路由可达，详情样板完成，真实浏览器测试通过 | **Tested**（前端链路） |
-| M2 统一调度决策中心 | 无副作用评估器、决策契约、执行门禁、驾驶舱、仿真/回放入口；旧策略计算已收敛到 `decision_center.evaluate`；Active 策略注册与授权执行器门禁/并发锁/审计/恢复完成 | **Tested**（决策与本地授权链路）；**未 Hardware Verified**（真实集群执行） |
-| M3 异构算力选型实验室 | 既有画像/选型页面保留归位；主动实验规划与自动回写未实现 | **Implemented**（既有能力复用） |
+| M2 统一调度决策中心 | 无副作用评估器、决策契约、执行门禁、驾驶舱、仿真/回放入口；旧策略计算已收敛到 `decision_center.evaluate`；Active 策略注册与授权执行器门禁/并发锁/审计/恢复完成；旧 `tidal_orchestrator` 写端点已统一经门禁，`HandoffDriver` 完成自动回写 | **Tested**（决策与本地授权链路）；**未 Hardware Verified**（真实集群执行） |
+| M3 异构算力选型实验室 | 证据评估/三层对照/推荐 + 主动实验规划（`benchmark_planner`）与画像回写、计划 API 与选型页入口；仅接受实测完整运行 | **Tested**（规划/校验/回写逻辑）；**未 Hardware Verified**（真实 GPU 补跑闭环） |
 | M4 量化验收 | 未开展真实硬件对照实验，指标全部待采集 | **Designed** |
-| M0 运行可靠性保障 | 控制台 Windows 计划任务常驻；授权执行器具备显式授权、Active 策略门禁、同池单写锁、审计、租约失效恢复；真实排空/释放/探测/回滚仍由既有 `handoff_driver` 承担且仅在授权后触发，未在真实集群验证 | **Tested**（常驻、门禁、锁、审计、恢复）；**未 Integrated / Hardware Verified**（真实集群执行链） |
+| M0 运行可靠性保障 | 控制台 Windows 计划任务常驻；授权执行器具备显式授权、Active 策略门禁、同池单写锁、审计、租约失效恢复；旧 tidal 写动作也经受门禁；真实排空/释放/探测/回滚仍由既有 `handoff_driver` 承担且仅在授权后触发，未在真实集群验证 | **Tested**（常驻、门禁、锁、审计、恢复）；**未 Integrated / Hardware Verified**（真实集群执行链） |
 
 ## 1. M1 验收
 
@@ -65,8 +65,10 @@
 | **真实运行时快照** | **通过（本地实测源）** | `console/runtime_snapshot.py` 从 `queue.db`（等待/运行中作业）、`handoff_executor.db`（池状态/活动交接）、`device_sampler.db`（新鲜采样）、`profiling.db`（新鲜 GPU 使用率）构建；缺失字段列入 `missing_fields`，不使用 0/猜测填充；`GET /api/v2/scheduling/snapshot`；`test_snapshot_*`（3 项） |
 | **Active 策略版本注册** | **通过** | `console/policy_registry.py`：注册恒为 `draft`，`activate` 需 `confirm=true` + `activatedBy`，旧版本退休；无自动激活路径；`GET /api/v2/policies/registry`、`POST .../register`、`POST .../activate`；`test_registry_*`（2 项）；production 决策在无 Active 策略或版本不匹配时返回 409 |
 | **授权执行器（门禁/单写锁/审计/恢复）** | **通过（本地）** | `console/authorized_executor.py`：必须显式授权 + Active 策略通过 `validate_for_execution`；`TRAININFER_AUTHORIZED_EXECUTION=1` 才创建交接意图（否则 `authorized_pending_runtime`，不写任何执行记录）；同池 SQLite 租约锁唯一写入；拒绝/阻塞/授权/排队/运行/完成/中断全程审计到 `authorized_executor.db`；`recover` 仅将租约失效的 queued/running 动作标记 `interrupted` 且不重放；`POST /api/v2/scheduling/execute`、`GET /api/v2/scheduling/executions`、`GET .../executor/status`、`POST .../executor/recover`、`POST .../executions/{id}/complete`；`test_executor_*`（6 项）+ `test_http_api_end_to_end` |
-| **旧 `tidal_orchestrator` 入口** | **未统一（明确缺口）** | `tidal_orchestrator` 本身是 K8s 执行原语，不含策略计算；其手动端点 `/api/tidal/orchestrate`、`/api/tidal/inference/deploy|stop`、`/api/tidal/training/start` 仍直接调用，未过授权执行器门禁；自动潮汐周期未接入新决策器，不得视为 Integrated |
-| 真实集群执行与驱动完成回写 | **未完成** | 授权执行器只创建 `handoff_executor` 意图；真实 K8s 变更由既有 `HandoffDriver`（需 `TRAININFER_HANDOFF_EXECUTION=1`）执行；驱动完成后的 `executions/{id}/complete` 需人工/外部调用，尚未自动挂接回调；未做真实集群验证 |
+| **旧 `tidal_orchestrator` 写端点** | **通过（统一门禁）** | `/api/tidal/orchestrate`、`/api/tidal/inference/deploy|stop`、`/api/tidal/training/start`、`/api/tidal/evaluate` 不再直接调用 `tidal_orchestrator`，统一经 `AuthorizedExecutor.submit_action`（显式 `confirm`+`authorizedBy` → Active 策略 → `TRAININFER_AUTHORIZED_EXECUTION=1` → 同池单写租约 → 审计 → runner）；未授权 403 并审计 `rejected`，运行时开关关闭只记 `authorized_pending_runtime`；`tidal.html`/`evaluation.html` 增加显式授权人输入与二次确认；`test_gated_action_*`（2 项）+ `test_http_api_end_to_end` |
+| **驱动完成自动回写** | **通过（本地）** | `_run_handoff_async` 在 `HandoffDriver.run` 后调用 `complete_by_operation(operation_id, status)`，按结果映射 succeeded/failed/interrupted，自动释放租约并回写决策执行块；`test_executor_complete_by_operation_marks_driver_result`、`test_server_handoff_driver_completion_writes_back_action` |
+| **M3 主动实验规划与画像回写** | **通过（本地逻辑）** | `console/benchmark_planner.py`：需求校验（model/precision/concurrency/slo/targets）→ 证据评估（`perf_profile`）→ 仅对缺口目标生成 `perf_run.py` 补跑命令（不预测性能数字、不猜硬件，无目标时 `needs_targets`）→ `reconcile` 仅接受 `source='measured'` 且评估通过的运行（demo/缺指标/SLO 未达分别标注）→ 刷新 `perf_profile.recommend` 快照并回写 `benchmark_planner.db`；API `POST/GET /api/v2/perf/plans`、`GET /api/v2/perf/plans/{id}`、`POST .../reconcile`；选型页 `/lab/selection` 已加入规划卡片；`test_planner_*`（4 项）+ HTTP e2e；**未在真实 GPU 上补跑** |
+| 真实集群执行与硬件验证 | **未完成** | 授权执行器只创建交接意图；真实 K8s 变更由既有 `HandoffDriver`（需 `TRAININFER_HANDOFF_EXECUTION=1` 且执行器运行时开关开启）执行；未做真实集群受控灰度验证，真实耗时未采集 |
 
 接口冒烟（2026-12-15，`test_http_api_end_to_end`，真实子进程控制台 + 临时数据目录）：
 
@@ -76,6 +78,8 @@
 - 同 production 决策（显式快照 + 测试夹具历史）→ 200 `action=switch`、`execution.status=pending_authorization`、`validation.executable=true`。
 - `POST /api/v2/scheduling/execute` 无授权 → 403 `status=rejected`（`AUTHORIZATION_REQUIRED`）；带 `confirm=true`（运行时开关未开）→ 200 `status=authorized_pending_runtime`，不创建交接操作。
 - `GET /api/v2/scheduling/executions?poolId=pool-a` → 2 条（rejected + authorized_pending_runtime）；`executor/status` 显示 `runtimeExecutionEnabled=false`、无锁。
+- 旧 tidal 写端点 `POST /api/tidal/inference/stop` 无授权 → 403 `status=rejected`、`ok=false`；带 `confirm=true`+`authorizedBy`（运行时开关未开）→ 200 `status=authorized_pending_runtime`、`detail.source=authorized_action`，未触达 K8s。
+- `POST /api/v2/perf/plans`（无 targets、无实测）→ 201 `status=needs_targets`、`experiments=[]`、`gaps=["targets_missing"]`；带 1 个 target → 201 `status=planned`、1 个 pending 实验；`GET /api/v2/perf/plans/{id}` 可查；`POST .../reconcile` → 200 `status=planned`、`writeback.status=no_new_evidence`；`GET /api/v2/perf/plans` → 2 条。
 
 ## 3. M0 运行可靠性
 
@@ -96,41 +100,39 @@
 
 ## 4. M3 / M4 状态
 
-- M3：既有 `/lab/selection`（异构选型 + 性能画像库）与 `/lab/experiments` 页面保留并归位；**“证据不足 → 自动生成补充实验计划 → 执行 → 校验 → 回写画像”的闭环未实现**，因此不标记 Integrated。
+- M3：既有 `/lab/selection`（异构选型 + 性能画像库）与 `/lab/experiments` 页面保留并归位；**主动实验规划与画像回写逻辑已实现并本地测试**（`benchmark_planner.py` + `/api/v2/perf/plans*` + 选型页规划卡片；证据不足生成 `perf_run.py` 补跑命令，无候选硬件时 `needs_targets`，`reconcile` 只认实测完整运行并回写推荐快照）；**但没有在真实 GPU 上执行计划实验，完整闭环未 Hardware Verified**，因此不标记 Integrated。
 - M4：本轮没有执行 24 小时对照实验，所有指标为“待采集”，详见 `EXPERIMENT-RESULTS.md`；GRPO 仅完成页面与既有三模式实验接口归位，未完成统一对照实验。
 
 ## 5. 自动化测试记录
 
 | 命令 | 结果 |
 |---|---|
-| `python -m pytest test_next_round.py -q` | **15 passed**（运行时快照 3、策略注册 2、旧入口统一 3、授权执行器 6、HTTP 端到端 1） |
-| `python -m pytest test_decision_center_m2.py test_shadow_scheduler.py test_replay_simulation.py test_next_round.py tests/e2e/test_console_frontend.py tests/e2e/test_console_kube_http.py -q` | **76 passed** |
+| `python -m pytest test_next_round.py -q` | **23 passed**（运行时快照 3、策略注册 2、旧入口统一 3、授权执行器/门禁/回写 10、HTTP 端到端 1、M3 规划 4） |
+| `python -m pytest test_next_round.py test_perf_store.py test_decision_center_m2.py test_shadow_scheduler.py test_replay_simulation.py tests/e2e/test_console_frontend.py tests/e2e/test_console_kube_http.py -q` | **90 passed** |
+| `python -m pytest test_perf_profile.py test_acceptance_extended.py tests/e2e/test_console_data.py -q` | **38 passed** |
+| `node tests/e2e/console_navigation.cjs http://127.0.0.1:8081` | 通过（19 路由、桌面/移动、工作流、刷新/后退、搜索、旧路由重定向、详情上下文）；已补等待 `#ti-side` 消除异步注入时序抖动 |
 | `python -m pytest test_decision_center_m2.py tests/e2e/test_console_frontend.py tests/e2e/test_console_kube_http.py -q` | 40 passed（上一轮基线仍通过） |
-| `node tests/e2e/console_navigation.cjs http://127.0.0.1:8081` | 通过（19 路由、桌面/移动、工作流、刷新/后退、搜索、旧路由重定向、详情上下文） |
+| `python -m pytest tests/e2e/test_console.py -q` | 2 项历史遗留失败（`test_console_job_lifecycle` 断言旧首页 `id="form"`，已被 M1 首页替换；`test_console_resumes_interrupted_job_from_checkpoint` 的 worker 子进程环境失败），与本轮改动无关，未计入回归 |
 
 附带修复（上一轮起保留）：`server.py` 的 GRPO 分支局部变量 `run` 遮蔽模块级作业执行函数，已重命名为 `run_record`，相关 3 个前端 e2e 测试恢复通过。
 
 ## 6. 本轮新增/修改文件
 
 - 新增（本轮）：
-  - `console/runtime_snapshot.py` — 真实运行时快照（缺失字段显式上报）
-  - `console/policy_registry.py` — 版本化策略注册表（显式激活）
-  - `console/authorized_executor.py` — 门禁保护的授权执行器、单写锁、审计、恢复
-  - `test_next_round.py` — 15 项单元/接口测试
+  - `console/benchmark_planner.py` — M3 主动实验规划、证据缺口评估、实测运行校验与画像回写
+  - `test_next_round.py` — 增至 23 项（旧 tidal 门禁动作 2、driver 回写 2、M3 规划 4 及原有 15 项）
 - 修改（本轮）：
-  - `console/decision_center.py` — 旧策略 5 种 strategy 迁入统一评估器；`DecisionStore.get/update_execution`
-  - `console/policy_evaluator.py` — 改为适配层，删除重复策略计算
-  - `console/shadow_scheduler.py` — 文档/调用链说明（经统一评估器）
-  - `console/historical_replay.py` — `evaluate_event`、`list_replay_decisions`、`get_event`
-  - `console/server.py` — snapshot/registry/execute/recover/replay API；production 决策要求 Active 策略；启动恢复
-  - `docs/traininfer-v2/*` — 状态与证据更新
-- 上一轮新增/修改文件保持不变：`console/route_map.py`、`console/decision_center.py`、新页面与静态资源、`scripts/service/`、`deploy/systemd/`、`deploy/kubernetes/`、`test_decision_center_m2.py` 等。
+  - `console/authorized_executor.py` — `submit_action` 受门禁显式动作、`complete_by_operation` 驱动完成回写
+  - `console/server.py` — tidal 写端点改走授权执行器；`_run_handoff_async` 自动完成回写；新增 `/api/v2/perf/plans*`
+  - `console/tidal.html`、`console/evaluation.html` — 显式授权人输入 + 二次确认
+  - `console/perf-profile.html` — 主动实验规划与画像回写卡片
+  - `tests/e2e/console_navigation.cjs` — 等待 `#ti-side` 消除时序抖动
+- 上一轮新增/修改保持不变：`console/runtime_snapshot.py`、`console/policy_registry.py`、`console/decision_center.py`、`console/policy_evaluator.py`、`console/route_map.py`、页面与静态资源、`scripts/service/`、`deploy/systemd/`、`deploy/kubernetes/`、`test_decision_center_m2.py` 等。
 
 ## 7. 下一轮最高优先级（按顺序）
 
-1. 把 `tidal_orchestrator` 的自动/手动入口接入授权执行器门禁（或废弃旧直接执行端点并在 UI 显式走决策→授权流程）；删除双路径。
-2. 将 `HandoffDriver` 完成状态自动回写 `executions/{id}/complete`，并在真实集群做一次受控灰度（需运维授权），采集真实排空/释放/探测/回滚耗时。
-3. 接入真实采集器使 `runtime_snapshot` 的当前业务/可用设备/GPU 使用率在真实窗口持续有新鲜数据（本地数据目录当前无新鲜样本，只能显示缺失）。
+1. 在真实集群做一次受运维授权的受控灰度（同时显式开启 `TRAININFER_AUTHORIZED_EXECUTION=1` 与 `TRAININFER_HANDOFF_EXECUTION=1`），验证 `decision → execute → HandoffDriver → complete 回写` 全链，并采集真实排空/释放/探测/回滚耗时。
+2. 在 GPU 节点持续运行 `scripts/collect/gpu_sampler.py`（已有 `deploy/local/gpu-sampler.yaml` 与 `deploy/local/business-sampler.yaml`）并把数据目录指向控制台实际数据源，使 `runtime_snapshot` 的当前业务/可用设备/GPU 使用率在真实窗口有新鲜样本；本轮已核实本地无 GPU（`nvidia-smi` 不存在）且 kind 集群无 GPU 节点，不能伪造样本。
+3. 在真实 GPU 上按 `/api/v2/perf/plans` 生成的命令执行一次补跑实验，验证 `reconcile` 覆盖实验并把推荐快照回写（M3 完整闭环）。
 4. 在真实窗口跑影子对照，再按授权灰度 production，产出 M4 真实数字。
-5. 实现 M3 的主动实验规划与画像回写闭环。
-6. 启用认证（`--auth-mode token/rbac`），禁止以 `none` 进入生产部署。
+5. 启用认证（`--auth-mode token/rbac`），禁止以 `none` 进入生产部署。

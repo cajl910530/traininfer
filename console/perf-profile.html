@@ -99,6 +99,30 @@
     </div>
 
     <div class="card">
+      <h2>主动实验规划与画像回写</h2>
+      <div class="muted" style="margin-bottom:.75rem">
+        证据不足时生成补跑实验命令（不预测性能数字）；对真实服务执行后点击「校验并回写画像」，
+        只接受实测且指标完整的运行记录。
+      </div>
+      <div class="row">
+        <div class="field"><label>模型</label><input id="plan-model" placeholder="qwen3-coder:30b"></div>
+        <div class="field"><label>精度</label><input id="plan-precision" placeholder="fp16"></div>
+        <div class="field"><label>目标并发</label><input id="plan-concurrency" type="number" value="16" min="1"></div>
+        <div class="field"><label>TTFT 阈值 (ms)</label><input id="plan-ttft" type="number" value="1000" min="1"></div>
+        <div class="field"><label>TPOT 阈值 (ms)</label><input id="plan-tpot" type="number" value="50" min="1"></div>
+        <div class="field"><label>请求集</label><select id="plan-set"></select></div>
+      </div>
+      <div class="field" style="margin-top:.75rem">
+        <label>候选目标 targets（可选，JSON 数组：deviceModel + engine；留空时仅从已有实测推断）</label>
+        <textarea id="plan-targets" rows="2" placeholder='[{"deviceModel":"A100","engine":"vllm"}]' style="background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:.45rem .6rem;font-size:.8rem;font-family:monospace"></textarea>
+      </div>
+      <div class="row" style="margin-top:.75rem">
+        <button class="btn" id="plan-create">生成实验计划</button>
+      </div>
+      <div id="plan-result" style="margin-top:1rem"><div class="empty">填写需求后生成计划；无实测设备/引擎时不会猜测硬件</div></div>
+    </div>
+
+    <div class="card">
       <h2>国产卡适配状态</h2>
       <div class="muted">只表示可运行性。未取得真机跑通证据前，不输出任何昇腾 / 海光性能数字。</div>
       <div id="domestic" style="margin-top:1rem"></div>
@@ -128,8 +152,11 @@
       try {
         const data = await getJSON('/api/v2/perf/request-sets');
         const select = document.getElementById('rec-set');
-        select.innerHTML = data.requestSets.map(s =>
+        const options = data.requestSets.map(s =>
           `<option value="${s.setId}">${s.setId}</option>`).join('');
+        select.innerHTML = options;
+        const planSelect = document.getElementById('plan-set');
+        if (planSelect) planSelect.innerHTML = options;
         box.innerHTML = `<table><thead><tr>
             <th>请求集</th><th>工作负载</th><th>输入 token</th><th>输出 token</th><th>并发阶梯</th><th>哈希</th>
           </tr></thead><tbody>` + data.requestSets.map(s => `
@@ -297,6 +324,128 @@
       }
     }
 
+    const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (ch) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[ch]));
+
+    const PLAN_BADGES = {
+      planned: ['待执行', 'badge-warn'],
+      in_progress: ['部分覆盖', 'badge-warn'],
+      completed: ['已完成', 'badge-ok'],
+      completed_evidence_insufficient: ['已执行但证据不足', 'badge-bad'],
+      evidence_ready: ['证据已充足', 'badge-ok'],
+      needs_targets: ['缺少候选目标', 'badge-warn'],
+    };
+
+    function renderPlan(plan) {
+      const box = document.getElementById('plan-result');
+      const [label, cls] = PLAN_BADGES[plan.status] || [plan.status, 'badge-muted'];
+      const evidence = plan.evidence || {};
+      const targetRows = (evidence.targets || []).map(item => {
+        const t = item.target || {};
+        return `<tr>
+          <td>${esc(t.deviceModel)} · ${esc(t.engine)} ${esc(t.engineVersion || '')}</td>
+          <td>${item.satisfied ? badge('已满足', 'badge-ok') : badge('证据不足', 'badge-warn')}</td>
+          <td class="muted">${esc(item.basisRunId || '—')}</td>
+          <td class="muted">${esc((item.gaps || []).join(', ') || '—')}</td>
+        </tr>`;
+      }).join('');
+      const experiments = (plan.experiments || []).map(exp => {
+        const st = exp.status === 'covered' ? badge('已覆盖', 'badge-ok')
+          : exp.status === 'covered_slo_not_met' ? badge('已实测但 SLO 未达标', 'badge-bad')
+          : badge('待执行', 'badge-warn');
+        return `<div class="rec" style="margin-top:.75rem;border-color:var(--border)">
+          <div><strong>${esc(exp.experimentId)}</strong> ${st}
+            <span class="muted">缺口：${esc((exp.closesGaps || []).join(', '))}</span></div>
+          <div class="muted" style="margin-top:.35rem">${esc(exp.purpose)}</div>
+          ${exp.coveredByRunId ? `<div class="muted">覆盖运行：${esc(exp.coveredByRunId)}</div>` : ''}
+          <pre style="margin-top:.5rem">${esc(exp.command)}</pre>
+        </div>`;
+      }).join('');
+      const wb = plan.profileWriteback;
+      const wbHtml = wb ? `<div class="note">画像回写：${wb.status === 'updated' ? '已更新' : '无新增证据'}
+        ｜推荐结论：${esc(wb.recommendationStatus || '—')}｜覆盖运行：${esc((wb.runIds || []).join(', ') || '—')}
+        ｜${esc(wb.writtenAt || '')}</div>` : '';
+      box.innerHTML = `<div>
+          <div style="margin-bottom:.5rem">
+            <strong>${esc(plan.planId)}</strong> ${badge(label, cls)}
+            <span class="muted">模型 ${esc(plan.requirement.model)} / 精度 ${esc(plan.requirement.precision)} / 并发 ${esc(plan.requirement.concurrency)} / 请求集 ${esc(plan.requirement.requestSetId)}</span>
+          </div>
+          <div class="muted">${esc(plan.nextAction || '')}</div>
+          ${(evidence.gaps || []).length ? `<div class="note">证据缺口：${esc(evidence.gaps.join('；'))}</div>` : ''}
+          ${targetRows ? `<table style="margin-top:.75rem"><thead><tr>
+            <th>目标</th><th>证据状态</th><th>依据运行</th><th>缺口</th></tr></thead>
+            <tbody>${targetRows}</tbody></table>` : ''}
+          ${plan.experiments && plan.experiments.length
+            ? `<div class="row" style="margin-top:.75rem">
+                 <button class="btn" onclick="reconcilePlan('${esc(plan.planId)}')">校验并回写画像</button>
+                 <span class="muted">执行实验命令后点击；只接受 measured 运行</span>
+               </div>` + experiments
+            : ''}
+          ${wbHtml}
+        </div>`;
+    }
+
+    async function createPlan() {
+      const box = document.getElementById('plan-result');
+      const targetsRaw = document.getElementById('plan-targets').value.trim();
+      let targets = [];
+      if (targetsRaw) {
+        try {
+          targets = JSON.parse(targetsRaw);
+        } catch (err) {
+          box.innerHTML = `<div class="empty">targets JSON 解析失败：${esc(err.message)}</div>`;
+          return;
+        }
+        if (!Array.isArray(targets)) {
+          box.innerHTML = '<div class="empty">targets 必须是 JSON 数组</div>';
+          return;
+        }
+      }
+      const body = {
+        model: document.getElementById('plan-model').value.trim(),
+        precision: document.getElementById('plan-precision').value.trim(),
+        concurrency: parseInt(document.getElementById('plan-concurrency').value, 10),
+        requestSetId: document.getElementById('plan-set').value,
+        slo: {
+          ttftP95Ms: Number(document.getElementById('plan-ttft').value),
+          tpotP95Ms: Number(document.getElementById('plan-tpot').value),
+        },
+        targets,
+      };
+      box.innerHTML = '<div class="empty">生成中…</div>';
+      try {
+        const resp = await fetch('/api/v2/perf/plans', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        renderPlan(data);
+      } catch (err) {
+        box.innerHTML = `<div class="empty">生成计划失败：${esc(err.message)}</div>`;
+      }
+    }
+
+    async function reconcilePlan(planId) {
+      const box = document.getElementById('plan-result');
+      box.innerHTML = '<div class="empty">校验并回写中…</div>';
+      try {
+        const resp = await fetch(`/api/v2/perf/plans/${encodeURIComponent(planId)}/reconcile`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        renderPlan(data.plan);
+        loadRuns();
+      } catch (err) {
+        box.innerHTML = `<div class="empty">回写失败：${esc(err.message)}</div>`;
+      }
+    }
+
     document.querySelectorAll('#layer-tabs .tab').forEach(tab => {
       tab.addEventListener('click', () => {
         document.querySelectorAll('#layer-tabs .tab').forEach(t => t.classList.remove('active'));
@@ -305,6 +454,7 @@
       });
     });
     document.getElementById('rec-run').addEventListener('click', runRecommend);
+    document.getElementById('plan-create').addEventListener('click', createPlan);
 
     loadSets();
     loadRuns();

@@ -1,6 +1,6 @@
 # DECISION-CONTRACT — 统一调度决策契约（M2）
 
-> 状态：**Implemented / Tested**（纯函数评估器、旧策略统一、运行时快照、Active 策略注册、执行门禁与授权执行器本地验证均通过；**真实 Kubernetes 执行未 Hardware Verified**）。
+> 状态：**Implemented / Tested**（纯函数评估器、旧策略统一、运行时快照、Active 策略注册、执行门禁、授权执行器本地验证、受门禁的旧 tidal 写动作、driver 完成回写、M3 主动实验规划/画像回写均通过测试；**真实 Kubernetes 执行与真实 GPU 补跑未 Hardware Verified**）。
 > 代码：`console/decision_center.py`、`console/runtime_snapshot.py`、`console/policy_registry.py`、`console/authorized_executor.py`；
 > 接口：`POST /api/v2/scheduling/decision`、`GET /api/v2/scheduling/decisions`、`GET /api/v2/scheduling/objectives/sample`、`GET /api/v2/scheduling/snapshot`、`POST /api/v2/scheduling/execute`、`GET /api/v2/scheduling/executions`、`GET /api/v2/scheduling/executor/status`、`POST /api/v2/scheduling/executor/recover`、`POST /api/v2/scheduling/executions/{id}/complete`、`GET/POST /api/v2/policies/registry*`、`POST /api/v2/replay/evaluate`、`GET /api/v2/replay/decisions`。
 
@@ -138,9 +138,23 @@ ok, errors = validate_for_execution(decision, active_policy_id, active_policy_ve
 - 只有真正进入 `queued / running / succeeded / failed / interrupted` 时才回写决策记录的 `execution.status`（映射 `execution_queued / executing / executed / execution_failed / execution_interrupted`）与 `operation_id / actual_result`；`rejected / blocked / authorized_pending_runtime` 仅写入执行审计表，不改写 `pending_authorization`（保证后续正确授权可重试，且决策契约在授权前不被污染）。
 - 同一 `decision_id` 的已受理动作幂等返回（`duplicate=true`），不会创建第二个交接操作。
 - `recover` 只处理租约缺失/过期的池锁与对应 `queued/running` 动作：标记 `interrupted`、记录 `previousStatus` 与仍由 `handoff_executor` 跟踪的 `operation_id`、释放锁，不创建新操作；未过期的其他执行者租约保持不变。服务启动时自动执行一次。
-- 当前唯一执行处理器是交接意图（`HandoffExecutor.create_operation`，幂等键 `decision:{decision_id}`），**不直接写 Kubernetes**。
+- 当前执行处理器是交接意图（`HandoffExecutor.create_operation`，幂等键 `decision:{decision_id}`），**不直接写 Kubernetes**。
+- 驱动完成自动回写：`HandoffDriver.run` 返回后 `server._run_handoff_async` 调用 `complete_by_operation(operation_id, status, ...)`：`succeeded → succeeded`；`blocked / rolled_back / failed / not_found → failed`；`not_runnable` 按操作真实阶段映射（`succeeded` → succeeded，`failed/blocked/rolled_back` → failed，其余 → `interrupted`）；未知结果或驱动崩溃 → `failed`（崩溃另落状态机 FAILED）。回写只命中该 `operation_id` 上 `queued/running` 的动作，终态后幂等返回 `None`，并自动释放租约、回写决策执行块。
 
-> 尚未统一的旧入口：`tidal_orchestrator` 是不含策略计算的 K8s 执行原语；其手动端点 `/api/tidal/orchestrate`、`/api/tidal/inference/deploy|stop`、`/api/tidal/training/start` 仍直接调用 tidal_orchestrator，未过本门禁；`HandoffDriver` 完成后的 `complete` 回写尚未自动挂接。这些路径不得表述为已集成。
+### 受门禁的显式动作（`AuthorizedExecutor.submit_action`，旧 tidal 写端点）
+
+`/api/tidal/orchestrate`、`/api/tidal/inference/deploy|stop`、`/api/tidal/training/start`、`/api/tidal/evaluate` 不再直接调用 `tidal_orchestrator`，而是统一经 `submit_action(action, pool_id, authorized_by, confirm, runner)`：
+
+| 阶段 | 结果状态 | 说明 |
+|---|---|---|
+| 缺少 `confirm=true` 或 `authorizedBy` | `rejected`（`AUTHORIZATION_REQUIRED`） | 审计后返回 403，不触达 K8s |
+| 无 Active 策略 | `rejected`（`NO_ACTIVE_POLICY`） | 同上 |
+| `TRAININFER_AUTHORIZED_EXECUTION != 1` | `authorized_pending_runtime` | 审计记录，不执行 runner、不持锁 |
+| 同池已有有效租约 | `blocked`（`CONCURRENT_EXECUTOR`） | 返回 409 |
+| runner 返回 `(ok, message)` / `{"ok": ...}` | `succeeded` / `failed` | 释放锁；错误写入审计 |
+| runner 返回 `{"started": true}` | `running` | 后台线程完成后以 `complete(action_id, ...)` 回写终态并释放锁 |
+
+动作审计行使用 `decision_id = action:<action>:<actionId>`（不修改任何决策记录），`detail.source="authorized_action"`，策略版本记录当前 Active 版本；`recover()` 同样把租约失效的 `queued/running` 显式动作标为 `interrupted`。前端 `tidal.html` / `evaluation.html` 已要求输入授权人并二次确认。
 
 ## 4. 目标输入示例（YAML，与 `SAMPLE_OBJECTIVES` 一致）
 
@@ -255,4 +269,5 @@ workloads:
 - **预测来源**：`history` 可由调用方传入，或由服务端用 `run_time_predictor` 对 `snapshot.pending_jobs` 中的作业生成；无样本即 `defer`。
 - **收益估算**：`estimated_cost` 依赖 policy 提供的单卡时费率与预测耗时；未提供时为 `null`。
 - **回放**：`POST /api/v2/replay/evaluate` 从 `replay_events` 读取事件快照并以 `replay` 模式调用同一评估器，结果写入 `decision_center.db` 与 `replay_decisions`；缺快照拒绝。
-- **待接入**：`tidal_orchestrator` 手动端点未过门禁；`HandoffDriver` 完成回调未自动回写 `executions/{id}/complete`；真实集群执行与预测误差统计（驾驶舱“预测 / 实际”目前显示待采集）未完成。
+- **M3 实验规划（不在决策契约内，消费画像实测）**：`benchmark_planner` 只读取 `profiling.db` 的 `perf_runs` 并用 `perf_profile` 证据规则判断缺口；生成补跑 `perf_run.py` 命令（不预测数值），候选目标仅来自需求 `targets` 或已有实测 pair；`reconcile` 仅接受 `source='measured'` 且评估通过的运行，并把刷新后的推荐快照回写到 `benchmark_planner.db`。真实 GPU 补跑与闭环验证仍待执行。
+- **待完成**：真实集群受控灰度/执行（`TRAININFER_HANDOFF_EXECUTION=1` 与 `TRAININFER_AUTHORIZED_EXECUTION=1` 同时开启）与预测误差统计（驾驶舱“预测 / 实际”仍待采集）；真实采集器持续写入使快照在真实窗口有新鲜样本；认证启用（当前仍 `--auth-mode none`）。

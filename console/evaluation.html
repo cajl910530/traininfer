@@ -521,6 +521,22 @@
       const dataset = document.getElementById('dataset-select').value;
       const maxSamples = document.getElementById('max-samples').value;
       const notice = document.getElementById('eval-notice');
+      const operator = window.prompt(
+        '启动模型评估会创建真实集群 Pod，需显式授权。\n请输入授权人标识（将写入执行审计）：'
+      );
+      if (operator === null) {
+        showNotice(notice, 'info', '已取消：未授权，不执行');
+        return;
+      }
+      const authorizedBy = operator.trim();
+      if (!authorizedBy) {
+        showNotice(notice, 'error', '需要填写授权人标识');
+        return;
+      }
+      if (!window.confirm(`确认以“${authorizedBy}”身份启动模型评估任务？`)) {
+        showNotice(notice, 'info', '已取消：未授权，不执行');
+        return;
+      }
       
       showNotice(notice, 'info', '启动评估任务...');
       
@@ -530,7 +546,9 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ 
             max_samples: parseInt(maxSamples),
-            dataset: dataset 
+            dataset: dataset,
+            confirm: true,
+            authorizedBy: authorizedBy
           })
         });
         const data = await res.json();

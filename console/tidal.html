@@ -647,10 +647,33 @@
       `).join('');
     }
 
+    // 真实集群写入需显式授权：授权人记入执行审计
+    function requireTidalAuthorization(notice, actionLabel) {
+      const operator = window.prompt(
+        `“${actionLabel}”会修改真实集群资源，需显式授权。\n请输入授权人标识（将写入执行审计）：`
+      );
+      if (operator === null) {
+        showNotice(notice, 'info', '已取消：未授权，不执行');
+        return null;
+      }
+      const trimmed = operator.trim();
+      if (!trimmed) {
+        showNotice(notice, 'error', '需要填写授权人标识');
+        return null;
+      }
+      if (!window.confirm(`确认以“${trimmed}”身份执行“${actionLabel}”？`)) {
+        showNotice(notice, 'info', '已取消：未授权，不执行');
+        return null;
+      }
+      return trimmed;
+    }
+
     // 启动潮汐周期
     async function startOrchestration() {
       const steps = document.getElementById('orchestrate-steps').value;
       const notice = document.getElementById('orchestrate-notice');
+      const operator = requireTidalAuthorization(notice, '启动完整潮汐周期');
+      if (!operator) return;
       
       showNotice(notice, 'info', '启动潮汐周期...');
       
@@ -658,7 +681,11 @@
         const res = await fetch('/api/tidal/orchestrate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ max_steps: parseInt(steps) })
+          body: JSON.stringify({
+            max_steps: parseInt(steps),
+            confirm: true,
+            authorizedBy: operator
+          })
         });
         const data = await res.json();
         
@@ -675,11 +702,14 @@
     // 潮汐操作
     async function tidalAction(action) {
       const notice = document.getElementById('action-notice');
+      const labels = { deploy: '部署推理 Pod', stop: '停止推理 Pod', train: '启动训练 Job' };
+      const operator = requireTidalAuthorization(notice, labels[action] || action);
+      if (!operator) return;
       showNotice(notice, 'info', '执行操作...');
       
       try {
         let endpoint = '';
-        let body = {};
+        let body = { confirm: true, authorizedBy: operator };
         
         switch(action) {
           case 'deploy':
@@ -691,7 +721,7 @@
           case 'train':
             endpoint = '/api/tidal/training/start';
             const trainSteps = document.getElementById('step-training-steps').value;
-            body = { max_steps: parseInt(trainSteps) };
+            body = { ...body, max_steps: parseInt(trainSteps) };
             break;
         }
         
@@ -827,13 +857,19 @@
     // 运行评估
     async function runEvaluation() {
       const notice = document.getElementById('eval-notice');
+      const operator = requireTidalAuthorization(notice, '启动模型评估任务');
+      if (!operator) return;
       showNotice(notice, 'info', '启动评估任务...');
       
       try {
         const res = await fetch('/api/tidal/evaluate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ max_samples: 10 })
+          body: JSON.stringify({
+            max_samples: 10,
+            confirm: true,
+            authorizedBy: operator
+          })
         });
         const data = await res.json();
         

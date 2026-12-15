@@ -1137,6 +1137,62 @@ def _handoff_execution_enabled() -> bool:
     }
 
 
+def _complete_authorized_action(
+    operation_id: str,
+    status: str,
+    *,
+    detail: Optional[dict] = None,
+    error: Optional[str] = None,
+) -> Optional[dict]:
+    """Close the authorized action bound to a handoff operation, if any."""
+    import authorized_executor
+
+    try:
+        executor = authorized_executor.get_authorized_executor(DATA)
+        return executor.complete_by_operation(
+            operation_id, status, detail=detail, error=error
+        )
+    except Exception as exc:  # noqa: BLE001 - audit write must not crash the driver thread
+        log(
+            "warn",
+            "authorized action completion write-back failed",
+            operation_id=operation_id,
+            error=str(exc),
+        )
+        return None
+
+
+def _action_status_from_driver_result(operation_id: str, result) -> tuple:
+    """Map a HandoffDriver summary to an authorized action status + error."""
+    if not isinstance(result, dict):
+        return "interrupted", "HANDOFF_DRIVER_RESULT_UNKNOWN"
+    status = str(result.get("status") or "").lower()
+    if status == "succeeded":
+        return "succeeded", None
+    if status in ("blocked", "rolled_back", "failed"):
+        return "failed", result.get("error") or f"HANDOFF_DRIVER_{status.upper()}"
+    if status == "not_found":
+        return "failed", result.get("error") or "HANDOFF_OPERATION_NOT_FOUND"
+    if status == "not_runnable":
+        # The driver refused to run because the operation is already past
+        # PREFLIGHT; report the operation's real phase instead of guessing.
+        try:
+            import handoff_executor
+
+            operation = handoff_executor.get_handoff_executor().get_operation(operation_id)
+            phase = getattr(getattr(operation, "phase", None), "value", None)
+            if phase == "succeeded":
+                return "succeeded", None
+            if phase in ("failed", "blocked", "rolled_back"):
+                return "failed", f"HANDOFF_OPERATION_{str(phase).upper()}"
+            if phase:
+                return "interrupted", f"HANDOFF_DRIVER_NOT_RUNNABLE: phase={phase}"
+        except Exception:  # noqa: BLE001
+            pass
+        return "interrupted", "HANDOFF_DRIVER_NOT_RUNNABLE"
+    return "interrupted", f"HANDOFF_DRIVER_{status.upper() or 'UNKNOWN'}"
+
+
 def _run_handoff_async(operation_id: str):
     """Execute an operation in the background; failures land in the state machine."""
     import handoff_executor
@@ -1148,7 +1204,7 @@ def _run_handoff_async(operation_id: str):
 
     def run():
         try:
-            _build_handoff_driver().run(operation_id)
+            result = _build_handoff_driver().run(operation_id)
         except Exception as exc:  # noqa: BLE001 - 必须落到状态机，不能静默
             log("error", "handoff execution crashed", operation_id=operation_id, error=str(exc))
             try:
@@ -1163,6 +1219,29 @@ def _run_handoff_async(operation_id: str):
                     )
             except Exception:  # noqa: BLE001
                 log("error", "failed to record handoff crash", operation_id=operation_id)
+            _complete_authorized_action(
+                operation_id,
+                "failed",
+                detail={"stage": "driver_crash", "error": str(exc)},
+                error=str(exc),
+            )
+            return
+
+        action_status, action_error = _action_status_from_driver_result(operation_id, result)
+        completed = _complete_authorized_action(
+            operation_id,
+            action_status,
+            detail={"driverResult": result},
+            error=action_error,
+        )
+        if completed is not None:
+            log(
+                "info",
+                "authorized action completed by driver",
+                operation_id=operation_id,
+                action_id=completed.get("actionId"),
+                status=completed.get("status"),
+            )
 
     threading.Thread(target=run, daemon=True).start()
 
@@ -2562,58 +2641,162 @@ class Handler(BaseHTTPRequestHandler):
     # 潮汐编排（K8s 训推切换）
     # ------------------------------------------------------------------
 
+    def _tidal_gated(self, action, runner, *, body):
+        """Route a legacy tidal write through the authorized executor gate.
+
+        No legacy endpoint may call ``tidal_orchestrator`` directly: explicit
+        authorization, an active policy version, the runtime flag, the
+        per-pool single-writer lease and audit are all enforced here.
+        """
+        import authorized_executor
+
+        body = body or {}
+        executor = authorized_executor.get_authorized_executor(DATA)
+        detail = body.get("detail") if isinstance(body.get("detail"), dict) else None
+        result = executor.submit_action(
+            action,
+            pool_id=str(body.get("poolId") or "default"),
+            authorized_by=body.get("authorizedBy"),
+            confirm=body.get("confirm") is True,
+            detail=detail,
+            runner=runner,
+        )
+        status = result.get("status")
+        ok = status in ("succeeded", "running", "queued", "authorized_pending_runtime")
+        runner_detail = (result.get("detail") or {}).get("runner")
+        message = None
+        if isinstance(runner_detail, dict):
+            message = runner_detail.get("message")
+        if not message:
+            if status == "succeeded":
+                message = "已授权并执行完成"
+            elif status in ("running", "queued"):
+                message = "已授权，后台执行中"
+            elif status == "authorized_pending_runtime":
+                message = "授权已通过（运行时开关未开启，未执行）"
+            else:
+                message = result.get("error") or "未执行"
+        payload = {**result, "ok": ok, "message": message}
+        if status == "blocked":
+            code = 409
+        elif status == "rejected" and not result.get("duplicate"):
+            code = 403
+        else:
+            code = 200
+        return self.send(code, payload)
+
     def tidal_orchestrate(self):
         """一键完整潮汐周期：部署推理 → 停止 → 训练 → 恢复推理。"""
         import tidal_orchestrator
 
-        body = self._read_json_body(16384)
+        body = self._read_optional_json_body(16384)
         if body is None:
             return
         max_steps = int(body.get("max_steps", 10))
         timeout_s = int(body.get("timeout_s", 1800))
+        import authorized_executor
 
-        # 后台执行，避免 HTTP 超时
-        def run():
-            tidal_orchestrator.run_full_cycle(max_steps=max_steps, timeout_s=timeout_s)
+        executor = authorized_executor.get_authorized_executor(DATA)
 
-        threading.Thread(target=run, daemon=True).start()
-        return self.send(
-            202, {"accepted": True, "message": "潮汐周期已启动（后台执行）"}
-        )
+        # 后台执行，避免 HTTP 超时；完成后回写授权动作状态
+        def runner(action_id):
+            def work():
+                try:
+                    ok, msg = tidal_orchestrator.run_full_cycle(
+                        max_steps=max_steps, timeout_s=timeout_s
+                    )
+                except Exception as exc:  # noqa: BLE001 - 必须落到审计
+                    executor.complete(
+                        action_id,
+                        "failed",
+                        detail={"error": str(exc)},
+                        error=str(exc),
+                    )
+                    return
+                executor.complete(
+                    action_id,
+                    "succeeded" if ok else "failed",
+                    detail={"message": msg},
+                    error=None if ok else msg,
+                )
+
+            threading.Thread(target=work, daemon=True).start()
+            return {"started": True, "message": "潮汐周期已启动（后台执行）"}
+
+        return self._tidal_gated("tidal.full_cycle", runner, body=body)
 
     def tidal_inference_deploy(self):
         """部署推理 Pod。"""
         import tidal_orchestrator
 
-        body = self._read_json_body(16384)
+        body = self._read_optional_json_body(16384)
         if body is None:
             return
-        ok, msg = tidal_orchestrator.deploy_inference(**body)
-        return self.send(200 if ok else 502, {"ok": ok, "message": msg})
+        options = {
+            k: v
+            for k, v in body.items()
+            if k not in ("confirm", "authorizedBy", "poolId", "detail")
+        }
+        return self._tidal_gated(
+            "tidal.deploy_inference",
+            lambda _action_id: tidal_orchestrator.deploy_inference(**options),
+            body=body,
+        )
 
     def tidal_inference_stop(self):
         """停止推理 Pod（释放 GPU）。"""
         import tidal_orchestrator
 
-        ok, msg = tidal_orchestrator.stop_inference()
-        return self.send(200 if ok else 502, {"ok": ok, "message": msg})
+        body = self._read_optional_json_body(16384)
+        if body is None:
+            return
+        return self._tidal_gated(
+            "tidal.stop_inference",
+            lambda _action_id: tidal_orchestrator.stop_inference(),
+            body=body,
+        )
 
     def tidal_training_start(self):
         """启动训练 Job。"""
         import tidal_orchestrator
 
-        body = self._read_json_body(16384) or {}
-        ok, msg = tidal_orchestrator.start_training(**body)
-        return self.send(200 if ok else 502, {"ok": ok, "message": msg})
+        body = self._read_optional_json_body(16384)
+        if body is None:
+            return
+        options = {
+            k: v
+            for k, v in body.items()
+            if k not in ("confirm", "authorizedBy", "poolId", "detail")
+        }
+        return self._tidal_gated(
+            "tidal.start_training",
+            lambda _action_id: tidal_orchestrator.start_training(**options),
+            body=body,
+        )
 
     def tidal_evaluate(self):
         """启动模型评估任务。"""
         import tidal_orchestrator
 
-        body = self._read_json_body(16384) or {}
-        max_samples = body.get("max_samples", 50)
-        ok, msg = tidal_orchestrator.run_evaluation(max_samples=max_samples)
-        return self.send(200 if ok else 502, {"ok": ok, "message": msg})
+        body = self._read_optional_json_body(16384)
+        if body is None:
+            return
+        max_samples = int(body.get("max_samples", 50))
+        return self._tidal_gated(
+            "tidal.evaluate",
+            lambda _action_id: tidal_orchestrator.run_evaluation(max_samples=max_samples),
+            body=body,
+        )
+
+    def _read_optional_json_body(self, max_size):
+        """Read a JSON body; an empty body is treated as ``{}``."""
+        try:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+        except ValueError:
+            length = 0
+        if length == 0:
+            return {}
+        return self._read_json_body(max_size)
 
     def _read_json_body(self, max_size):
         """读取并校验 JSON body。失败返回 None（已发送错误响应）。"""
@@ -3956,6 +4139,33 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_error(400, f"参数错误: {e}")
             except Exception as e:  # noqa: BLE001
                 return self.send_error(500, f"启动成本查询失败: {e}")
+
+        if path == "/api/v2/perf/plans":
+            import benchmark_planner
+
+            try:
+                query = parse_qs(urlsplit(self.path).query)
+                limit = int(query.get("limit", ["50"])[0])
+                planner = benchmark_planner.BenchmarkPlanner(DATA)
+                plans = planner.list_plans(limit=limit)
+                return self.send(200, {"plans": plans, "count": len(plans)})
+            except ValueError as e:
+                return self.send_error(400, f"参数错误: {e}")
+            except Exception as e:  # noqa: BLE001
+                return self.send_error(500, f"实验计划查询失败: {e}")
+
+        perf_plan = re.fullmatch(r"/api/v2/perf/plans/([A-Za-z0-9-]+)", path)
+        if perf_plan:
+            import benchmark_planner
+
+            try:
+                planner = benchmark_planner.BenchmarkPlanner(DATA)
+                plan = planner.get_plan(perf_plan[1])
+                if plan is None:
+                    return self.send_error(404, "实验计划不存在")
+                return self.send(200, plan)
+            except Exception as e:  # noqa: BLE001
+                return self.send_error(500, f"实验计划查询失败: {e}")
 
         if path == "/api/v2/perf/runs":
             import perf_profile
@@ -6981,6 +7191,53 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_error(400, f"参数错误: {e}")
             except Exception as e:  # noqa: BLE001
                 return self.send_error(500, f"调度决策评估失败: {e}")
+
+        if path == "/api/v2/perf/plans":
+            import benchmark_planner
+
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 65536:
+                    raise ValueError("请求体过大或为空")
+                body = json.loads(self.rfile.read(size))
+                if not isinstance(body, dict):
+                    raise ValueError("请求体必须是 JSON 对象")
+                requirement = (
+                    body["requirement"]
+                    if isinstance(body.get("requirement"), dict)
+                    else body
+                )
+                planner = benchmark_planner.BenchmarkPlanner(DATA)
+                plan = planner.create_plan(requirement)
+                return self.send(201, plan)
+            except benchmark_planner.PlanError as e:
+                return self.send_error(400, str(e))
+            except (ValueError, TypeError) as e:
+                return self.send_error(400, f"参数错误: {e}")
+            except Exception as e:  # noqa: BLE001
+                return self.send_error(500, f"创建实验计划失败: {e}")
+
+        perf_plan_reconcile = re.fullmatch(
+            r"/api/v2/perf/plans/([A-Za-z0-9-]+)/reconcile", path
+        )
+        if perf_plan_reconcile:
+            import benchmark_planner
+
+            try:
+                size = int(self.headers.get("Content-Length", "0") or 0)
+                if size > 16384:
+                    raise ValueError("请求体过大")
+                if size > 0:
+                    self.rfile.read(size)
+                planner = benchmark_planner.BenchmarkPlanner(DATA)
+                result = planner.reconcile(perf_plan_reconcile[1])
+                return self.send(200, result)
+            except benchmark_planner.PlanError as e:
+                return self.send_error(404, str(e))
+            except (ValueError, TypeError) as e:
+                return self.send_error(400, f"参数错误: {e}")
+            except Exception as e:  # noqa: BLE001
+                return self.send_error(500, f"实验计划回写失败: {e}")
 
         if path == "/api/v2/policies/registry/register":
             import policy_registry

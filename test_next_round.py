@@ -16,6 +16,7 @@ import json
 import sqlite3
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -27,10 +28,14 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "console"))
 
 import authorized_executor  # noqa: E402
+import benchmark_planner  # noqa: E402
+import benchmark_suite  # noqa: E402
 import decision_center as dc  # noqa: E402
 import historical_replay  # noqa: E402
+import perf_profile  # noqa: E402
 import policy_evaluator  # noqa: E402
 import policy_registry  # noqa: E402
+import profiling_store  # noqa: E402
 import runtime_snapshot  # noqa: E402
 import shadow_mode  # noqa: E402
 import shadow_scheduler  # noqa: E402
@@ -608,6 +613,155 @@ def test_executor_restart_recovery_interrupts_without_rerun(tmp_path, monkeypatc
     assert again["interrupted"] == []
 
 
+def test_gated_action_requires_authorization_policy_and_runtime(tmp_path, monkeypatch):
+    monkeypatch.delenv("TRAININFER_AUTHORIZED_EXECUTION", raising=False)
+    calls = []
+    executor = authorized_executor.AuthorizedExecutor(data_dir=tmp_path)
+
+    def runner(action_id):
+        calls.append(action_id)
+        return True, "done"
+
+    # explicit authorization
+    result = executor.submit_action("tidal.stop_inference")
+    assert result["status"] == "rejected"
+    assert "AUTHORIZATION_REQUIRED" in result["error"]
+
+    # active policy required even with explicit authorization
+    result = executor.submit_action(
+        "tidal.stop_inference", authorized_by="ops", confirm=True, runner=runner
+    )
+    assert result["status"] == "rejected"
+    assert "NO_ACTIVE_POLICY" in result["error"]
+    assert calls == []
+
+    make_active_policy(tmp_path)
+    # runtime flag off -> authorized_pending_runtime, runner not invoked
+    result = executor.submit_action(
+        "tidal.stop_inference", authorized_by="ops", confirm=True, runner=runner
+    )
+    assert result["status"] == "authorized_pending_runtime"
+    assert calls == []
+    assert executor.status()["locks"] == []
+    audited = executor.get(result["actionId"])
+    assert audited["action"] == "tidal.stop_inference"
+    assert audited["policyVersion"] == "v1"
+    assert audited["detail"]["source"] == "authorized_action"
+
+    # runtime flag on -> runner called, success audited, lease released
+    monkeypatch.setenv("TRAININFER_AUTHORIZED_EXECUTION", "1")
+    result = executor.submit_action(
+        "tidal.stop_inference", authorized_by="ops", confirm=True, runner=runner
+    )
+    assert result["status"] == "succeeded"
+    assert result["error"] is None
+    assert len(calls) == 1
+    assert executor.status()["locks"] == []
+
+    # runner failure is recorded as failed with the orchestrator message
+    result = executor.submit_action(
+        "tidal.start_training",
+        authorized_by="ops",
+        confirm=True,
+        runner=lambda _id: (False, "sidecar unavailable"),
+    )
+    assert result["status"] == "failed"
+    assert "sidecar unavailable" in result["error"]
+    assert executor.status()["locks"] == []
+
+
+def test_gated_action_single_writer_and_async_completion(tmp_path, monkeypatch):
+    monkeypatch.setenv("TRAININFER_AUTHORIZED_EXECUTION", "1")
+    make_active_policy(tmp_path)
+    executor = authorized_executor.AuthorizedExecutor(data_dir=tmp_path)
+    started = executor.submit_action(
+        "tidal.full_cycle",
+        pool_id="pool-g",
+        authorized_by="ops",
+        confirm=True,
+        runner=lambda action_id: {"started": True, "actionId": action_id},
+    )
+    assert started["status"] == "running"
+    assert len(executor.status()["locks"]) == 1
+
+    blocked = executor.submit_action(
+        "tidal.stop_inference",
+        pool_id="pool-g",
+        authorized_by="ops",
+        confirm=True,
+        runner=lambda _id: (True, "must not run"),
+    )
+    assert blocked["status"] == "blocked"
+    assert "CONCURRENT_EXECUTOR" in blocked["error"]
+    assert len(executor.status()["locks"]) == 1
+
+    done = executor.complete(
+        started["actionId"], "succeeded", detail={"message": "cycle done"}
+    )
+    assert done["status"] == "succeeded"
+    assert executor.status()["locks"] == []
+
+
+def test_executor_complete_by_operation_marks_driver_result(tmp_path, monkeypatch):
+    monkeypatch.setenv("TRAININFER_AUTHORIZED_EXECUTION", "1")
+    make_active_policy(tmp_path)
+    decision = _store_decision(tmp_path, production_decision())
+    executor = authorized_executor.AuthorizedExecutor(
+        data_dir=tmp_path,
+        runner=lambda op_id: {"started": True, "operationId": op_id},
+    )
+    result = executor.submit(decision, authorized_by="ops", confirm=True)
+    assert result["status"] == "running"
+
+    completed = executor.complete_by_operation(
+        result["operationId"],
+        "succeeded",
+        detail={"driverResult": {"status": "succeeded"}},
+    )
+    assert completed["status"] == "succeeded"
+    assert completed["detail"]["completedBy"] == "handoff_driver"
+    assert executor.status()["locks"] == []
+    stored = dc.DecisionStore(tmp_path / "decision_center.db").get(decision["decision_id"])
+    assert stored["execution"]["status"] == "executed"
+
+    # no active action owns the operation anymore -> idempotent no-op
+    assert executor.complete_by_operation(result["operationId"], "failed") is None
+
+
+def test_server_handoff_driver_completion_writes_back_action(tmp_path, monkeypatch):
+    monkeypatch.setenv("TRAININFER_AUTHORIZED_EXECUTION", "1")
+    monkeypatch.setenv("TRAININFER_HANDOFF_EXECUTION", "1")
+    make_active_policy(tmp_path)
+    decision = _store_decision(tmp_path, production_decision())
+    executor = authorized_executor.get_authorized_executor(tmp_path)
+    result = executor.submit(decision, authorized_by="ops", confirm=True)
+    assert result["status"] == "queued"
+    operation_id = result["operationId"]
+
+    import server
+
+    monkeypatch.setattr(server, "DATA", tmp_path)
+
+    class FakeDriver:
+        def run(self, op_id):
+            return {"operationId": op_id, "status": "succeeded", "phase": "succeeded"}
+
+    monkeypatch.setattr(server, "_build_handoff_driver", lambda: FakeDriver())
+    server._run_handoff_async(operation_id)
+
+    deadline = time.time() + 5
+    record = executor.get(result["actionId"])
+    while time.time() < deadline and record["status"] in ("queued", "running"):
+        time.sleep(0.05)
+        record = executor.get(result["actionId"])
+    assert record["status"] == "succeeded"
+    assert record["detail"]["completedBy"] == "handoff_driver"
+    assert record["detail"]["driverResult"]["status"] == "succeeded"
+    assert executor.status()["locks"] == []
+    stored = dc.DecisionStore(tmp_path / "decision_center.db").get(decision["decision_id"])
+    assert stored["execution"]["status"] == "executed"
+
+
 # ---------------------------------------------------------------------------
 # HTTP API integration (real console subprocess)
 # ---------------------------------------------------------------------------
@@ -733,8 +887,81 @@ def test_http_api_end_to_end(tmp_path, monkeypatch):
         assert status_payload["runtimeExecutionEnabled"] is False
         assert status_payload["locks"] == []
 
+        # legacy tidal write endpoints are gated by the authorized executor
+        code, denied = _request_error(base, "/api/tidal/inference/stop", {})
+        assert code == 403
+        assert denied["status"] == "rejected"
+        assert denied["ok"] is False
+        assert "AUTHORIZATION_REQUIRED" in denied["error"]
+
+        status, pending = _request(
+            base,
+            "/api/tidal/inference/stop",
+            {"confirm": True, "authorizedBy": "ops"},
+        )
+        assert status == 200
+        assert pending["status"] == "authorized_pending_runtime"
+        assert pending["ok"] is True
+        assert "未执行" in pending["message"]
+        assert pending["detail"]["source"] == "authorized_action"
+        status, default_executions = _request(
+            base, "/api/v2/scheduling/executions?poolId=default"
+        )
+        assert {"rejected", "authorized_pending_runtime"} <= {
+            item["status"] for item in default_executions["actions"]
+        }
+
         status, recovered = _request(base, "/api/v2/scheduling/executor/recover", {})
         assert status == 200 and recovered["interrupted"] == []
+
+        # active benchmark planning: explicit requirements, no guessed targets
+        status, empty_plan = _request(
+            base,
+            "/api/v2/perf/plans",
+            {
+                "model": "qwen3-8b",
+                "precision": "fp16",
+                "concurrency": 16,
+                "requestSetId": "text-standard-v1",
+                "slo": {"ttftP95Ms": 1000, "tpotP95Ms": 50},
+            },
+        )
+        assert status == 201
+        assert empty_plan["status"] == "needs_targets"
+        assert empty_plan["experiments"] == []
+        assert "targets_missing" in empty_plan["evidence"]["gaps"]
+
+        status, target_plan = _request(
+            base,
+            "/api/v2/perf/plans",
+            {
+                "model": "qwen3-8b",
+                "precision": "fp16",
+                "concurrency": 16,
+                "requestSetId": "text-standard-v1",
+                "slo": {"ttftP95Ms": 1000, "tpotP95Ms": 50},
+                "targets": [{"deviceModel": "A100", "engine": "vllm"}],
+            },
+        )
+        assert status == 201
+        assert target_plan["status"] == "planned"
+        assert len(target_plan["experiments"]) == 1
+        assert target_plan["experiments"][0]["status"] == "pending"
+
+        status, fetched_plan = _request(
+            base, f"/api/v2/perf/plans/{target_plan['planId']}"
+        )
+        assert fetched_plan["planId"] == target_plan["planId"]
+
+        status, reconciled = _request(
+            base, f"/api/v2/perf/plans/{target_plan['planId']}/reconcile", {}
+        )
+        assert status == 200
+        assert reconciled["plan"]["status"] == "planned"
+        assert reconciled["writeback"]["status"] == "no_new_evidence"
+
+        status, plans = _request(base, "/api/v2/perf/plans")
+        assert plans["count"] == 2
         handoff_db = tmp_path / "handoff_executor.db"
         if handoff_db.exists():
             with sqlite3.connect(handoff_db) as conn:
@@ -747,3 +974,243 @@ def test_http_api_end_to_end(tmp_path, monkeypatch):
                     ).fetchone()[0] == 0
     finally:
         server.terminate()
+
+
+# ---------------------------------------------------------------------------
+# M3 active benchmark planning and profile write-back
+# ---------------------------------------------------------------------------
+
+def _measured_run(**overrides):
+    payload = {
+        "run_id": "run-plan-1",
+        "workload": "text",
+        "model": "qwen3-8b",
+        "precision": "fp16",
+        "engine": "vllm",
+        "engine_version": "0.6.3",
+        "device_model": "A100",
+        "gpu_count": 1,
+        "concurrency": 16,
+        "request_set_id": "text-standard-v1",
+        "request_set_hash": benchmark_suite.request_set_hash("text-standard-v1"),
+        "fingerprint_hash": "deadbeef",
+        "fingerprint_json": {
+            "hardware": {
+                "gpuCount": 1,
+                "gpus": [{"uuid": "gpu-0", "model": "A100", "vramGb": 80}],
+            },
+            "framework": {"engine": "vllm", "engineVersion": "0.6.3"},
+            "model": {"name": "qwen3-8b"},
+            "precision": "fp16",
+            "unknown": [],
+        },
+        "slo_json": benchmark_suite.normalize_slo(
+            {"ttftP95Ms": 1000, "tpotP95Ms": 50}
+        ),
+        "throughput_rps": 10.0,
+        "output_tokens_per_second": 1000.0,
+        "goodput_rps": 9.0,
+        "goodput_tokens_per_second": 900.0,
+        "slo_attainment": 0.99,
+        "error_rate_pct": 0.0,
+        "queue_p95_ms": 120.0,
+        "ttft_p95_ms": 200.0,
+        "ttft_p99_ms": 400.0,
+        "tpot_p95_ms": 8.0,
+        "request_count": 60,
+        "output_tokens_total": 6000,
+        "wall_seconds": 30.0,
+        "source": "measured",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _plan_requirement(**overrides):
+    requirement = {
+        "model": "qwen3-8b",
+        "precision": "fp16",
+        "concurrency": 16,
+        "requestSetId": "text-standard-v1",
+        "slo": {"ttftP95Ms": 1000, "tpotP95Ms": 50},
+        "targets": [
+            {"deviceModel": "A100", "engine": "vllm", "engineVersion": "0.6.3"},
+            {"deviceModel": "H100", "engine": "vllm", "engineVersion": "0.6.3"},
+        ],
+    }
+    requirement.update(overrides)
+    return requirement
+
+
+def test_planner_requires_explicit_requirement_and_targets(tmp_path):
+    planner = benchmark_planner.BenchmarkPlanner(tmp_path)
+
+    with pytest.raises(benchmark_planner.PlanError):
+        planner.create_plan(
+            {"model": "qwen3-8b", "concurrency": 16}
+        )  # precision missing
+
+    with pytest.raises(benchmark_planner.PlanError):
+        planner.create_plan(
+            {"model": "qwen3-8b", "precision": "fp16", "concurrency": 0}
+        )
+
+    with pytest.raises(benchmark_planner.PlanError):
+        planner.create_plan(
+            {
+                "model": "qwen3-8b",
+                "precision": "fp16",
+                "concurrency": 16,
+                "ttftPercentile": "p99",
+                "slo": {"ttftP95Ms": 1000, "tpotP95Ms": 50},
+            }
+        )  # p99 requires explicit ttftP99Ms
+
+    plan = planner.create_plan(
+        {
+            "model": "qwen3-8b",
+            "precision": "fp16",
+            "concurrency": 16,
+            "requestSetId": "text-standard-v1",
+        }
+    )
+    assert plan["status"] == "needs_targets"
+    assert plan["experiments"] == []
+    assert "targets_missing" in plan["evidence"]["gaps"]
+    # no predicted performance numbers anywhere in the plan
+    raw = json.dumps(plan, ensure_ascii=False)
+    assert "predicted" not in raw.lower()
+    assert "expectedPerformance" not in raw
+
+
+def test_planner_generates_experiments_only_for_missing_evidence(tmp_path):
+    db = tmp_path / "profiling.db"
+    profiling_store.record_perf_run(_measured_run(), db)
+    planner = benchmark_planner.BenchmarkPlanner(tmp_path)
+
+    # Only the already-measured target -> evidence ready, no experiments
+    ready = planner.create_plan(
+        _plan_requirement(
+            targets=[{"deviceModel": "A100", "engine": "vllm", "engineVersion": "0.6.3"}]
+        )
+    )
+    assert ready["status"] == "evidence_ready"
+    assert ready["experiments"] == []
+    assert ready["coveredTargets"][0]["basisRunId"] == "run-plan-1"
+
+    # Two targets -> only the missing one gets an experiment
+    plan = planner.create_plan(_plan_requirement())
+    assert plan["status"] == "planned"
+    assert len(plan["experiments"]) == 1
+    experiment = plan["experiments"][0]
+    assert experiment["target"]["deviceModel"] == "H100"
+    assert experiment["status"] == "pending"
+    assert "no_measured_run" in experiment["closesGaps"]
+    spec = experiment["runSpec"]
+    assert spec["model"] == "qwen3-8b"
+    assert spec["precision"] == "fp16"
+    assert spec["concurrency"] == 16
+    assert spec["source"] == "measured"
+    assert spec["requestSetId"] == "text-standard-v1"
+    assert spec["requestSetHash"] == benchmark_suite.request_set_hash("text-standard-v1")
+    assert "goodputTokensPerSecond" in spec["requiredMetrics"]
+    assert "scripts/collect/perf_run.py" in experiment["command"]
+    assert "--device-model H100" in experiment["command"]
+    assert "--confirm" in experiment["command"]
+    assert [c["target"]["deviceModel"] for c in plan["coveredTargets"]] == ["A100"]
+
+    # A different precision must not reuse the fp16 run
+    other_precision = planner.create_plan(_plan_requirement(precision="bf16"))
+    assert other_precision["status"] == "planned"
+    assert len(other_precision["experiments"]) == 2
+    assert other_precision["coveredTargets"] == []
+
+
+def test_planner_reconcile_covers_experiment_and_writes_back_profile(tmp_path):
+    db = tmp_path / "profiling.db"
+    profiling_store.record_perf_run(_measured_run(), db)
+    planner = benchmark_planner.BenchmarkPlanner(tmp_path)
+    plan = planner.create_plan(_plan_requirement())
+    plan_id = plan["planId"]
+    experiment_id = plan["experiments"][0]["experimentId"]
+
+    early = planner.reconcile(plan_id)
+    assert early["changed"] == []
+    assert early["plan"]["experiments"][0]["status"] == "pending"
+    assert early["writeback"]["status"] == "no_new_evidence"
+    assert early["writeback"]["recommendationStatus"] == "ok"
+
+    # A measured, complete run for the missing target arrives from perf_run.py
+    profiling_store.record_perf_run(
+        _measured_run(
+            run_id="run-plan-2",
+            device_model="H100",
+            goodput_tokens_per_second=1800.0,
+            throughput_rps=20.0,
+            ttft_p95_ms=180.0,
+        ),
+        db,
+    )
+    result = planner.reconcile(plan_id)
+    assert result["plan"]["status"] == "completed"
+    assert result["changed"] == [
+        {
+            "experimentId": experiment_id,
+            "from": "pending",
+            "to": "covered",
+            "runId": "run-plan-2",
+        }
+    ]
+    exp = result["plan"]["experiments"][0]
+    assert exp["coveredByRunId"] == "run-plan-2"
+    assert result["writeback"]["status"] == "updated"
+    assert result["writeback"]["runIds"] == ["run-plan-2"]
+    assert result["writeback"]["recommendationStatus"] == "ok"
+    options = [result["writeback"]["recommendation"]["recommendation"]]
+    options += result["writeback"]["recommendation"].get("alternatives", [])
+    assert {opt["deviceModel"] for opt in options} >= {"A100", "H100"}
+
+    stored = planner.get_plan(plan_id)
+    assert stored["status"] == "completed"
+    assert stored["profileWriteback"]["status"] == "updated"
+    assert stored["profileWriteback"]["runIds"] == ["run-plan-2"]
+    assert stored["profileWriteback"]["recommendation"]["status"] == "ok"
+    assert planner.list_plans()[0]["planId"] == plan_id
+
+    # second reconcile is idempotent (no status change, still recorded)
+    again = planner.reconcile(plan_id)
+    assert again["changed"] == []
+    assert again["plan"]["status"] == "completed"
+
+
+def test_planner_slo_failure_and_unmeasured_rows_do_not_close_gap(tmp_path):
+    db = tmp_path / "profiling.db"
+    planner = benchmark_planner.BenchmarkPlanner(tmp_path)
+    plan = planner.create_plan(
+        _plan_requirement(
+            targets=[{"deviceModel": "H200", "engine": "vllm", "engineVersion": "0.6.3"}]
+        )
+    )
+
+    # A demo row must never satisfy an experiment
+    profiling_store.record_perf_run(
+        _measured_run(run_id="run-demo", device_model="H200", source="demo"), db
+    )
+    after_demo = planner.reconcile(plan["planId"])
+    assert after_demo["plan"]["experiments"][0]["status"] == "pending"
+    assert after_demo["writeback"]["runIds"] == []
+
+    # A measured row that misses the SLO is evidence, but not a green one
+    profiling_store.record_perf_run(
+        _measured_run(run_id="run-slow", device_model="H200", ttft_p95_ms=2500.0), db
+    )
+    result = planner.reconcile(plan["planId"])
+    assert result["plan"]["experiments"][0]["status"] == "covered_slo_not_met"
+    assert result["plan"]["status"] == "completed_evidence_insufficient"
+    assert result["writeback"]["runIds"] == ["run-slow"]
+    target = result["plan"]["evidence"]["targets"][0]
+    assert target["satisfied"] is False
+    assert "slo_not_met" in target["gaps"]
+
+    with pytest.raises(benchmark_planner.PlanError):
+        planner.reconcile("plan-missing")

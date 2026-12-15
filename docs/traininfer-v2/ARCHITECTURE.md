@@ -1,6 +1,6 @@
 # ARCHITECTURE — 现行架构与收敛边界
 
-> 状态：描述的是**仓库当前真实实现**，不是目标蓝图的完成声明。调度决策入口已统一（新入口与旧策略/影子/回放适配）；真实集群执行仍由既有交接链承担，未完成硬件验证。
+> 状态：描述的是**仓库当前真实实现**，不是目标蓝图的完成声明。调度决策入口已统一（新入口与旧策略/影子/回放适配）；`tidal_orchestrator` 写端点已统一经授权执行器门禁；`HandoffDriver` 完成自动回写授权动作；M3 主动实验规划与画像回写逻辑已实现并本地测试；真实集群执行与硬件验证仍未完成。
 
 ## 1. 运行时拓扑
 
@@ -13,7 +13,9 @@ flowchart TB
     DA[deadline_admission / handoff_timing<br/>截止窗口 / 交接阶段 P99]
     RS[runtime_snapshot<br/>queue/handoff/device/GPU 实测源]
     PR[policy_registry<br/>draft / active / retired]
-    AE[authorized_executor<br/>显式授权 + 门禁 + 单写锁 + 审计 + 恢复]
+    AE[authorized_executor<br/>显式授权 + 门禁 + 单写锁 + 审计 + 恢复<br/>decision 动作 / 受门禁的显式动作]
+    BP[benchmark_planner<br/>M3 证据评估 / 实验计划 / 校验 / 画像回写]
+    TO[tidal_orchestrator<br/>K8s 执行原语（仅经 AE 调用）]
     QDB[(queue.db)]
     HDB[(handoff_executor.db<br/>操作/事件/池状态)]
     SDB[(device_sampler.db / profiling.db)]
@@ -37,7 +39,11 @@ flowchart TB
     AE --> PR
     AE --> EDB
     AE --> HO
+    AE --> TO
     AE --> CDB
+    API --> BP
+    BP --> SDB
+    BP --> BPDB[(benchmark_planner.db<br/>计划/实验状态/画像回写)]
     DC --> RP
     DC --> DA
     DC --> QDB
@@ -47,6 +53,8 @@ flowchart TB
     LEG --> DC
     HO --> HD
     HD --> K8S
+    TO --> K8S
+    HD -. 完成回写 .-> AE
 ```
 
 ### 关键事实
@@ -67,7 +75,9 @@ flowchart TB
   5. 当前唯一处理器为“创建 `handoff_executor` 交接意图”；真正的 K8s 变更仍由既有 `handoff_driver` 在 `TRAININFER_HANDOFF_EXECUTION=1` 时驱动；
   6. 全过程审计到 `authorized_executor.db`，并按阶段回写 `decision_records.execution`（拒绝/阻塞/仅授权未运行不改写 `pending_authorization`）；
   7. 重启时 `recover` 只把租约失效的 queued/running 动作标记 `interrupted` 并释放锁，不自动重放。
-- **尚未统一的路径**：`tidal_orchestrator` 是 K8s 执行原语（部署/停止推理 Pod、启停训练 Job），其手动端点 `/api/tidal/orchestrate`、`/api/tidal/inference/deploy|stop`、`/api/tidal/training/start` 仍直接调用，**未过授权执行器门禁**；自动完成回调（driver → `executions/{id}/complete`）未自动挂接。
+- **旧 tidal 写端点已统一到门禁**：`/api/tidal/orchestrate`、`/api/tidal/inference/deploy|stop`、`/api/tidal/training/start`、`/api/tidal/evaluate` 不再直接调用 `tidal_orchestrator`，而是经 `AuthorizedExecutor.submit_action(...)` 走同一套顺序（显式 `confirm` + `authorizedBy` → Active 策略 → `TRAININFER_AUTHORIZED_EXECUTION=1` → 同池单写租约 → 审计 → runner）；未确认返回 403 并审计 `rejected`，运行时开关关闭只记 `authorized_pending_runtime` 不执行。`tidal.html` / `evaluation.html` 已改为显式输入授权人并二次确认，授权人写入审计。`run_full_cycle` 异步线程完成后调用 `complete` 回写终态。
+- **驱动完成自动回写**：`server._run_handoff_async` 在 `HandoffDriver.run` 返回（或崩溃）后调用 `AuthorizedExecutor.complete_by_operation(operation_id, ...)`，按 driver 结果映射 `succeeded` / `failed`（blocked/rolled_back/failed/not_found）/ `interrupted`（not_runnable 或未知），自动释放租约并回写决策执行块；无需人工调用 `executions/{id}/complete`。
+- **M3 主动实验规划与画像回写**：`benchmark_planner.BenchmarkPlanner` 读取 `profiling.db` 的 `perf_runs`（经 `perf_profile` 评估），需求缺证据时生成明确的补跑实验（`perf_run.py` 命令、所需指标、关闭的缺口，不预测性能数字）；候选目标只来自需求 `targets` 或已有实测 pair，绝不猜测硬件；`reconcile` 只接受 `source='measured'` 且评估通过的运行，更新计划/实验状态，并把刷新后的 `perf_profile.recommend` 快照与覆盖运行号写入 `benchmark_planner.db`（`profiling.db` 仍是实测事实唯一来源）。
 - **认证**：控制台当前仍以 `--auth-mode none` 运行，生产启用前必须切换。
 
 ## 2. 前端与路由层
@@ -153,15 +163,19 @@ sequenceDiagram
 | GET/POST | `/api/v2/policies/registry*` | 策略版本查询 / 注册（draft）/ 激活（显式 confirm） |
 | POST | `/api/v2/replay/evaluate` | 用事件快照以 replay 模式调用统一评估器 |
 | GET | `/api/v2/replay/decisions?sessionId=` | 回放决策列表 |
+| POST/GET | `/api/v2/tidal/orchestrate` 等旧写端点 | 不再直连 K8s：统一经授权执行器门禁（显式授权 + Active 策略 + 运行时开关 + 单写锁 + 审计） |
+| POST | `/api/v2/perf/plans` | 按业务需求评估实测证据并生成补跑实验计划（不预测性能） |
+| GET | `/api/v2/perf/plans?limit=` / `/api/v2/perf/plans/{id}` | 计划列表与详情（含画像回写摘要） |
+| POST | `/api/v2/perf/plans/{id}/reconcile` | 用新到的实测运行校验实验并回写画像推荐快照 |
 
 ## 4. 目标五引擎与现状差距
 
 | 目标引擎 | 现状承载 | 状态 |
 |---|---|---|
 | Workload Engine | 现有推理/训练/视频作业 API 与页面 | 已有能力分散，未形成统一对象生命周期接口 |
-| Scheduling Engine | `decision_center` + `runtime_snapshot` + `policy_registry` + 旧适配层 | 决策入口统一 Implemented/Tested；`tidal_orchestrator` 手动端点未接门禁 |
-| Experiment Engine | 既有压测/画像/显存/GRPO 实验模块与页面 | 页面已归位；主动实验规划未实现 |
-| Runtime Engine | `handoff_executor` → `handoff_driver`；`tidal_orchestrator` 原语 | 授权执行器已守卫到交接意图；真实集群执行未验证 |
+| Scheduling Engine | `decision_center` + `runtime_snapshot` + `policy_registry` + 旧适配层 | 决策入口与 `tidal_orchestrator` 写端点均已统一 Implemented/Tested；真实集群执行未验证 |
+| Experiment Engine | 既有压测/画像/显存/GRPO 实验模块与页面 + `benchmark_planner` | 主动实验规划/校验/画像回写 Implemented/Tested（本地，无真实 GPU 补跑）；完整闭环待真实测量 |
+| Runtime Engine | `handoff_executor` → `handoff_driver`；`tidal_orchestrator` 经授权执行器调用 | 授权执行器守卫到交接意图与旧写端点；driver 完成自动回写；真实集群执行未验证 |
 | Observability Engine | 成本收益、SLA、监控、审计接口与页面、决策/执行审计库 | 决策与执行审计已持久化；预测/实际误差闭环未完成 |
 
 ## 5. 部署与生命周期（M0）

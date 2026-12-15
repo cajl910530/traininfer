@@ -42,6 +42,7 @@ const origin = new URL(process.argv[2] || 'http://127.0.0.1:8081').origin;
     });
     const p = await context.newPage();
     await p.goto(origin);
+    await p.locator('#ti-side').waitFor({timeout:5000});
     const routes = await p.locator('#ti-side [aria-current],#ti-side details a').evaluateAll(links => links.map(a => a.pathname));
     assert.equal(routes.length,19);
     assert.equal(new Set(routes).size,routes.length);

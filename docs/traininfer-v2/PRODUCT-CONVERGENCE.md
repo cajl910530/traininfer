@@ -20,7 +20,7 @@
 | 优先级 | 产品 | 说明 | 本轮状态 |
 |---|---|---|---|
 | ★★★★★ | 智能算力潮汐调度 | 由时间窗口驱动的固定潮汐，升级为基于真实画像、队列与 SLA 的决策；影子 / 回放 / 仿真 / 生产共用同一策略入口 | 统一决策入口、真实快照、Active 策略注册、授权执行器：Implemented / Tested；真实集群执行与生产验证：未完成 |
-| ★★★★★ | 异构算力性能画像与智能选型 | 业务需求 → 查画像 → 证据是否充足 → 推荐或生成补跑实验计划 → 回写画像 | 既有页面与画像能力保留；主动实验规划（Active Benchmark Planning）：Designed，未实现闭环 |
+| ★★★★★ | 异构算力性能画像与智能选型 | 业务需求 → 查画像 → 证据是否充足 → 推荐或生成补跑实验计划 → 回写画像 | 证据评估/三层对照/推荐 + 主动实验规划与画像回写（`benchmark_planner`、`/api/v2/perf/plans`、选型页）：Implemented / Tested（本地逻辑）；真实 GPU 补跑闭环未验证 |
 | ★★★★☆ | GRPO 训推协同与显存复用 | 只做资源协同与布局对比（落盘 / 同卡分时 / 分卡），不自研训练或推理引擎 | 既有实验与页面归入 `/lab/grpo`；端到端闭环未完成 |
 
 ## 3. 信息架构（M1）
@@ -68,19 +68,23 @@ TrainInfer
 - **真实运行时快照**：`console/runtime_snapshot.py` 从 `queue.db`、`handoff_executor.db`、`device_sampler.db`、`profiling.db` 读取实测值，按新鲜度（默认 300s）过滤，缺失字段显式列入 `missing_fields`；`POST /api/v2/scheduling/decision` 未传 `snapshot` 时自动构建。
 - **Active 策略注册**：`console/policy_registry.py` 为唯一事实来源；注册恒为 `draft`，`activate` 需 `confirm=true` 与 `activatedBy`，旧 Active 退休为 `retired`，无自动激活路径。
 - **授权执行器**：`console/authorized_executor.py` 在显式授权（`confirm` + `authorizedBy`）→ Active 策略门禁 → 环境开关 `TRAININFER_AUTHORIZED_EXECUTION=1` → 同池单写租约锁 → 创建 `handoff_executor` 交接意图（不直接写 K8s）→ 审计到 `authorized_executor.db` 的顺序下执行；重启恢复只将租约失效的 queued/running 标为 `interrupted`，不自动重放。拒绝/阻塞/仅授权待运行时不改写原决策记录。
+- **旧 tidal 写端点统一门禁**：`/api/tidal/orchestrate` 等 5 个写端点改为经 `AuthorizedExecutor.submit_action`（显式授权 + Active 策略 + 运行时开关 + 单写租约 + 审计）；前端已改为显式授权人+二次确认，不再存在绕过门禁的直接执行路径。
+- **驱动完成自动回写**：`HandoffDriver` 结束后 `complete_by_operation` 自动把授权动作/决策执行状态更新为 succeeded/failed/interrupted 并释放租约。
+- **M3 主动实验规划与画像回写**：`console/benchmark_planner.py` 按业务需求核查 `perf_runs` 实测证据，缺证据时生成 `perf_run.py` 补跑实验（不预测性能数字、不猜候选硬件）；`reconcile` 只接受实测完整运行并回写推荐快照到 `benchmark_planner.db`；选型页 `/lab/selection` 可生成计划并校验回写。
 
 **本轮明确未完成（不得对外表述为已实现）**：
 
-1. `tidal_orchestrator` 的手动/自动端点（`/api/tidal/orchestrate` 等）尚未接入授权执行器门禁，仍存在直接执行路径；`HandoffDriver` 完成回调尚未自动回写 `executions/{id}/complete`。
-2. 授权执行器目前只创建交接意图，且仅在显式设置 `TRAININFER_HANDOFF_EXECUTION=1` 时启动 driver；**未在真实集群做受控灰度执行**，真实排空/释放/探测/回滚耗时尚未采集，M4 实测指标仍为「待采集」。
-3. 实际运行时快照的当前业务、可用设备、GPU 使用率依赖真实采集器持续写入；当前本地 `tmp/console` 中 `device_samples`/`gpu_usage` 无新鲜样本，驾驶舱仍会在缺数据时标注缺口；控制台仍以 `--auth-mode none` 运行，未启用认证。
+1. **未在真实集群做受控灰度执行**：授权执行器只创建交接意图，且仅在显式开启 `TRAININFER_AUTHORIZED_EXECUTION=1` 与 `TRAININFER_HANDOFF_EXECUTION=1` 时驱动 driver；真实排空/释放/探测/回滚耗时尚未采集，M4 实测指标仍为「待采集」。
+2. **真实运行时快照仍有数据缺口**：当前业务、可用设备、GPU 使用率依赖真实采集器持续写入；本地 `tmp/console` 中 `device_sampler.db` / `gpu_usage` 无新鲜样本（本机无 GPU、本地 kind 集群无 GPU 节点），快照如实显示 `missing_fields`，未伪造数据。
+3. **M3 闭环未做真实补跑**：主动实验规划/校验/回写逻辑已本地测试，但没有在真实 GPU 上执行计划实验并验证完整「需求 → 补跑 → 校验 → 选型」闭环。
+4. **控制台仍以 `--auth-mode none` 运行**（启动日志有警告），未启用认证。
 
 ## 5. 三条核心业务闭环与本轮边界
 
 | 闭环 | 目标 | 本轮结论 |
 |---|---|---|
 | 闭环一：智能调度 | 配置目标 → 算方案 → 真实交接 → 验证服务质量 → 输出量化收益 | 统一决策、真实快照、Active 策略、授权执行器与恢复均已实现并本地/HTTP 测试；**真实集群受控执行与量化收益未验证（M4 待采集）** |
-| 闭环二：异构选型 | 输入需求 → 判断证据 → 缺则补实验 → 更新画像 | 页面与既有画像复用；**主动实验规划与自动回写未实现** |
+| 闭环二：异构选型 | 输入需求 → 判断证据 → 缺则补实验 → 更新画像 | 证据评估/三层对照/推荐 + 主动实验规划与画像回写已实现并本地测试；**真实 GPU 补跑与选型闭环未验证** |
 | 闭环三：训推协同 | GRPO 三种布局实验对比训练性能、显存、单位成本 | 页面归位，复用既有 `grpo_mode_experiment`；**统一对照实验与真实硬件验证未完成** |
 
 ## 6. 研发纪律

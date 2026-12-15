@@ -21,6 +21,13 @@ of the following hold:
 Every attempt (including rejections) is audited in ``authorized_executor.db``.
 On restart, ``recover`` marks in-flight actions whose leases are gone as
 ``interrupted`` — it never blindly resumes them.
+
+Legacy write endpoints (``tidal_orchestrator`` deploy/stop/train/evaluate/
+full-cycle) are not decisions but still must not reach the cluster directly:
+they go through :meth:`AuthorizedExecutor.submit_action`, which applies the
+same explicit-authorization, active-policy, runtime-flag, single-writer lease
+and audit rules.  Only ``submit_action`` / ``submit`` holders may call the
+orchestrator.
 """
 
 from __future__ import annotations
@@ -113,6 +120,26 @@ def _handoff_uids(target_kind: str) -> Dict[str, str]:
     if target_kind == "video":
         return {"sourceUid": text_uid, "targetUid": video_uid, "target": "video"}
     return {"sourceUid": video_uid, "targetUid": text_uid, "target": "text"}
+
+
+def _outcome_ok_message(outcome: Any):
+    """Interpret a runner outcome as ``(ok, message)``.
+
+    Legacy orchestrator functions return ``(ok, message)`` tuples; newer
+    handlers return ``{"ok": bool, "message": str}`` dicts.
+    """
+    if isinstance(outcome, tuple) and len(outcome) == 2 and isinstance(outcome[0], bool):
+        message = outcome[1]
+        return outcome[0], (str(message) if message is not None else None)
+    if isinstance(outcome, dict):
+        ok = outcome.get("ok")
+        message = outcome.get("message") or outcome.get("error")
+        if ok is None:
+            return True, (str(message) if message else None)
+        return bool(ok), (str(message) if message else None)
+    if isinstance(outcome, bool):
+        return outcome, None
+    return True, None
 
 
 class AuthorizedExecutor:
@@ -776,6 +803,162 @@ class AuthorizedExecutor:
         )
         return {**(self.get(action_id) or {}), "duplicate": False}
 
+    # -- gated explicit actions (legacy tidal endpoints) -----------------
+    def submit_action(
+        self,
+        action: str,
+        *,
+        pool_id: str = "default",
+        policy_id: Optional[str] = None,
+        authorized_by: Optional[str] = None,
+        confirm: bool = False,
+        detail: Optional[Dict[str, Any]] = None,
+        runner: Optional[Callable[[str], Any]] = None,
+        now: Optional[datetime] = None,
+    ) -> Dict[str, Any]:
+        """Run an explicit infrastructure action behind the same gate.
+
+        ORDER: explicit authorization -> active policy -> runtime flag ->
+        per-pool single-writer lease -> audit -> runner.  ``runner`` receives
+        the generated ``action_id`` so async work can report completion with
+        :meth:`complete` / :meth:`complete_by_operation`.
+        """
+        import policy_registry
+
+        action_name = str(action or "").strip()
+        if not action_name:
+            raise ExecutorError("action 必填")
+        operator = str(authorized_by or "").strip() or None
+        now_dt = _now(now)
+        now_iso = _iso(now_dt)
+        action_id = f"act-{uuid.uuid4().hex[:12]}"
+        pool = str(pool_id or "default")
+        requested_policy = str(policy_id or policy_registry.DEFAULT_POLICY_ID)
+        detail = dict(detail or {})
+        detail["gate"] = "not_checked"
+        detail["runtimeExecutionEnabled"] = runtime_execution_enabled()
+        detail["source"] = "authorized_action"
+
+        synthetic = {
+            "decision_id": f"action:{action_name}:{action_id}",
+            "pool_id": pool,
+            "policy_id": requested_policy,
+            "policy_version": "",
+            "decision": {"action": action_name},
+        }
+
+        def record(status: str, error: Optional[str] = None, *, finished: bool = False):
+            self._insert_action(
+                action_id=action_id,
+                decision=synthetic,
+                status=status,
+                authorized_by=operator,
+                detail=detail,
+                error=error,
+                now_iso=now_iso,
+                finished=finished,
+            )
+
+        # 1. explicit authorization
+        auth_errors: List[str] = []
+        if confirm is not True:
+            auth_errors.append("需要显式授权 confirm=true")
+        if operator is None:
+            auth_errors.append("需要 authorizedBy 标识授权人")
+        if auth_errors:
+            detail["errors"] = auth_errors
+            record(
+                "rejected",
+                "AUTHORIZATION_REQUIRED: " + "；".join(auth_errors),
+                finished=True,
+            )
+            return {**(self.get(action_id) or {}), "duplicate": False}
+
+        # 2. active policy (same fact source as decision execution)
+        active = self.registry.active(requested_policy)
+        if active is None:
+            detail["errors"] = [f"policy {requested_policy!r} 没有 active 版本"]
+            record(
+                "rejected",
+                "NO_ACTIVE_POLICY: 策略没有已激活版本，禁止执行",
+                finished=True,
+            )
+            return {**(self.get(action_id) or {}), "duplicate": False}
+        synthetic["policy_id"] = active["policyId"]
+        synthetic["policy_version"] = active["version"]
+        detail["activePolicy"] = {
+            "policyId": active["policyId"],
+            "version": active["version"],
+        }
+
+        # 3. runtime permission
+        if not runtime_execution_enabled():
+            detail["note"] = (
+                f"{RUNTIME_ENV_VAR} 未开启：授权与策略检查已通过，但未执行动作"
+            )
+            record("authorized_pending_runtime", finished=True)
+            return {**(self.get(action_id) or {}), "duplicate": False}
+
+        # 4. single-writer lease per pool
+        lock = self._acquire_lock(pool, action_id, now_dt)
+        if not lock.get("acquired"):
+            detail["lock"] = lock
+            detail["errors"] = [
+                f"holder={lock.get('holder')}",
+                f"actionId={lock.get('holderActionId')}",
+            ]
+            record("blocked", "CONCURRENT_EXECUTOR: 同池已有执行中的动作", finished=True)
+            return {**(self.get(action_id) or {}), "duplicate": False}
+
+        # 5. queue then invoke runner
+        record("queued")
+        if runner is None:
+            return {**(self.get(action_id) or {}), "duplicate": False}
+
+        self._update_action(action_id, status="running", detail=detail, now=now_dt)
+        try:
+            outcome = runner(action_id)
+        except Exception as exc:  # noqa: BLE001
+            self._release_lock(pool, action_id)
+            self._update_action(
+                action_id,
+                status="failed",
+                detail={**detail, "runner": "exception"},
+                error=f"RUNNER_FAILED: {exc}",
+                finished=True,
+                now=now_dt,
+            )
+            return {**(self.get(action_id) or {}), "duplicate": False}
+
+        if isinstance(outcome, dict) and outcome.get("started") is True:
+            # Asynchronous runner: the background worker owns completion and
+            # keeps the pool lease until it reports back via complete().
+            current = self.get(action_id) or {}
+            if current.get("status") == "running":
+                detail["runner"] = outcome
+                self._update_action(action_id, status="running", detail=detail, now=now_dt)
+            return {**(self.get(action_id) or {}), "duplicate": False}
+
+        ok, message = _outcome_ok_message(outcome)
+        detail["runner"] = (
+            outcome if isinstance(outcome, (dict, str, int, float, bool, list)) else str(outcome)
+        )
+        if ok:
+            self._update_action(
+                action_id, status="succeeded", detail=detail, finished=True, now=now_dt
+            )
+        else:
+            self._update_action(
+                action_id,
+                status="failed",
+                detail=detail,
+                error=message or "ACTION_FAILED",
+                finished=True,
+                now=now_dt,
+            )
+        self._release_lock(pool, action_id)
+        return {**(self.get(action_id) or {}), "duplicate": False}
+
     # -- lifecycle for externally consumed actions -----------------------
     def complete(
         self,
@@ -815,6 +998,37 @@ class AuthorizedExecutor:
             {"error": error} if error else None,
         )
         return {**(self.get(action_id) or {}), "changed": True}
+
+    def complete_by_operation(
+        self,
+        operation_id: str,
+        status: str,
+        *,
+        detail: Optional[Dict[str, Any]] = None,
+        error: Optional[str] = None,
+        now: Optional[datetime] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Complete the active action bound to ``operation_id``.
+
+        Called by the driver completion path so an authorized action is closed
+        automatically.  Returns ``None`` when no queued/running action owns the
+        operation (e.g. a legacy handoff created outside this executor).
+        """
+        if not operation_id:
+            raise ExecutorError("operation_id 必填")
+        with sqlite3.connect(str(self.db_path)) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT action_id FROM execution_actions "
+                "WHERE operation_id = ? AND status IN ('queued','running') "
+                "ORDER BY created_at DESC LIMIT 1",
+                (str(operation_id),),
+            ).fetchone()
+        if row is None:
+            return None
+        payload = dict(detail or {})
+        payload.setdefault("completedBy", "handoff_driver")
+        return self.complete(row["action_id"], status, detail=payload, error=error, now=now)
 
     def status(self, now: Optional[datetime] = None) -> Dict[str, Any]:
         now_dt = _now(now)
